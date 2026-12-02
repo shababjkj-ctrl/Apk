@@ -5,9 +5,15 @@ import android.content.ContentValues
 import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
-import android.provider.MediaStore
+import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyProperties
 import android.text.InputType
+import android.graphics.Color
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
+import android.provider.MediaStore
 import android.view.Gravity
+import android.view.View
 import android.view.ViewGroup
 import android.widget.*
 import okhttp3.*
@@ -17,7 +23,12 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
+import java.security.KeyStore
 import java.util.Base64
+import javax.crypto.Cipher
+import javax.crypto.KeyGenerator
+import javax.crypto.SecretKey
+import javax.crypto.spec.GCMParameterSpec
 import java.util.concurrent.TimeUnit
 import java.util.zip.ZipInputStream
 
@@ -25,6 +36,8 @@ class MainActivity : Activity() {
     private val owner = "shababjkj-ctrl"
     private val repo = "Apk"
     private val branch = "main"
+    private val prefs by lazy { getSharedPreferences("ftc_secure_settings", MODE_PRIVATE) }
+    private val keyAlias = "ftc_zip_uploader_token_key"
     private val client = OkHttpClient.Builder()
         .connectTimeout(30, TimeUnit.SECONDS)
         .readTimeout(90, TimeUnit.SECONDS)
@@ -35,107 +48,209 @@ class MainActivity : Activity() {
     private lateinit var tokenInput: EditText
     private lateinit var status: TextView
     private lateinit var uploadButton: Button
+    private lateinit var selectedLabel: TextView
+    private lateinit var rememberToken: CheckBox
     private var zipUri: Uri? = null
     private var zipName = "No ZIP selected"
+
+    private val bg = Color.rgb(10, 14, 24)
+    private val panel = Color.rgb(20, 28, 44)
+    private val muted = Color.rgb(157, 171, 196)
+    private val white = Color.rgb(239, 244, 255)
+    private val cyan = Color.rgb(76, 220, 211)
+    private val gold = Color.rgb(255, 202, 119)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         buildUi()
+        loadRememberedToken()
+    }
+
+    private fun rounded(color: Int, stroke: Int = Color.TRANSPARENT): GradientDrawable =
+        GradientDrawable().apply {
+            setColor(color)
+            cornerRadius = dp(14).toFloat()
+            if (stroke != Color.TRANSPARENT) setStroke(dp(1), stroke)
+        }
+
+    private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
+
+    private fun text(value: String, size: Float, color: Int, bold: Boolean = false): TextView =
+        TextView(this).apply {
+            text = value
+            textSize = size
+            setTextColor(color)
+            if (bold) setTypeface(typeface, Typeface.BOLD)
+            setPadding(0, dp(4), 0, dp(4))
+        }
+
+    private fun addGap(parent: LinearLayout, height: Int = 10) {
+        parent.addView(View(this), LinearLayout.LayoutParams(1, dp(height)))
+    }
+
+    private fun card(parent: LinearLayout): LinearLayout {
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(16), dp(15), dp(16), dp(15))
+            background = rounded(panel, Color.rgb(39, 54, 76))
+        }
+        parent.addView(box, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(13) })
+        return box
+    }
+
+    private fun makeButton(caption: String, primary: Boolean = false): Button = Button(this).apply {
+        text = caption
+        isAllCaps = false
+        textSize = 15f
+        setTypeface(typeface, Typeface.BOLD)
+        setTextColor(if (primary) bg else white)
+        background = rounded(if (primary) cyan else Color.rgb(42, 55, 76))
+        stateListAnimator = null
+        minHeight = dp(50)
+        setPadding(dp(12), 0, dp(12), 0)
     }
 
     private fun buildUi() {
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(24, 28, 24, 24)
-            setBackgroundColor(0xFF0C1019.toInt())
+            setBackgroundColor(bg)
         }
         val scroll = ScrollView(this)
         val content = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(0, 0, 0, 16)
+            setPadding(dp(20), dp(28), dp(20), dp(24))
         }
-        fun label(text: String, size: Float = 15f, color: Int = 0xFFEAF0FF.toInt()): TextView =
-            TextView(this).apply {
-                this.text = text
-                textSize = size
-                setTextColor(color)
-                setPadding(0, 10, 0, 10)
-            }
-        content.addView(label("FTC ZIP UPLOADER", 25f))
-        content.addView(label("ZIP → GitHub → Actions Build → APK download", 13f, 0xFF9BA9C4.toInt()))
-        content.addView(label("1. GitHub Personal Access Token"))
+        content.addView(text("FTC", 13f, cyan, true))
+        content.addView(text("ZIP UPLOADER", 29f, white, true))
+        content.addView(text("ZIP  →  GITHUB  →  ACTIONS  →  APK", 12f, muted, true))
+        addGap(content, 18)
+
+        val tokenCard = card(content)
+        tokenCard.addView(text("01  ·  GITHUB TOKEN", 13f, gold, true))
         tokenInput = EditText(this).apply {
-            hint = "github_pat_... / ghp_..."
-            setHintTextColor(0xFF77839A.toInt())
-            setTextColor(0xFFFFFFFF.toInt())
+            hint = "github_pat_…  or  ghp_…"
+            setHintTextColor(muted)
+            setTextColor(white)
+            textSize = 15f
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
             setSingleLine(true)
-            setPadding(14, 12, 14, 12)
-            setBackgroundColor(0xFF202A3B.toInt())
+            setPadding(dp(13), dp(8), dp(13), dp(8))
+            background = rounded(Color.rgb(12, 19, 32), Color.rgb(53, 72, 99))
         }
-        content.addView(tokenInput, LinearLayout.LayoutParams(-1, 54))
-        content.addView(label("Token stays only in app memory and is cleared after the job."))
-        val tokenHelp = label(
-            "Token permissions: Fine-grained PAT → Repository access: Apk → Contents: Read and write; Actions: Read and write. Do not share your token.",
-            12f, 0xFFFFD28A.toInt()
-        )
-        content.addView(tokenHelp)
-        content.addView(label("2. Select project ZIP"))
-        val choose = Button(this).apply {
-            text = "SELECT ZIP FILE"
-            setOnClickListener {
-                val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
-                    addCategory(Intent.CATEGORY_OPENABLE)
-                    type = "application/zip"
-                }
-                @Suppress("DEPRECATION")
-                startActivityForResult(intent, 1001)
-            }
+        tokenCard.addView(tokenInput, LinearLayout.LayoutParams(-1, dp(52)))
+        addGap(tokenCard, 8)
+        rememberToken = CheckBox(this).apply {
+            text = "Remember token securely on this device"
+            textSize = 13f
+            setTextColor(white)
+            buttonTintList = android.content.res.ColorStateList.valueOf(cyan)
+            isChecked = true
         }
-        content.addView(choose, LinearLayout.LayoutParams(-1, 52))
-        val selected = label(zipName, 13f, 0xFFB7C5DD.toInt())
-        content.addView(selected)
+        rememberToken.setOnCheckedChangeListener { _, checked ->
+            if (!checked) prefs.edit().remove("token_cipher").apply()
+        }
+        tokenCard.addView(rememberToken)
+        tokenCard.addView(text("Encrypted with Android Keystore. Uncheck to delete the saved token.", 11f, muted))
+        tokenCard.addView(text("Fine-grained PAT: select repository Apk; Contents = Read and write; Actions = Read-only; Metadata = Read-only.", 11f, gold))
+
+        val zipCard = card(content)
+        zipCard.addView(text("02  ·  PROJECT ZIP", 13f, gold, true))
+        val choose = makeButton("＋  Select project ZIP")
+        zipCard.addView(choose, LinearLayout.LayoutParams(-1, dp(48)))
+        selectedLabel = text(zipName, 12f, muted)
+        zipCard.addView(selectedLabel)
         choose.setOnClickListener {
             val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
                 addCategory(Intent.CATEGORY_OPENABLE)
-                type = "*/*"
+                type = "application/zip"
             }
             startActivityForResult(intent, 1001)
         }
-        content.addView(label("Target repository"))
-        content.addView(label("$owner/$repo  •  branch: $branch", 16f, 0xFF7FE0B5.toInt()))
-        uploadButton = Button(this).apply {
-            text = "UPLOAD & BUILD"
-            setOnClickListener { startUpload() }
-        }
-        content.addView(uploadButton, LinearLayout.LayoutParams(-1, 56))
-        content.addView(label("Status / build log"))
+
+        val targetCard = card(content)
+        targetCard.addView(text("03  ·  TARGET REPOSITORY", 13f, gold, true))
+        targetCard.addView(text("$owner/$repo", 18f, cyan, true))
+        targetCard.addView(text("Branch: $branch  ·  Main branch contents will be replaced", 11f, muted))
+
+        uploadButton = makeButton("UPLOAD ZIP  &  START BUILD", true)
+        content.addView(uploadButton, LinearLayout.LayoutParams(-1, dp(54)).apply { bottomMargin = dp(14) })
+        uploadButton.setOnClickListener { startUpload() }
+
+        val logCard = card(content)
+        logCard.addView(text("BUILD STATUS / LOG", 13f, gold, true))
         status = TextView(this).apply {
-            text = "Ready. Select a ZIP and enter your GitHub token."
-            textSize = 13f
-            setTextColor(0xFFD9E2F2.toInt())
-            setPadding(14, 14, 14, 14)
-            setBackgroundColor(0xFF182131.toInt())
-            minHeight = 150
+            text = "Ready. Add your GitHub token and select a project ZIP."
+            textSize = 12f
+            setTextColor(white)
+            setPadding(dp(13), dp(13), dp(13), dp(13))
+            background = rounded(Color.rgb(9, 15, 26))
+            minHeight = dp(125)
+            typeface = Typeface.MONOSPACE
         }
-        content.addView(status, LinearLayout.LayoutParams(-1, ViewGroup.LayoutParams.WRAP_CONTENT))
-        content.addView(label(
-            "This replaces the repository's main branch contents. Only upload ZIP files you trust. The ZIP must contain .github/workflows/… to run its own build workflow.",
-            12f, 0xFFFFD28A.toInt()
-        ))
+        logCard.addView(status, LinearLayout.LayoutParams(-1, -2))
+        val footer = text("FTC GAMER  •  Keep your token private. Only upload ZIP files you trust.", 11f, muted)
+        footer.gravity = Gravity.CENTER
+        content.addView(footer)
         scroll.addView(content)
         root.addView(scroll, LinearLayout.LayoutParams(-1, 0, 1f))
         setContentView(root)
     }
 
-    @Deprecated("Deprecated in Android API, kept for broad device compatibility")
+    private fun loadRememberedToken() {
+        val saved = prefs.getString("token_cipher", null) ?: return
+        try {
+            tokenInput.setText(decryptToken(saved))
+            rememberToken.isChecked = true
+        } catch (_: Exception) {
+            prefs.edit().remove("token_cipher").apply()
+            log("Saved token could not be decrypted. Please enter it again.")
+        }
+    }
+
+    private fun saveToken(token: String) {
+        if (rememberToken.isChecked) prefs.edit().putString("token_cipher", encryptToken(token)).apply()
+        else prefs.edit().remove("token_cipher").apply()
+    }
+
+    private fun getSecretKey(): SecretKey {
+        val ks = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+        val existing = ks.getKey(keyAlias, null) as? SecretKey
+        if (existing != null) return existing
+        val generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore")
+        generator.init(KeyGenParameterSpec.Builder(keyAlias,
+            KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
+            .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+            .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+            .setRandomizedEncryptionRequired(true)
+            .build())
+        return generator.generateKey()
+    }
+
+    private fun encryptToken(token: String): String {
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.ENCRYPT_MODE, getSecretKey())
+        val encrypted = cipher.doFinal(token.toByteArray(Charsets.UTF_8))
+        return Base64.getEncoder().encodeToString(cipher.iv + encrypted)
+    }
+
+    private fun decryptToken(value: String): String {
+        val raw = Base64.getDecoder().decode(value)
+        require(raw.size > 12) { "Invalid saved token" }
+        val iv = raw.copyOfRange(0, 12)
+        val payload = raw.copyOfRange(12, raw.size)
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.DECRYPT_MODE, getSecretKey(), GCMParameterSpec(128, iv))
+        return String(cipher.doFinal(payload), Charsets.UTF_8)
+    }
+
+    @Deprecated("Deprecated API retained for Android compatibility")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
         if (requestCode == 1001 && resultCode == RESULT_OK) {
             zipUri = data?.data
-            zipName = zipUri?.lastPathSegment ?: "ZIP selected"
-            status.text = "Selected: $zipName"
-            // Update the selected-file label by rebuilding its visible text in the status area.
+            zipName = zipUri?.lastPathSegment?.substringAfterLast('/') ?: "ZIP selected"
+            selectedLabel.text = zipName
+            status.text = "Selected: $zipName\nReady to upload."
         }
     }
 
@@ -148,13 +263,16 @@ class MainActivity : Activity() {
         val uri = zipUri
         if (token.isBlank()) { status.text = "Enter a GitHub token first."; return }
         if (uri == null) { status.text = "Select a ZIP file first."; return }
+        try { saveToken(token) } catch (e: Exception) {
+            status.text = "Could not securely save token: ${e.message}"; return
+        }
         uploadButton.isEnabled = false
         status.text = "Reading ZIP..."
         Thread {
             try {
                 val entries = readZip(uri)
                 if (entries.isEmpty()) error("ZIP contains no files.")
-                if (entries.none { it.key.startsWith(".github/workflows/") }) {
+                if (entries.none { it.key.contains(".github/workflows/") }) {
                     error("No .github/workflows/ file found in ZIP. Add a GitHub Actions workflow first.")
                 }
                 log("Found ${entries.size} files. Checking GitHub access...")
@@ -174,18 +292,16 @@ class MainActivity : Activity() {
                         if (apk != null) {
                             val saved = saveApk(apk.first, apk.second)
                             log("APK saved to Downloads: $saved")
-                        } else {
-                            log("Build succeeded, but no APK artifact was found. Check workflow artifact name/path.")
-                        }
+                        } else log("Build succeeded, but no APK artifact was found. Check workflow artifact name/path.")
                     }
                 }
             } catch (e: Exception) {
                 log("ERROR: ${e.message ?: e.javaClass.simpleName}")
-            } finally {
-                runOnUiThread {
-                    tokenInput.text.clear()
-                    uploadButton.isEnabled = true
+                if (e.message.orEmpty().contains("403")) {
+                    log("FIX: Check token repository selection and Contents: Read and write; Actions: Read-only is enough to list/download runs and artifacts.")
                 }
+            } finally {
+                runOnUiThread { uploadButton.isEnabled = true }
             }
         }.start()
     }
@@ -200,9 +316,7 @@ class MainActivity : Activity() {
                     val entry = zip.nextEntry ?: break
                     if (!entry.isDirectory) {
                         val path = entry.name.replace('\\', '/')
-                        if (path.startsWith("/") || path.split("/").any { it == ".." }) {
-                            error("Unsafe ZIP path: $path")
-                        }
+                        if (path.startsWith("/") || path.split("/").any { it == ".." }) error("Unsafe ZIP path: $path")
                         if (!path.startsWith(".git/") && path != ".git") {
                             val out = ByteArrayOutputStream()
                             val buffer = ByteArray(8192)
@@ -222,13 +336,29 @@ class MainActivity : Activity() {
                 }
             }
         }
+        // ZIPs exported by file managers often wrap the project in one parent folder.
+        // Strip that wrapper only when the workflow is found one level below it.
+        if (result.keys.none { it.startsWith(".github/workflows/") }) {
+            val firstParts = result.keys.map { it.substringBefore('/') }.distinct()
+            if (firstParts.size == 1) {
+                val prefix = firstParts[0] + "/"
+                val nested = linkedMapOf<String, ByteArray>()
+                result.forEach { (path, bytes) ->
+                    if (path.startsWith(prefix)) nested[path.removePrefix(prefix)] = bytes
+                }
+                if (nested.keys.any { it.startsWith(".github/workflows/") }) {
+                    result.clear()
+                    result.putAll(nested)
+                    log("Detected project folder wrapper; using its contents as repository root.")
+                }
+            }
+        }
         return result
     }
 
     private fun api(token: String, method: String, path: String, body: JSONObject? = null): JSONObject {
-        val url = "https://api.github.com$path"
         val requestBody = body?.toString()?.toRequestBody("application/json".toMediaType())
-        val builder = Request.Builder().url(url)
+        val builder = Request.Builder().url("https://api.github.com$path")
             .header("Authorization", "Bearer $token")
             .header("Accept", "application/vnd.github+json")
             .header("X-GitHub-Api-Version", "2022-11-28")
@@ -239,43 +369,33 @@ class MainActivity : Activity() {
             else -> error("Unsupported HTTP method")
         }
         client.newCall(builder.build()).execute().use { response ->
-            val text = response.body?.string().orEmpty()
+            val responseText = response.body?.string().orEmpty()
             if (!response.isSuccessful) {
-                val message = try { JSONObject(text).optString("message", text) } catch (_: Exception) { text }
-                error("GitHub API ${response.code}: $message")
+                val message = try { JSONObject(responseText).optString("message", responseText) } catch (_: Exception) { responseText }
+                error("GitHub API ${response.code} at $path: $message")
             }
-            return if (text.isBlank()) JSONObject() else JSONObject(text)
+            return if (responseText.isBlank()) JSONObject() else JSONObject(responseText)
         }
     }
 
     private fun uploadTree(token: String, files: LinkedHashMap<String, ByteArray>): String {
         val ref = api(token, "GET", "/repos/$owner/$repo/git/ref/heads/$branch")
         val oldCommit = ref.getJSONObject("object").getString("sha")
-        val oldCommitData = api(token, "GET", "/repos/$owner/$repo/git/commits/$oldCommit")
         val tree = JSONArray()
         var count = 0
         for ((path, bytes) in files) {
-            val b64 = Base64.getEncoder().encodeToString(bytes)
-            val blobBody = JSONObject().put("content", b64).put("encoding", "base64")
+            val blobBody = JSONObject().put("content", Base64.getEncoder().encodeToString(bytes)).put("encoding", "base64")
             val blob = api(token, "POST", "/repos/$owner/$repo/git/blobs", blobBody)
-            tree.put(JSONObject()
-                .put("path", path)
-                .put("mode", "100644")
-                .put("type", "blob")
-                .put("sha", blob.getString("sha")))
+            tree.put(JSONObject().put("path", path).put("mode", "100644").put("type", "blob").put("sha", blob.getString("sha")))
             count++
-            if (count % 10 == 0) log("Uploaded $count/${files.size} files to GitHub...")
+            if (count % 5 == 0 || count == files.size) log("Uploaded $count/${files.size} files...")
         }
-        val newTree = api(token, "POST", "/repos/$owner/$repo/git/trees",
-            JSONObject().put("tree", tree))
+        val newTree = api(token, "POST", "/repos/$owner/$repo/git/trees", JSONObject().put("tree", tree))
         val commit = api(token, "POST", "/repos/$owner/$repo/git/commits",
-            JSONObject()
-                .put("message", "Upload project ZIP from FTC ZIP Uploader")
-                .put("tree", newTree.getString("sha"))
-                .put("parents", JSONArray().put(oldCommit)))
-        api(token, "PATCH", "/repos/$owner/$repo/git/refs/heads/$branch",
-            JSONObject().put("sha", commit.getString("sha")).put("force", true))
-        log("GitHub main branch replaced with ${files.size} ZIP files.")
+            JSONObject().put("message", "Upload project ZIP from FTC ZIP Uploader")
+                .put("tree", newTree.getString("sha")).put("parents", JSONArray().put(oldCommit)))
+        api(token, "PATCH", "/repos/$owner/$repo/git/refs/heads/$branch", JSONObject().put("sha", commit.getString("sha")))
+        log("GitHub main branch updated with ${files.size} files.")
         return commit.getString("sha")
     }
 
@@ -286,10 +406,10 @@ class MainActivity : Activity() {
             val runs = data.optJSONArray("workflow_runs") ?: JSONArray()
             for (i in 0 until runs.length()) {
                 val run = runs.getJSONObject(i)
-                if (!run.optString("head_sha").equals(commitSha, ignoreCase = true)) continue
-                val statusValue = run.optString("status")
-                log("Actions: $statusValue")
-                if (statusValue == "completed") return run
+                if (!run.optString("head_sha").equals(commitSha, true)) continue
+                val state = run.optString("status")
+                log("Actions: $state")
+                if (state == "completed") return run
             }
             Thread.sleep(10000)
         }
@@ -306,22 +426,17 @@ class MainActivity : Activity() {
             val name = item.optString("name")
             if (!name.contains("apk", true) && !name.contains("project", true)) continue
             val id = item.getLong("id")
-            val request = Request.Builder()
-                .url("https://api.github.com/repos/$owner/$repo/actions/artifacts/$id/zip")
-                .header("Authorization", "Bearer $token")
-                .header("Accept", "application/vnd.github+json")
-                .header("X-GitHub-Api-Version", "2022-11-28")
-                .get().build()
+            val request = Request.Builder().url("https://api.github.com/repos/$owner/$repo/actions/artifacts/$id/zip")
+                .header("Authorization", "Bearer $token").header("Accept", "application/vnd.github+json")
+                .header("X-GitHub-Api-Version", "2022-11-28").get().build()
             client.newCall(request).execute().use { response ->
                 if (!response.isSuccessful) error("Artifact download failed: HTTP ${response.code}")
-                val bytes = response.body?.bytes() ?: error("Empty artifact archive")
-                val zis = ZipInputStream(ByteArrayInputStream(bytes))
-                zis.use { zip ->
+                val archive = response.body?.bytes() ?: error("Empty artifact archive")
+                ZipInputStream(ByteArrayInputStream(archive)).use { zip ->
                     while (true) {
                         val entry = zip.nextEntry ?: break
                         if (!entry.isDirectory && entry.name.endsWith(".apk", true)) {
-                            val out = ByteArrayOutputStream()
-                            zip.copyTo(out)
+                            val out = ByteArrayOutputStream(); zip.copyTo(out)
                             return out.toByteArray() to entry.name.substringAfterLast('/')
                         }
                     }
@@ -332,22 +447,16 @@ class MainActivity : Activity() {
     }
 
     private fun saveApk(bytes: ByteArray, fileName: String): String {
-        val safeName = fileName.replace(Regex("[^A-Za-z0-9._-]"), "_")
-            .let { if (it.endsWith(".apk", true)) it else "FTC-Build.apk" }
+        val safeName = fileName.replace(Regex("[^A-Za-z0-9._-]"), "_").let { if (it.endsWith(".apk", true)) it else "FTC-Build.apk" }
         val values = ContentValues().apply {
             put(MediaStore.Downloads.DISPLAY_NAME, safeName)
             put(MediaStore.Downloads.MIME_TYPE, "application/vnd.android.package-archive")
             put(MediaStore.Downloads.RELATIVE_PATH, "Download/FTC ZIP Uploader")
             put(MediaStore.Downloads.IS_PENDING, 1)
         }
-        val uri = contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
-            ?: error("Cannot create APK in Downloads.")
-        contentResolver.openOutputStream(uri).use { stream ->
-            requireNotNull(stream) { "Cannot write APK." }
-            stream.write(bytes)
-        }
-        values.clear()
-        values.put(MediaStore.Downloads.IS_PENDING, 0)
+        val uri = contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values) ?: error("Cannot create APK in Downloads.")
+        contentResolver.openOutputStream(uri).use { stream -> requireNotNull(stream) { "Cannot write APK." }; stream.write(bytes) }
+        values.clear(); values.put(MediaStore.Downloads.IS_PENDING, 0)
         contentResolver.update(uri, values, null, null)
         return "Download/FTC ZIP Uploader/$safeName"
     }
