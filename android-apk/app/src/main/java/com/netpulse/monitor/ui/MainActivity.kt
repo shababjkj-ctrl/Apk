@@ -116,12 +116,18 @@ class MainActivity : ComponentActivity() {
         val prefs = getSharedPreferences("netpulse_prefs", Context.MODE_PRIVATE)
         val savedIconPath = prefs.getString("overlay_icon_path", null)?.takeIf { File(it).exists() }
         val savedCircleShape = prefs.getBoolean("overlay_circle_shape", true)
+        val savedHttp = prefs.getBoolean(CaptureForegroundService.EXTRA_CAPTURE_HTTP, true)
+        val savedTcp = prefs.getBoolean(CaptureForegroundService.EXTRA_CAPTURE_TCP, true)
+        val savedUdp = prefs.getBoolean(CaptureForegroundService.EXTRA_CAPTURE_UDP, true)
 
         CaptureBus.updateStats {
             it.copy(
                 logDirectoryPath = logStorage.logDir.absolutePath,
                 customOverlayIconPath = savedIconPath,
-                overlayCircleShape = savedCircleShape
+                overlayCircleShape = savedCircleShape,
+                captureHttp = savedHttp,
+                captureTcp = savedTcp,
+                captureUdp = savedUdp
             )
         }
 
@@ -142,8 +148,14 @@ class MainActivity : ComponentActivity() {
                     logStorage = logStorage,
                     onToggleCapture = { enable ->
                         runCatching {
+                            val cur = CaptureBus.stats.value
                             val intent = Intent(this, CaptureForegroundService::class.java).apply {
                                 action = if (enable) CaptureForegroundService.ACTION_START else CaptureForegroundService.ACTION_STOP
+                                if (enable) {
+                                    putExtra(CaptureForegroundService.EXTRA_CAPTURE_HTTP, cur.captureHttp)
+                                    putExtra(CaptureForegroundService.EXTRA_CAPTURE_TCP, cur.captureTcp)
+                                    putExtra(CaptureForegroundService.EXTRA_CAPTURE_UDP, cur.captureUdp)
+                                }
                             }
                             if (enable) {
                                 ContextCompat.startForegroundService(this, intent)
@@ -152,6 +164,26 @@ class MainActivity : ComponentActivity() {
                             }
                         }.onFailure { err ->
                             Toast.makeText(this, "Capture start failed: ${err.message}", Toast.LENGTH_SHORT).show()
+                        }
+                    },
+                    onUpdateProtocolFilters = { http, tcp, udp ->
+                        prefs.edit()
+                            .putBoolean(CaptureForegroundService.EXTRA_CAPTURE_HTTP, http)
+                            .putBoolean(CaptureForegroundService.EXTRA_CAPTURE_TCP, tcp)
+                            .putBoolean(CaptureForegroundService.EXTRA_CAPTURE_UDP, udp)
+                            .apply()
+                        CaptureBus.updateStats {
+                            it.copy(captureHttp = http, captureTcp = tcp, captureUdp = udp)
+                        }
+                        if (CaptureBus.stats.value.isCapturing) {
+                            runCatching {
+                                startService(Intent(this, CaptureForegroundService::class.java).apply {
+                                    action = CaptureForegroundService.ACTION_UPDATE_FILTERS
+                                    putExtra(CaptureForegroundService.EXTRA_CAPTURE_HTTP, http)
+                                    putExtra(CaptureForegroundService.EXTRA_CAPTURE_TCP, tcp)
+                                    putExtra(CaptureForegroundService.EXTRA_CAPTURE_UDP, udp)
+                                })
+                            }
                         }
                     },
                     onSendTestProbe = {
@@ -302,6 +334,7 @@ class MainActivity : ComponentActivity() {
 private fun NetPulseApp(
     logStorage: LogStorage,
     onToggleCapture: (Boolean) -> Unit,
+    onUpdateProtocolFilters: (Boolean, Boolean, Boolean) -> Unit,
     onSendTestProbe: () -> Unit,
     onSendTcpUdpProbe: () -> Unit,
     onHotspotTapped: (Boolean) -> Unit,
@@ -380,6 +413,7 @@ private fun NetPulseApp(
             when (activeTab) {
                 0 -> CaptureDashboardScreen(
                     onToggleCapture = onToggleCapture,
+                    onUpdateProtocolFilters = onUpdateProtocolFilters,
                     onSendTestProbe = onSendTestProbe,
                     onSendTcpUdpProbe = onSendTcpUdpProbe,
                     onHotspotTapped = onHotspotTapped,
@@ -588,6 +622,7 @@ private fun AppUpdateDialog(onDismiss: () -> Unit) {
 @Composable
 private fun CaptureDashboardScreen(
     onToggleCapture: (Boolean) -> Unit,
+    onUpdateProtocolFilters: (Boolean, Boolean, Boolean) -> Unit,
     onSendTestProbe: () -> Unit,
     onSendTcpUdpProbe: () -> Unit,
     onHotspotTapped: (Boolean) -> Unit,
@@ -723,9 +758,14 @@ private fun CaptureDashboardScreen(
                             fontWeight = FontWeight.Bold
                         )
                         Spacer(modifier = Modifier.height(4.dp))
+                        val activePortsText = buildList {
+                            if (stats.captureHttp) add("HTTP :3030")
+                            if (stats.captureTcp) add("TCP :7090/7080")
+                            if (stats.captureUdp) add("UDP :5080")
+                        }.joinToString(" · ").ifEmpty { "কোনো প্রোটোকল সিলেক্ট করা নেই" }
                         Text(
-                            text = "HTTP :3030 · TCP :7090/7080 · UDP :5080",
-                            color = TextSecondary,
+                            text = activePortsText,
+                            color = if (!stats.captureHttp && !stats.captureTcp && !stats.captureUdp) AccentRose else TextSecondary,
                             fontSize = 11.5.sp,
                             fontFamily = FontFamily.Monospace,
                             maxLines = 1,
@@ -749,6 +789,69 @@ private fun CaptureDashboardScreen(
                             checkedTrackColor = AccentEmerald
                         )
                     )
+                }
+
+                Spacer(modifier = Modifier.height(14.dp))
+                HorizontalDivider(color = BorderSubtle)
+                Spacer(modifier = Modifier.height(12.dp))
+
+                Text(
+                    text = "Protocol Mode (আলাদা বা একসাথে ক্যাপচার করুন)",
+                    color = TextSecondary,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Medium
+                )
+                Spacer(modifier = Modifier.height(8.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    ProtocolToggleCard(
+                        label = "HTTP",
+                        portHint = ":3030",
+                        enabled = stats.captureHttp,
+                        accent = AccentEmerald,
+                        modifier = Modifier.weight(1f),
+                        onClick = { onUpdateProtocolFilters(!stats.captureHttp, stats.captureTcp, stats.captureUdp) }
+                    )
+                    ProtocolToggleCard(
+                        label = "TCP",
+                        portHint = ":7090",
+                        enabled = stats.captureTcp,
+                        accent = AccentAmber,
+                        modifier = Modifier.weight(1f),
+                        onClick = { onUpdateProtocolFilters(stats.captureHttp, !stats.captureTcp, stats.captureUdp) }
+                    )
+                    ProtocolToggleCard(
+                        label = "UDP",
+                        portHint = ":5080",
+                        enabled = stats.captureUdp,
+                        accent = AccentSky,
+                        modifier = Modifier.weight(1f),
+                        onClick = { onUpdateProtocolFilters(stats.captureHttp, stats.captureTcp, !stats.captureUdp) }
+                    )
+                }
+                Spacer(modifier = Modifier.height(8.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    val isAll = stats.captureHttp && stats.captureTcp && stats.captureUdp
+                    val isOnlyHttp = stats.captureHttp && !stats.captureTcp && !stats.captureUdp
+                    val isOnlyTcp = !stats.captureHttp && stats.captureTcp && !stats.captureUdp
+                    val isOnlyUdp = !stats.captureHttp && !stats.captureTcp && stats.captureUdp
+                    QuickProtocolPresetButton("All", isAll, Modifier.weight(1f)) {
+                        onUpdateProtocolFilters(true, true, true)
+                    }
+                    QuickProtocolPresetButton("HTTP Only", isOnlyHttp, Modifier.weight(1f)) {
+                        onUpdateProtocolFilters(true, false, false)
+                    }
+                    QuickProtocolPresetButton("TCP Only", isOnlyTcp, Modifier.weight(1f)) {
+                        onUpdateProtocolFilters(false, true, false)
+                    }
+                    QuickProtocolPresetButton("UDP Only", isOnlyUdp, Modifier.weight(1f)) {
+                        onUpdateProtocolFilters(false, false, true)
+                    }
                 }
 
                 Spacer(modifier = Modifier.height(14.dp))
@@ -1291,6 +1394,81 @@ private fun MetricItem(label: String, value: String, color: Color) {
             fontSize = 20.sp,
             fontWeight = FontWeight.Bold,
             fontFamily = FontFamily.Monospace
+        )
+    }
+}
+
+@Composable
+private fun ProtocolToggleCard(
+    label: String,
+    portHint: String,
+    enabled: Boolean,
+    accent: Color,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit
+) {
+    Column(
+        modifier = modifier
+            .clip(RoundedCornerShape(10.dp))
+            .background(if (enabled) accent.copy(alpha = 0.14f) else SurfaceElevated)
+            .border(1.dp, if (enabled) accent.copy(alpha = 0.65f) else BorderSubtle, RoundedCornerShape(10.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 10.dp, vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(2.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = label,
+                color = if (enabled) accent else TextSecondary,
+                fontSize = 12.sp,
+                fontFamily = FontFamily.Monospace,
+                fontWeight = FontWeight.Bold
+            )
+            Text(
+                text = if (enabled) "ON" else "OFF",
+                color = if (enabled) accent else TextSecondary.copy(alpha = 0.7f),
+                fontSize = 9.5.sp,
+                fontFamily = FontFamily.Monospace,
+                fontWeight = FontWeight.Bold
+            )
+        }
+        Text(
+            text = portHint,
+            color = TextSecondary,
+            fontSize = 10.sp,
+            fontFamily = FontFamily.Monospace
+        )
+    }
+}
+
+@Composable
+private fun QuickProtocolPresetButton(
+    label: String,
+    selected: Boolean,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit
+) {
+    Box(
+        modifier = modifier
+            .clip(RoundedCornerShape(8.dp))
+            .background(if (selected) AccentEmerald.copy(alpha = 0.18f) else SurfaceElevated)
+            .border(1.dp, if (selected) AccentEmerald.copy(alpha = 0.6f) else BorderSubtle, RoundedCornerShape(8.dp))
+            .clickable(onClick = onClick)
+            .padding(vertical = 6.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(
+            text = label,
+            color = if (selected) AccentEmerald else TextSecondary,
+            fontSize = 10.sp,
+            fontFamily = FontFamily.Monospace,
+            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
         )
     }
 }

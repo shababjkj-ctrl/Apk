@@ -43,6 +43,9 @@ data class CaptureEvent(
 data class CaptureStats(
     val isCapturing: Boolean = false,
     val isPaused: Boolean = false,
+    val captureHttp: Boolean = true,
+    val captureTcp: Boolean = true,
+    val captureUdp: Boolean = true,
     val captureStartTimeMs: Long = 0L,
     val totalBytes: Long = 0L,
     val overlayVisible: Boolean = false,

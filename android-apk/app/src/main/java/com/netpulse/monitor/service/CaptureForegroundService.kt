@@ -60,6 +60,10 @@ class CaptureForegroundService : Service() {
     companion object {
         const val ACTION_START = "com.netpulse.monitor.ACTION_START_CAPTURE"
         const val ACTION_STOP = "com.netpulse.monitor.ACTION_STOP_CAPTURE"
+        const val ACTION_UPDATE_FILTERS = "com.netpulse.monitor.ACTION_UPDATE_FILTERS"
+        const val EXTRA_CAPTURE_HTTP = "capture_http"
+        const val EXTRA_CAPTURE_TCP = "capture_tcp"
+        const val EXTRA_CAPTURE_UDP = "capture_udp"
         const val ACTION_TEST_HTTP_PROBE = "com.netpulse.monitor.ACTION_TEST_HTTP_PROBE"
         const val ACTION_TEST_TCP_UDP_PROBE = "com.netpulse.monitor.ACTION_TEST_TCP_UDP_PROBE"
         private const val CHANNEL_ID = "netpulse_capture_channel"
@@ -216,12 +220,61 @@ class CaptureForegroundService : Service() {
         CaptureBus.updateStats { s -> s.copy(activeMatchTarget = "$host:$port") }
     }
 
+    private fun isHttpCaptureEnabled(): Boolean = CaptureBus.stats.value.captureHttp
+    private fun isTcpCaptureEnabled(): Boolean = CaptureBus.stats.value.captureTcp
+    private fun isUdpCaptureEnabled(): Boolean = CaptureBus.stats.value.captureUdp
+
+    private fun activeCaptureLabel(): String {
+        val st = CaptureBus.stats.value
+        val parts = ArrayList<String>(3)
+        if (st.captureHttp) parts.add("HTTP :3030")
+        if (st.captureTcp) parts.add("TCP :7090")
+        if (st.captureUdp) parts.add("UDP :5080")
+        return if (parts.isEmpty()) "Capture standby (no protocol selected)" else "Capture active · ${parts.joinToString(" · ")}"
+    }
+
+    private fun applyFilterPreferences(intent: Intent?) {
+        val prefs = getSharedPreferences("netpulse_prefs", Context.MODE_PRIVATE)
+        val cur = CaptureBus.stats.value
+        val http = intent?.getBooleanExtra(EXTRA_CAPTURE_HTTP, prefs.getBoolean(EXTRA_CAPTURE_HTTP, cur.captureHttp))
+            ?: prefs.getBoolean(EXTRA_CAPTURE_HTTP, cur.captureHttp)
+        val tcp = intent?.getBooleanExtra(EXTRA_CAPTURE_TCP, prefs.getBoolean(EXTRA_CAPTURE_TCP, cur.captureTcp))
+            ?: prefs.getBoolean(EXTRA_CAPTURE_TCP, cur.captureTcp)
+        val udp = intent?.getBooleanExtra(EXTRA_CAPTURE_UDP, prefs.getBoolean(EXTRA_CAPTURE_UDP, cur.captureUdp))
+            ?: prefs.getBoolean(EXTRA_CAPTURE_UDP, cur.captureUdp)
+        prefs.edit()
+            .putBoolean(EXTRA_CAPTURE_HTTP, http)
+            .putBoolean(EXTRA_CAPTURE_TCP, tcp)
+            .putBoolean(EXTRA_CAPTURE_UDP, udp)
+            .apply()
+        CaptureBus.updateStats { it.copy(captureHttp = http, captureTcp = tcp, captureUdp = udp) }
+    }
+
+    private fun refreshActiveNotification() {
+        if (!isRunning.get()) return
+        runCatching {
+            val mgr = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            mgr.notify(NOTIFICATION_ID, buildNotification(activeCaptureLabel()))
+        }
+    }
+
     override fun onCreate() {
         super.onCreate()
         System.setProperty("http.keepAlive", "true")
         System.setProperty("http.maxConnections", "16")
         logStorage = LogStorage(this)
-        CaptureBus.updateStats { it.copy(logDirectoryPath = logStorage.logDir.absolutePath) }
+        val prefs = getSharedPreferences("netpulse_prefs", Context.MODE_PRIVATE)
+        val http = prefs.getBoolean(EXTRA_CAPTURE_HTTP, true)
+        val tcp = prefs.getBoolean(EXTRA_CAPTURE_TCP, true)
+        val udp = prefs.getBoolean(EXTRA_CAPTURE_UDP, true)
+        CaptureBus.updateStats {
+            it.copy(
+                logDirectoryPath = logStorage.logDir.absolutePath,
+                captureHttp = http,
+                captureTcp = tcp,
+                captureUdp = udp
+            )
+        }
         createNotificationChannel()
     }
 
@@ -231,6 +284,10 @@ class CaptureForegroundService : Service() {
                 stopCaptureEngine()
                 stopSelf()
                 return START_NOT_STICKY
+            }
+            ACTION_UPDATE_FILTERS -> {
+                applyFilterPreferences(intent)
+                refreshActiveNotification()
             }
             ACTION_TEST_HTTP_PROBE -> {
                 if (isRunning.get()) {
@@ -243,8 +300,9 @@ class CaptureForegroundService : Service() {
                 }
             }
             ACTION_START, null -> {
+                applyFilterPreferences(intent)
                 val startedFg = runCatching {
-                    startForeground(NOTIFICATION_ID, buildNotification("Capture active · HTTP :3030 · TCP :7090 · UDP :5080"))
+                    startForeground(NOTIFICATION_ID, buildNotification(activeCaptureLabel()))
                 }.isSuccess
                 if (!startedFg) {
                     stopSelf()
@@ -491,7 +549,6 @@ class CaptureForegroundService : Service() {
                     else -> ByteArray(0)
                 }
 
-                val seq = httpSeq.incrementAndGet()
                 val pathOnly = runCatching { URI(rawTarget).path ?: "/" }.getOrDefault(rawTarget.substringBefore("?"))
                 val urlHost = runCatching { URI(rawTarget).host }.getOrNull()
                 val headerHost = headers.entries.firstOrNull { it.key.equals("Host", true) }?.value?.substringBefore(":")
@@ -524,7 +581,7 @@ class CaptureForegroundService : Service() {
 
                 var sendWireBody = respBody
                 var stripEncoding = false
-                if (pathOnly.endsWith("/GetLoginData") && status == 200) {
+                if (pathOnly.endsWith("/GetLoginData") && status == 200 && (isTcpCaptureEnabled() || isUdpCaptureEnabled())) {
                     val rw = PacketDecoder.rewriteGetLoginData(respBody, contentEncoding, TCP_ONLINE_PORT, TCP_CHAT_PORT)
                     if (rw.rewritten && rw.onlineTarget != null) {
                         onlineTarget = rw.onlineTarget
@@ -562,91 +619,94 @@ class CaptureForegroundService : Service() {
                 }
                 output.flush()
 
-                // Persist to Https.json (with headers, full 16KB hex, AES-decrypted / protobuf / JSON text) and emit live event
-                val reqContentEncoding = headers.entries.firstOrNull { it.key.equals("Content-Encoding", true) }?.value
-                val reqDec = PacketDecoder.tryDecryptHttpPayload(reqBody, reqContentEncoding)
-                val respDec = PacketDecoder.tryDecryptHttpPayload(respBody, contentEncoding)
+                if (isHttpCaptureEnabled()) {
+                    val seq = httpSeq.incrementAndGet()
+                    // Persist to Https.json (with headers, full 16KB hex, AES-decrypted / protobuf / JSON text) and emit live event
+                    val reqContentEncoding = headers.entries.firstOrNull { it.key.equals("Content-Encoding", true) }?.value
+                    val reqDec = PacketDecoder.tryDecryptHttpPayload(reqBody, reqContentEncoding)
+                    val respDec = PacketDecoder.tryDecryptHttpPayload(respBody, contentEncoding)
 
-                val respHeaderMap = LinkedHashMap<String, String>()
-                for ((hk, hv) in respHeaders) {
-                    val prev = respHeaderMap[hk]
-                    respHeaderMap[hk] = if (prev == null) hv else "$prev, $hv"
-                }
+                    val respHeaderMap = LinkedHashMap<String, String>()
+                    for ((hk, hv) in respHeaders) {
+                        val prev = respHeaderMap[hk]
+                        respHeaderMap[hk] = if (prev == null) hv else "$prev, $hv"
+                    }
 
-                val nowMs = System.currentTimeMillis()
-                val jsonEntry = JSONObject().apply {
-                    put("seq", seq)
-                    put("type", "http")
-                    put("timestamp", formatIso(nowMs))
-                    put("request", JSONObject().apply {
-                        put("method", method)
-                        put("path", rawTarget)
-                        put("path_only", pathOnly)
-                        put("host", targetHost)
-                        put("headers", JSONObject(headers))
-                        put("body_len", reqBody.size)
-                        put("body_hex", reqBody.toHexPreview(16384))
-                        if (reqDec.method != null) {
-                            put("decrypted_method", reqDec.method)
-                            put("plain_hex", reqDec.plainBytes.toHexPreview(16384))
-                            if (!reqDec.plainText.isNullOrBlank()) {
-                                put("plain_text", reqDec.plainText)
+                    val nowMs = System.currentTimeMillis()
+                    val jsonEntry = JSONObject().apply {
+                        put("seq", seq)
+                        put("type", "http")
+                        put("timestamp", formatIso(nowMs))
+                        put("request", JSONObject().apply {
+                            put("method", method)
+                            put("path", rawTarget)
+                            put("path_only", pathOnly)
+                            put("host", targetHost)
+                            put("headers", JSONObject(headers))
+                            put("body_len", reqBody.size)
+                            put("body_hex", reqBody.toHexPreview(16384))
+                            if (reqDec.method != null) {
+                                put("decrypted_method", reqDec.method)
+                                put("plain_hex", reqDec.plainBytes.toHexPreview(16384))
+                                if (!reqDec.plainText.isNullOrBlank()) {
+                                    put("plain_text", reqDec.plainText)
+                                }
+                                if (reqDec.tree.isNotEmpty()) {
+                                    put("protobuf_tree", PacketDecoder.protobufTreeToJson(reqDec.tree))
+                                }
                             }
-                            if (reqDec.tree.isNotEmpty()) {
-                                put("protobuf_tree", PacketDecoder.protobufTreeToJson(reqDec.tree))
+                        })
+                        put("response", JSONObject().apply {
+                            put("status", status)
+                            put("duration_ms", durationMs)
+                            put("rewritten_tcp", stripEncoding)
+                            put("headers", JSONObject(respHeaderMap))
+                            put("body_len", sendWireBody.size)
+                            put("body_hex", sendWireBody.toHexPreview(16384))
+                            if (respDec.method != null) {
+                                put("decrypted_method", respDec.method)
+                                put("plain_hex", respDec.plainBytes.toHexPreview(16384))
+                                if (!respDec.plainText.isNullOrBlank()) {
+                                    put("plain_text", respDec.plainText)
+                                }
+                                if (respDec.tree.isNotEmpty()) {
+                                    put("protobuf_tree", PacketDecoder.protobufTreeToJson(respDec.tree))
+                                }
                             }
-                        }
-                    })
-                    put("response", JSONObject().apply {
-                        put("status", status)
-                        put("duration_ms", durationMs)
-                        put("rewritten_tcp", stripEncoding)
-                        put("headers", JSONObject(respHeaderMap))
-                        put("body_len", sendWireBody.size)
-                        put("body_hex", sendWireBody.toHexPreview(16384))
-                        if (respDec.method != null) {
-                            put("decrypted_method", respDec.method)
-                            put("plain_hex", respDec.plainBytes.toHexPreview(16384))
-                            if (!respDec.plainText.isNullOrBlank()) {
-                                put("plain_text", respDec.plainText)
-                            }
-                            if (respDec.tree.isNotEmpty()) {
-                                put("protobuf_tree", PacketDecoder.protobufTreeToJson(respDec.tree))
-                            }
-                        }
-                    })
-                }
-                logStorage.appendEntry(LogStorage.HTTP_FILE, jsonEntry)
+                        })
+                    }
+                    logStorage.appendEntry(LogStorage.HTTP_FILE, jsonEntry)
 
-                val decodedTree = respDec.tree.ifEmpty { reqDec.tree }
-                val decodedLabel = respDec.method ?: reqDec.method ?: "HTTP/1.1"
-                val previewBytes = if (respDec.method != null) respDec.plainBytes else decBody
-                val asciiText = respDec.plainText?.take(240)
-                    ?: reqDec.plainText?.take(240)
-                    ?: toAsciiPreview(previewBytes)
+                    val decodedTree = respDec.tree.ifEmpty { reqDec.tree }
+                    val decodedLabel = respDec.method ?: reqDec.method ?: "HTTP/1.1"
+                    val previewBytes = if (respDec.method != null) respDec.plainBytes else decBody
+                    val asciiText = respDec.plainText?.take(240)
+                        ?: reqDec.plainText?.take(240)
+                        ?: toAsciiPreview(previewBytes)
 
-                val totalLen = reqBody.size + sendWireBody.size
-                val summarySuffix = if (stripEncoding) " [→ TCP 7090/7080]" else ""
-                CaptureBus.updateStats { it.copy(httpCount = seq, totalBytes = it.totalBytes + totalLen) }
-                CaptureBus.emitEvent(
-                    CaptureEvent(
-                        id = eventIdGen.incrementAndGet(),
-                        seq = seq,
-                        timestamp = formatTime(nowMs),
-                        protocol = ProtocolType.HTTP,
-                        direction = Direction.REQ,
-                        endpoint = "$targetHost$pathOnly",
-                        summary = "$method $pathOnly → $status (${durationMs}ms)$summarySuffix",
-                        lengthBytes = totalLen,
-                        statusCode = status,
-                        durationMs = durationMs,
-                        hexPreview = sendWireBody.toHexPreview(160),
-                        asciiPreview = asciiText,
-                        decodedMethod = decodedLabel,
-                        protobufTree = decodedTree,
-                        rawJson = jsonEntry.toString(2).take(6000)
+                    val totalLen = reqBody.size + sendWireBody.size
+                    val summarySuffix = if (stripEncoding) " [→ TCP 7090/7080]" else ""
+                    CaptureBus.updateStats { it.copy(httpCount = seq, totalBytes = it.totalBytes + totalLen) }
+                    CaptureBus.emitEvent(
+                        CaptureEvent(
+                            id = eventIdGen.incrementAndGet(),
+                            seq = seq,
+                            timestamp = formatTime(nowMs),
+                            protocol = ProtocolType.HTTP,
+                            direction = Direction.REQ,
+                            endpoint = "$targetHost$pathOnly",
+                            summary = "$method $pathOnly → $status (${durationMs}ms)$summarySuffix",
+                            lengthBytes = totalLen,
+                            statusCode = status,
+                            durationMs = durationMs,
+                            hexPreview = sendWireBody.toHexPreview(160),
+                            asciiPreview = asciiText,
+                            decodedMethod = decodedLabel,
+                            protobufTree = decodedTree,
+                            rawJson = jsonEntry.toString(2).take(6000)
+                        )
                     )
-                )
+                }
             } catch (_: Throwable) {
             }
         }
@@ -655,7 +715,6 @@ class CaptureForegroundService : Service() {
     private suspend fun handleHttpConnectTunnel(target: String, clientIn: InputStream, clientOut: OutputStream) {
         val host = target.substringBefore(":")
         val port = target.substringAfter(":", "443").toIntOrNull() ?: 443
-        val seq = httpSeq.incrementAndGet()
         try {
             val resolvedIp = GARENA_DNS_MAP[host] ?: host
             val upstream = Socket()
@@ -663,30 +722,33 @@ class CaptureForegroundService : Service() {
             clientOut.write("HTTP/1.1 200 Connection Established\r\n\r\n".toByteArray())
             clientOut.flush()
 
-            val nowMs = System.currentTimeMillis()
-            val entry = JSONObject().apply {
-                put("seq", seq)
-                put("type", "http_connect")
-                put("timestamp", formatIso(nowMs))
-                put("target", target)
-            }
-            logStorage.appendEntry(LogStorage.HTTP_FILE, entry)
-            CaptureBus.updateStats { it.copy(httpCount = seq) }
-            CaptureBus.emitEvent(
-                CaptureEvent(
-                    id = eventIdGen.incrementAndGet(),
-                    seq = seq,
-                    timestamp = formatTime(nowMs),
-                    protocol = ProtocolType.HTTP,
-                    direction = Direction.REQ,
-                    endpoint = target,
-                    summary = "CONNECT $target",
-                    lengthBytes = 0,
-                    statusCode = 200,
-                    decodedMethod = "TUNNEL",
-                    rawJson = entry.toString(2)
+            if (isHttpCaptureEnabled()) {
+                val seq = httpSeq.incrementAndGet()
+                val nowMs = System.currentTimeMillis()
+                val entry = JSONObject().apply {
+                    put("seq", seq)
+                    put("type", "http_connect")
+                    put("timestamp", formatIso(nowMs))
+                    put("target", target)
+                }
+                logStorage.appendEntry(LogStorage.HTTP_FILE, entry)
+                CaptureBus.updateStats { it.copy(httpCount = seq) }
+                CaptureBus.emitEvent(
+                    CaptureEvent(
+                        id = eventIdGen.incrementAndGet(),
+                        seq = seq,
+                        timestamp = formatTime(nowMs),
+                        protocol = ProtocolType.HTTP,
+                        direction = Direction.REQ,
+                        endpoint = target,
+                        summary = "CONNECT $target",
+                        lengthBytes = 0,
+                        statusCode = 200,
+                        decodedMethod = "TUNNEL",
+                        rawJson = entry.toString(2)
+                    )
                 )
-            )
+            }
 
             val t1 = serviceScope.launch { pipeStream(clientIn, upstream.getOutputStream()) }
             val t2 = serviceScope.launch { pipeStream(upstream.getInputStream(), clientOut) }
@@ -1033,7 +1095,7 @@ class CaptureForegroundService : Service() {
     }
 
     private fun handleMatchFrameRewrite(frame: ByteArray, ftype: String): ByteArray? {
-        if (frame.size <= 5) return null
+        if (!isUdpCaptureEnabled() || frame.size <= 5) return null
         val body = frame.copyOfRange(5, frame.size)
         val info = PacketDecoder.extractAllUdpInfoFromMatchFrame(body)
         if (info.keys.isNotEmpty() || info.masks.isNotEmpty()) {
@@ -1065,11 +1127,13 @@ class CaptureForegroundService : Service() {
     }
 
     private fun enqueueTcpLog(label: String, dir: Direction, ptype: String, data: ByteArray) {
+        if (!isTcpCaptureEnabled()) return
         val seq = tcpSeq.incrementAndGet()
         tcpLogQueue.offer(TcpLogItem(seq, System.currentTimeMillis(), label, dir, ptype, data))
     }
 
     private fun enqueueUdpLog(dir: Direction, fromAddr: String, toAddr: String, data: ByteArray) {
+        if (!isUdpCaptureEnabled()) return
         val seq = udpSeq.incrementAndGet()
         udpLogQueue.offer(UdpLogItem(seq, System.currentTimeMillis(), dir, fromAddr, toAddr, data))
     }
