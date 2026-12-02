@@ -1,0 +1,74 @@
+name: Build Android APK
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-apk:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          java-version: '17'
+          distribution: 'temurin'
+
+      - name: Cache Debug Keystore for Smooth In-App Updates
+        uses: actions/cache@v4
+        with:
+          path: ~/.android/debug.keystore
+          key: ftc-debug-keystore-${{ runner.os }}-v2-${{ github.run_id }}
+          restore-keys: |
+            ftc-debug-keystore-${{ runner.os }}-v2-
+            ftc-debug-keystore-${{ runner.os }}-v1
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
+
+      - name: Build Debug APK
+        working-directory: android-apk
+        run: |
+          V_CODE="${{ github.run_number }}"
+          V_NAME="1.0.${{ github.run_number }}"
+          B_EPOCH="$(date -u +%s)"
+          B_SHA="${{ github.run_id }}-${{ github.sha }}"
+          gradle assembleDebug --no-daemon -PversionCode="$V_CODE" -PversionName="$V_NAME" -PgithubRepo="${{ github.repository }}" -PbuildEpoch="$B_EPOCH" -PbuildSha="$B_SHA"
+          cp app/build/outputs/apk/debug/app-debug.apk app/build/outputs/apk/debug/FTC.apk
+          printf '{"versionCode":%s,"versionName":"%s","buildEpoch":%s,"buildSha":"%s","repo":"%s","updatedAt":"%s","apkUrl":"https://github.com/%s/releases/download/latest/FTC.apk"}\n' \
+            "$V_CODE" "$V_NAME" "$B_EPOCH" "$B_SHA" "${{ github.repository }}" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "${{ github.repository }}" \
+            > app/build/outputs/apk/debug/version.json
+
+      - name: Upload APK Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: FTC-apk
+          path: android-apk/app/build/outputs/apk/debug/FTC.apk
+          if-no-files-found: error
+
+      - name: Publish Rolling GitHub Release for In-App Auto Update
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          APK_PATH="android-apk/app/build/outputs/apk/debug/FTC.apk"
+          VER_PATH="android-apk/app/build/outputs/apk/debug/version.json"
+          NOTES="FTC CAPTURE v1.0.${{ github.run_number }} (build ${{ github.run_number }})"
+          if gh release view latest >/dev/null 2>&1; then
+            gh release upload latest "$APK_PATH" "$VER_PATH" --clobber
+            gh release edit latest --latest --title "FTC CAPTURE v1.0.${{ github.run_number }}" --notes "$NOTES"
+          else
+            gh release create latest "$APK_PATH" "$VER_PATH" \
+              --title "FTC CAPTURE v1.0.${{ github.run_number }}" \
+              --notes "$NOTES" \
+              --latest
+          fi
