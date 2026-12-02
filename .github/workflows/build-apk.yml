@@ -22,26 +22,25 @@ jobs:
           java-version: '17'
           distribution: 'temurin'
 
-      - name: Cache Debug Keystore for Smooth In-App Updates
-        uses: actions/cache@v4
-        with:
-          path: ~/.android/debug.keystore
-          key: ftc-debug-keystore-${{ runner.os }}-v2-${{ github.run_id }}
-          restore-keys: |
-            ftc-debug-keystore-${{ runner.os }}-v2-
-            ftc-debug-keystore-${{ runner.os }}-v1
-
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.7'
 
+      - name: Prepare Deterministic Debug Signing Keystore
+        working-directory: android-apk
+        run: |
+          if [ -f app/ftc-debug.p12.b64 ]; then
+            base64 -d app/ftc-debug.p12.b64 > app/ftc-debug.p12
+          fi
+          keytool -list -keystore app/ftc-debug.p12 -storetype PKCS12 -storepass android >/dev/null
+
       - name: Build Debug APK
         working-directory: android-apk
         run: |
-          V_CODE="${{ github.run_number }}"
-          V_NAME="1.0.${{ github.run_number }}"
           B_EPOCH="$(date -u +%s)"
+          V_CODE="$((B_EPOCH - 1700000000))"
+          V_NAME="1.0.${{ github.run_number }}"
           B_SHA="${{ github.run_id }}-${{ github.sha }}"
           gradle assembleDebug --no-daemon -PversionCode="$V_CODE" -PversionName="$V_NAME" -PgithubRepo="${{ github.repository }}" -PbuildEpoch="$B_EPOCH" -PbuildSha="$B_SHA"
           cp app/build/outputs/apk/debug/app-debug.apk app/build/outputs/apk/debug/FTC.apk

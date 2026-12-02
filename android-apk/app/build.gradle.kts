@@ -30,7 +30,23 @@ android {
         buildConfigField("String", "BUILD_SHA", "\"$ciBuildSha\"")
     }
 
+    signingConfigs {
+        getByName("debug") {
+            val repoKeystore = file("ftc-debug.p12")
+            if (repoKeystore.exists()) {
+                storeFile = repoKeystore
+                storeType = "PKCS12"
+                storePassword = "android"
+                keyAlias = "androiddebugkey"
+                keyPassword = "android"
+            }
+        }
+    }
+
     buildTypes {
+        getByName("debug") {
+            signingConfig = signingConfigs.getByName("debug")
+        }
         release {
             isMinifyEnabled = false
             proguardFiles(
