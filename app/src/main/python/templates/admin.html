@@ -1,0 +1,461 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>FTC GAMER GLORY premium bot — Admin Panel</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&family=Outfit:wght@600;700;800&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <style>
+    :root {
+      --bg: #07090f;
+      --surface: #0e131f;
+      --surface-2: #141b2d;
+      --border: #1e2840;
+      --text: #f8fafc;
+      --muted: #94a3b8;
+      --gold: #f59e0b;
+      --emerald: #10b981;
+      --crimson: #ef4444;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      background: var(--bg);
+      color: var(--text);
+      font-family: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, sans-serif;
+      min-height: 100vh;
+      padding-bottom: 40px;
+    }
+    .topbar {
+      position: sticky;
+      top: 0;
+      z-index: 30;
+      background: rgba(7, 9, 15, 0.94);
+      backdrop-filter: blur(12px);
+      border-bottom: 1px solid var(--border);
+      padding: 12px 16px;
+    }
+    .topbar-inner {
+      max-width: 1280px;
+      margin: 0 auto;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+    .brand { display: flex; align-items: center; gap: 10px; }
+    .brand-mark {
+      width: 38px;
+      height: 38px;
+      border-radius: 10px;
+      background: linear-gradient(135deg, #f59e0b 0%, #d97706 100%);
+      color: #090d16;
+      display: grid;
+      place-items: center;
+      font-family: 'Outfit', sans-serif;
+      font-weight: 800;
+      font-size: 14px;
+    }
+    .brand-name { font-family: 'Outfit', sans-serif; font-weight: 800; font-size: 16px; }
+    .brand-sub { font-size: 12px; color: var(--muted); }
+    .btn {
+      height: 36px;
+      padding: 0 12px;
+      border-radius: 9px;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      color: var(--text);
+      font-family: inherit;
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+      text-decoration: none;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      white-space: nowrap;
+    }
+    .btn:hover { border-color: var(--gold); }
+    .btn-gold { background: linear-gradient(135deg, #f59e0b 0%, #d97706 100%); color: #090d16; border: none; font-weight: 700; }
+    .btn-emerald { background: rgba(16, 185, 129, 0.15); border-color: rgba(16, 185, 129, 0.4); color: #6ee7b7; }
+    .btn-danger { background: rgba(239, 68, 68, 0.12); border-color: rgba(239, 68, 68, 0.35); color: #fca5a5; }
+    .wrap { max-width: 1280px; margin: 0 auto; padding: 18px 16px; display: flex; flex-direction: column; gap: 16px; }
+    .login-box { max-width: 400px; margin: 70px auto; background: var(--surface); border: 1px solid var(--border); border-radius: 16px; padding: 24px; }
+    .kpi-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 12px; }
+    .kpi { background: var(--surface); border: 1px solid var(--border); border-radius: 14px; padding: 14px; }
+    .kpi-label { font-size: 11px; color: var(--muted); font-weight: 600; }
+    .kpi-val { font-family: 'JetBrains Mono', monospace; font-variant-numeric: tabular-nums; font-size: 22px; font-weight: 700; margin-top: 4px; }
+    .grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+    @media (max-width: 900px) { .grid-2 { grid-template-columns: 1fr; } }
+    .panel { background: var(--surface); border: 1px solid var(--border); border-radius: 16px; padding: 16px; }
+    .panel-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 12px; flex-wrap: wrap; }
+    .panel-title { font-family: 'Outfit', sans-serif; font-size: 15px; font-weight: 700; }
+    .field { margin-bottom: 10px; }
+    .field label { display: block; font-size: 11px; color: var(--muted); font-weight: 600; margin-bottom: 4px; }
+    .field input {
+      width: 100%;
+      height: 40px;
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 9px;
+      padding: 0 11px;
+      color: var(--text);
+      font-size: 13px;
+      outline: none;
+    }
+    .row-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+    .table-wrap { overflow-x: auto; max-height: 300px; overflow-y: auto; }
+    table { width: 100%; border-collapse: collapse; font-size: 12px; }
+    th { text-align: left; padding: 8px; font-size: 11px; color: var(--muted); border-bottom: 1px solid var(--border); }
+    td { padding: 8px; border-bottom: 1px solid rgba(30, 40, 64, 0.55); font-variant-numeric: tabular-nums; }
+    .mono { font-family: 'JetBrains Mono', monospace; }
+    .toast {
+      position: fixed; bottom: 20px; right: 20px; z-index: 60;
+      background: var(--surface-2); border: 1px solid var(--gold); color: var(--text);
+      padding: 10px 15px; border-radius: 11px; font-size: 13px; display: none;
+    }
+  </style>
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="brand">
+        <div class="brand-mark">FTC</div>
+        <div>
+          <div class="brand-name">FTC GAMER GLORY premium bot</div>
+          <div class="brand-sub">Administrator Control Center</div>
+        </div>
+      </div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;">
+        <a class="btn" href="/dashboard">User Dashboard</a>
+        <a class="btn" href="/index">Live Console</a>
+      </div>
+    </div>
+  </header>
+
+  <div id="authSection" class="login-box" style="display:none;">
+    <h2 style="font-family:'Outfit',sans-serif;font-size:18px;margin-bottom:6px;">Admin Authentication</h2>
+    <p style="font-size:12px;color:var(--muted);margin-bottom:16px;">Enter the master administrator password to unlock system controls.</p>
+    <form onsubmit="adminLogin(event)">
+      <div class="field">
+        <label for="adminPw">Admin Password</label>
+        <input id="adminPw" type="password" placeholder="Enter admin password" required />
+      </div>
+      <button class="btn btn-gold" style="width:100%;height:42px;margin-top:6px;" type="submit">Unlock Admin Panel</button>
+    </form>
+  </div>
+
+  <main id="adminMain" class="wrap" style="display:none;">
+    <section class="kpi-grid">
+      <div class="kpi"><div class="kpi-label">Registered Users</div><div id="aUsers" class="kpi-val">0</div></div>
+      <div class="kpi"><div class="kpi-label">Total User Credits</div><div id="aCredits" class="kpi-val" style="color:var(--gold);">0</div></div>
+      <div class="kpi"><div class="kpi-label">Active Coupons</div><div id="aCoupons" class="kpi-val">0</div></div>
+      <div class="kpi"><div class="kpi-label">Bots Online</div><div id="aOnline" class="kpi-val" style="color:var(--emerald);">0 / 0</div></div>
+      <div class="kpi"><div class="kpi-label">Total Matches</div><div id="aMatches" class="kpi-val">0</div></div>
+      <div class="kpi"><div class="kpi-label">Live Weekly Glory</div><div id="aGlory" class="kpi-val" style="color:var(--gold);">0</div></div>
+    </section>
+
+    <section class="grid-2">
+      <div class="panel">
+        <div class="panel-head">
+          <div class="panel-title">Coupon Generator</div>
+          <button class="btn btn-danger" type="button" onclick="deleteUsedCoupons()">Purge Used</button>
+        </div>
+        <form onsubmit="createCoupons(event)" class="row-2" style="margin-bottom:12px;">
+          <div class="field">
+            <label for="cCredits">Credits per Code</label>
+            <input id="cCredits" type="number" value="50" min="1" required />
+          </div>
+          <div class="field">
+            <label for="cCount">Quantity</label>
+            <input id="cCount" type="number" value="1" min="1" max="20" required />
+          </div>
+          <button class="btn btn-gold" style="grid-column:span 2;height:40px;" type="submit">Generate Coupon Code(s)</button>
+        </form>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>Code</th><th>Credits</th><th>Status</th><th>Action</th></tr></thead>
+            <tbody id="couponsBody"></tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="panel">
+        <div class="panel-head">
+          <div class="panel-title">User Accounts &amp; Credits</div>
+        </div>
+        <form onsubmit="createUser(event)" style="margin-bottom:12px;">
+          <div class="row-2">
+            <div class="field"><label for="nuName">Username</label><input id="nuName" type="text" required /></div>
+            <div class="field"><label for="nuPass">Password</label><input id="nuPass" type="text" required /></div>
+          </div>
+          <div class="row-2">
+            <div class="field"><label for="nuCred">Initial Credits</label><input id="nuCred" type="number" value="50" min="0" /></div>
+            <div class="field" style="display:flex;align-items:flex-end;"><button class="btn btn-emerald" style="width:100%;height:40px;" type="submit">Create User</button></div>
+          </div>
+        </form>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>User</th><th>Credits</th><th>Guilds</th><th>Action</th></tr></thead>
+            <tbody id="usersBody"></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <section class="grid-2">
+      <div class="panel">
+        <div class="panel-head"><div class="panel-title">Engine Tuning &amp; Bulk Operations</div></div>
+        <form onsubmit="saveSettings(event)">
+          <div class="row-2">
+            <div class="field"><label for="sMaxConc">Max Concurrent Matches (0=unlimited)</label><input id="sMaxConc" type="number" min="0" /></div>
+            <div class="field"><label for="sIdle">Match Idle Timeout (s)</label><input id="sIdle" type="number" min="8" step="0.5" /></div>
+          </div>
+          <div class="row-2">
+            <div class="field"><label for="sSearch">Match Search Timeout (s)</label><input id="sSearch" type="number" min="15" step="0.5" /></div>
+            <div class="field"><label for="sTtl">Token Cache TTL (s)</label><input id="sTtl" type="number" min="300" /></div>
+          </div>
+          <button class="btn btn-gold" style="width:100%;height:40px;margin-bottom:12px;" type="submit">Apply Engine Parameters</button>
+        </form>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;">
+          <button class="btn" type="button" onclick="bulkAction('sync_guilds')">Sync All Guilds</button>
+          <button class="btn" type="button" onclick="bulkAction('pause_all')">Pause All</button>
+          <button class="btn btn-emerald" type="button" onclick="bulkAction('resume_all')">Resume All</button>
+          <button class="btn" type="button" onclick="bulkAction('restart_all')">Restart All</button>
+          <button class="btn btn-danger" type="button" onclick="bulkAction('clear_logs')">Clear Logs</button>
+        </div>
+      </div>
+
+      <div class="panel">
+        <div class="panel-head"><div class="panel-title">Global System Notices</div></div>
+        <form onsubmit="createNotice(event)" style="margin-bottom:12px;">
+          <div class="field"><label for="nTitle">Title</label><input id="nTitle" type="text" required /></div>
+          <div class="field"><label for="nMsg">Message</label><input id="nMsg" type="text" required /></div>
+          <button class="btn btn-gold" style="width:100%;height:40px;" type="submit">Publish Notice</button>
+        </form>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>Title</th><th>Message</th><th>Action</th></tr></thead>
+            <tbody id="noticesBody"></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <div id="toast" class="toast"></div>
+
+  <script>
+    function esc(s) { return String(s ?? '').replace(/[&<>"']/g, m => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[m])); }
+    function toast(msg) {
+      const el = document.getElementById('toast');
+      el.textContent = msg;
+      el.style.display = 'block';
+      clearTimeout(window._t);
+      window._t = setTimeout(() => { el.style.display = 'none'; }, 3000);
+    }
+
+    async function adminLogin(e) {
+      e.preventDefault();
+      const password = document.getElementById('adminPw').value;
+      const res = await fetch('/api/admin/login', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ password })
+      });
+      const d = await res.json();
+      if (d.ok) {
+        initAdmin();
+      } else {
+        toast(d.error || 'Incorrect password');
+      }
+    }
+
+    async function initAdmin() {
+      const res = await fetch('/api/admin/stats');
+      const d = await res.json();
+      if (!d.ok) {
+        document.getElementById('authSection').style.display = 'block';
+        document.getElementById('adminMain').style.display = 'none';
+        return;
+      }
+      document.getElementById('authSection').style.display = 'none';
+      document.getElementById('adminMain').style.display = 'flex';
+      document.getElementById('aUsers').textContent = d.total_users || 0;
+      document.getElementById('aCredits').textContent = Number(d.total_credits || 0).toLocaleString();
+      document.getElementById('aCoupons').textContent = d.total_coupons || 0;
+      document.getElementById('aOnline').textContent = `${d.online_bots || 0} / ${d.total_bots || 0}`;
+      document.getElementById('aMatches').textContent = d.total_matches || 0;
+      document.getElementById('aGlory').textContent = Number(d.total_glory || 0).toLocaleString();
+      await Promise.all([loadCoupons(), loadUsers(), loadSettings(), loadNotices()]);
+    }
+
+    async function loadCoupons() {
+      const res = await fetch('/api/admin/coupons');
+      const d = await res.json();
+      if (!d.ok) return;
+      document.getElementById('couponsBody').innerHTML = (d.coupons || []).map(c => `
+        <tr>
+          <td class="mono">${esc(c.code)}</td>
+          <td class="mono" style="color:var(--gold);">${c.credits}</td>
+          <td>${c.used_by ? 'Used by ' + esc(c.used_by) : '<span style="color:var(--emerald);">Available</span>'}</td>
+          <td><button class="btn btn-danger" type="button" onclick="deleteCoupon('${esc(c.code)}')">Del</button></td>
+        </tr>
+      `).join('');
+    }
+
+    async function createCoupons(e) {
+      e.preventDefault();
+      const credits = Number(document.getElementById('cCredits').value);
+      const count = Number(document.getElementById('cCount').value);
+      const res = await fetch('/api/admin/coupon/create', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ credits, count })
+      });
+      const d = await res.json();
+      toast(d.ok ? 'Generated: ' + (d.codes || []).join(', ') : (d.error || 'Failed'));
+      loadCoupons();
+    }
+
+    async function deleteCoupon(code) {
+      await fetch('/api/admin/coupon/delete', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ mode: 'single', code })
+      });
+      loadCoupons();
+    }
+
+    async function deleteUsedCoupons() {
+      const res = await fetch('/api/admin/coupon/delete', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ mode: 'used' })
+      });
+      const d = await res.json();
+      toast('Removed ' + (d.removed || 0) + ' used coupons');
+      loadCoupons();
+    }
+
+    async function loadUsers() {
+      const res = await fetch('/api/admin/users');
+      const d = await res.json();
+      if (!d.ok) return;
+      document.getElementById('usersBody').innerHTML = (d.users || []).map(u => `
+        <tr>
+          <td><strong>${esc(u.username)}</strong></td>
+          <td class="mono" style="color:var(--gold);">${u.credits}</td>
+          <td class="mono">${(u.guilds || []).length}</td>
+          <td style="display:flex;gap:5px;">
+            <button class="btn" type="button" onclick="addCredits('${esc(u.username)}', 50)">+50</button>
+            ${u.username !== 'admin' ? `<button class="btn btn-danger" type="button" onclick="deleteUser('${esc(u.username)}')">Del</button>` : ''}
+          </td>
+        </tr>
+      `).join('');
+    }
+
+    async function createUser(e) {
+      e.preventDefault();
+      const username = document.getElementById('nuName').value.trim();
+      const password = document.getElementById('nuPass').value.trim();
+      const credits = Number(document.getElementById('nuCred').value || 0);
+      const res = await fetch('/api/admin/user/action', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'create_user', username, password, credits })
+      });
+      const d = await res.json();
+      toast(d.ok ? 'User created: ' + d.username : (d.error || 'Failed'));
+      loadUsers();
+    }
+
+    async function addCredits(username, amount) {
+      const res = await fetch('/api/admin/credits/add', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ username, amount })
+      });
+      const d = await res.json();
+      toast(d.ok ? `${username} balance: ${d.new_balance}` : (d.error || 'Failed'));
+      loadUsers();
+    }
+
+    async function deleteUser(username) {
+      const res = await fetch('/api/admin/user/action', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'delete_user', username })
+      });
+      const d = await res.json();
+      toast(d.ok ? 'Deleted ' + username : (d.error || 'Failed'));
+      loadUsers();
+    }
+
+    async function loadSettings() {
+      const res = await fetch('/api/admin/settings');
+      const d = await res.json();
+      if (!d.ok) return;
+      document.getElementById('sMaxConc').value = d.max_concurrent_matches;
+      document.getElementById('sIdle').value = d.match_idle_timeout;
+      document.getElementById('sSearch').value = d.match_search_timeout;
+      document.getElementById('sTtl').value = d.token_cache_ttl;
+    }
+
+    async function saveSettings(e) {
+      e.preventDefault();
+      const res = await fetch('/api/admin/settings', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          max_concurrent_matches: Number(document.getElementById('sMaxConc').value),
+          match_idle_timeout: Number(document.getElementById('sIdle').value),
+          match_search_timeout: Number(document.getElementById('sSearch').value),
+          token_cache_ttl: Number(document.getElementById('sTtl').value),
+        })
+      });
+      const d = await res.json();
+      toast(d.ok ? 'Engine parameters saved.' : 'Failed to save');
+    }
+
+    async function bulkAction(action) {
+      const res = await fetch('/api/admin/bulk', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action })
+      });
+      const d = await res.json();
+      toast(d.ok ? 'Bulk action completed: ' + action : (d.error || 'Failed'));
+      initAdmin();
+    }
+
+    async function loadNotices() {
+      const res = await fetch('/api/admin/notices');
+      const d = await res.json();
+      if (!d.ok) return;
+      document.getElementById('noticesBody').innerHTML = (d.notices || []).map(n => `
+        <tr>
+          <td><strong>${esc(n.title)}</strong></td>
+          <td>${esc(n.message)}</td>
+          <td><button class="btn btn-danger" type="button" onclick="dismissNotice('${esc(n.id)}')">Remove</button></td>
+        </tr>
+      `).join('');
+    }
+
+    async function createNotice(e) {
+      e.preventDefault();
+      const title = document.getElementById('nTitle').value.trim();
+      const message = document.getElementById('nMsg').value.trim();
+      const res = await fetch('/api/admin/notice/create', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ title, message })
+      });
+      const d = await res.json();
+      if (d.ok) {
+        document.getElementById('nTitle').value = '';
+        document.getElementById('nMsg').value = '';
+        toast('Notice published.');
+        loadNotices();
+      }
+    }
+
+    async function dismissNotice(id) {
+      await fetch('/api/admin/notice/dismiss', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id })
+      });
+      loadNotices();
+    }
+
+    initAdmin();
+  </script>
+</body>
+</html>
