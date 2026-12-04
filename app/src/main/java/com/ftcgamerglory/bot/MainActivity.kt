@@ -37,6 +37,7 @@ import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
+import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
 
@@ -45,6 +46,11 @@ class MainActivity : AppCompatActivity() {
     companion object {
         const val TELEGRAM_URL = "https://t.me/FTCGamerCommunity"
         const val ENTRY_DURATION_MS = 6200L
+        const val REMOTE_POLL_INTERVAL_MS = 45000L
+        const val PREFS_REMOTE_GUARD = "ftc_remote_guard"
+        const val DEFAULT_LOCK_TITLE = "New Update Available!"
+        const val DEFAULT_LOCK_MSG =
+            "নতুন আপডেট এসেছে! এই ভার্সনটি বন্ধ করা হয়েছে। নতুন আপডেট পেতে আমাদের অফিসিয়াল টেলিগ্রাম চ্যানেলে জয়েন করুন।"
     }
 
     private lateinit var webView: WebView
@@ -55,6 +61,15 @@ class MainActivity : AppCompatActivity() {
     private lateinit var toolsModal: FrameLayout
     private lateinit var keepAwakeBtn: TextView
 
+    // Un-dismissible Remote Force-Update / Kill Switch Overlay
+    private lateinit var updateLockOverlay: LinearLayout
+    private lateinit var lockTitleTv: TextView
+    private lateinit var lockMsgTv: TextView
+    private lateinit var lockVersionTv: TextView
+    private lateinit var lockJoinBtn: Button
+    private var lockTelegramUrl: String = TELEGRAM_URL
+    private var isAppForceLocked: Boolean = false
+
     private val handler = Handler(Looper.getMainLooper())
     private var entryMediaPlayer: MediaPlayer? = null
     private var serverLoaded = false
@@ -62,6 +77,14 @@ class MainActivity : AppCompatActivity() {
     private var entryPlayed = false
     private var awaitingTelegramReturn = false
     private var keepScreenAwake = false
+    private var initialLaunchHandled = false
+
+    private val remotePollRunnable = object : Runnable {
+        override fun run() {
+            checkRemoteConfigAsync(manual = false)
+            handler.postDelayed(this, REMOTE_POLL_INTERVAL_MS)
+        }
+    }
 
     private val notifLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
@@ -288,8 +311,10 @@ class MainActivity : AppCompatActivity() {
         })
         toolsCard.addView(makeToolButton("Replay FTC Entry Intro", "#141B2D", "#F87171") {
             toolsModal.visibility = View.GONE
-            entryPlayed = false
-            startEpicEntrySequence()
+            if (!isAppForceLocked) {
+                entryPlayed = false
+                startEpicEntrySequence()
+            }
         })
         toolsCard.addView(makeToolButton("Open Live Console (/index)", "#141B2D", "#7DD3FC") {
             toolsModal.visibility = View.GONE
@@ -437,10 +462,136 @@ class MainActivity : AppCompatActivity() {
         gateCard.addView(continueButton)
         telegramGate.addView(gateCard)
 
+        // Stage 0 (Topmost Un-dismissible Lock): Remote Force-Update / Kill Switch Screen
+        updateLockOverlay = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+            visibility = View.GONE
+            setBackgroundColor(Color.parseColor("#F705070D"))
+            setPadding(dp(24), dp(24), dp(24), dp(24))
+            layoutParams = FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT
+            )
+            setOnClickListener { }
+        }
+
+        val lockCard = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+            setPadding(dp(22), dp(26), dp(22), dp(22))
+            background = GradientDrawable().apply {
+                setColor(Color.parseColor("#0E131F"))
+                cornerRadius = dp(22).toFloat()
+                setStroke(dp(2), Color.parseColor("#EF4444"))
+            }
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            )
+        }
+
+        val lockBadge = TextView(this).apply {
+            text = "UPDATE AVAILABLE · APK LOCKED"
+            textSize = 10.5f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(Color.parseColor("#FCA5A5"))
+            setPadding(dp(12), dp(5), dp(12), dp(5))
+            background = GradientDrawable().apply {
+                setColor(Color.parseColor("#3B1219"))
+                cornerRadius = dp(20).toFloat()
+                setStroke(dp(1), Color.parseColor("#EF4444"))
+            }
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
+                bottomMargin = dp(14)
+            }
+        }
+
+        val lockLogo = makeCircularLogo(88, 3).apply {
+            (layoutParams as LinearLayout.LayoutParams).bottomMargin = dp(14)
+        }
+
+        lockTitleTv = TextView(this).apply {
+            text = DEFAULT_LOCK_TITLE
+            textSize = 19f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(Color.parseColor("#F59E0B"))
+            gravity = Gravity.CENTER
+        }
+
+        lockMsgTv = TextView(this).apply {
+            text = DEFAULT_LOCK_MSG
+            textSize = 13.5f
+            setTextColor(Color.parseColor("#E2E8F0"))
+            gravity = Gravity.CENTER
+            setPadding(0, dp(10), 0, dp(12))
+            setLineSpacing(dp(4).toFloat(), 1f)
+        }
+
+        lockVersionTv = TextView(this).apply {
+            text = "Current v${BuildConfig.VERSION_NAME}  ·  Required Update"
+            textSize = 11f
+            typeface = Typeface.MONOSPACE
+            setTextColor(Color.parseColor("#94A3B8"))
+            gravity = Gravity.CENTER
+            setPadding(0, 0, 0, dp(18))
+        }
+
+        lockJoinBtn = Button(this).apply {
+            text = "Join Telegram to Update (@FTCGamerCommunity)"
+            isAllCaps = false
+            setTextColor(Color.parseColor("#07090F"))
+            typeface = Typeface.DEFAULT_BOLD
+            background = GradientDrawable().apply {
+                setColor(Color.parseColor("#F59E0B"))
+                cornerRadius = dp(12).toFloat()
+            }
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                dp(50)
+            ).apply {
+                bottomMargin = dp(10)
+            }
+            setOnClickListener { openUpdateTelegramUrl() }
+        }
+
+        val lockRetryBtn = Button(this).apply {
+            text = "Check Update Status"
+            isAllCaps = false
+            setTextColor(Color.parseColor("#CBD5E1"))
+            typeface = Typeface.DEFAULT_BOLD
+            background = GradientDrawable().apply {
+                setColor(Color.parseColor("#141B2D"))
+                cornerRadius = dp(12).toFloat()
+                setStroke(dp(1), Color.parseColor("#1E2840"))
+            }
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                dp(44)
+            )
+            setOnClickListener {
+                Toast.makeText(this@MainActivity, "Checking server...", Toast.LENGTH_SHORT).show()
+                checkRemoteConfigAsync(manual = true)
+            }
+        }
+
+        lockCard.addView(lockBadge)
+        lockCard.addView(lockLogo)
+        lockCard.addView(lockTitleTv)
+        lockCard.addView(lockMsgTv)
+        lockCard.addView(lockVersionTv)
+        lockCard.addView(lockJoinBtn)
+        lockCard.addView(lockRetryBtn)
+        updateLockOverlay.addView(lockCard)
+
         outerFrame.addView(mainColumn)
         outerFrame.addView(toolsModal)
         outerFrame.addView(entryStage)
         outerFrame.addView(telegramGate)
+        outerFrame.addView(updateLockOverlay)
         setContentView(outerFrame)
 
         webView.loadDataWithBaseURL(
@@ -458,14 +609,30 @@ class MainActivity : AppCompatActivity() {
 
         requestNotificationPermissionIfNeeded()
         updateOverlayButtonLabel()
-        BotForegroundService.start(this)
-        waitForServerAndLoad()
 
-        // Immediately send user to Telegram channel BEFORE entry animation & bot start
-        launchTelegramChannel()
+        // Apply cached lock state immediately before launching services/Telegram
+        val prefs = getSharedPreferences(PREFS_REMOTE_GUARD, MODE_PRIVATE)
+        if (prefs.getBoolean("locked", false)) {
+            applyUpdateLockState(
+                locked = true,
+                title = prefs.getString("title", DEFAULT_LOCK_TITLE) ?: DEFAULT_LOCK_TITLE,
+                message = prefs.getString("message", DEFAULT_LOCK_MSG) ?: DEFAULT_LOCK_MSG,
+                telegramUrl = prefs.getString("telegram_url", TELEGRAM_URL) ?: TELEGRAM_URL,
+                latestVersion = prefs.getString("latest_version", "2.0.0") ?: "2.0.0"
+            )
+        } else {
+            beginUnlockedStartupFlow()
+        }
+
+        // Start polling remote_config.json immediately and periodically
+        handler.post(remotePollRunnable)
 
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
+                if (isAppForceLocked || updateLockOverlay.visibility == View.VISIBLE) {
+                    moveTaskToBack(true)
+                    return
+                }
                 if (entryStage.visibility == View.VISIBLE) {
                     finishEntrySequence()
                     return
@@ -486,7 +653,128 @@ class MainActivity : AppCompatActivity() {
         })
     }
 
+    private fun beginUnlockedStartupFlow() {
+        if (initialLaunchHandled || isAppForceLocked) return
+        initialLaunchHandled = true
+        BotForegroundService.start(this)
+        waitForServerAndLoad()
+        // Immediately send user to Telegram channel BEFORE entry animation & bot start
+        launchTelegramChannel()
+    }
+
+    private fun checkRemoteConfigAsync(manual: Boolean) {
+        val baseUrl = BuildConfig.REMOTE_CONFIG_URL.trim()
+        if (baseUrl.isEmpty()) return
+
+        Thread {
+            try {
+                val sep = if (baseUrl.contains("?")) "&" else "?"
+                val url = URL("${baseUrl}${sep}t=${System.currentTimeMillis()}")
+                val conn = (url.openConnection() as HttpURLConnection).apply {
+                    connectTimeout = 4500
+                    readTimeout = 4500
+                    setRequestProperty("Cache-Control", "no-cache")
+                    useCaches = false
+                }
+                if (conn.responseCode == 200) {
+                    val body = conn.inputStream.bufferedReader().use { it.readText() }
+                    val root = JSONObject(body)
+                    // Firebase URL points to /appConfig.json; also accept the legacy flat JSON format.
+                    val json = if (root.has("appConfig") && root.opt("appConfig") is JSONObject) {
+                        root.optJSONObject("appConfig") ?: root
+                    } else root
+                    val appEnabled = json.optBoolean(
+                        "enabled",
+                        json.optBoolean("app_enabled", true)
+                    )
+                    val forceUpdate = json.optBoolean("force_update", false)
+                    val minVersionCode = json.optInt("min_version_code", 1)
+                    val latestVersion = json.optString("latest_version", BuildConfig.VERSION_NAME)
+                    val title = json.optString("title", DEFAULT_LOCK_TITLE).ifBlank { DEFAULT_LOCK_TITLE }
+                    val message = json.optString("message", DEFAULT_LOCK_MSG).ifBlank { DEFAULT_LOCK_MSG }
+                    val tgUrl = json.optString(
+                        "channelUrl",
+                        json.optString("telegram_url", TELEGRAM_URL)
+                    ).ifBlank { TELEGRAM_URL }
+
+                    val shouldLock = !appEnabled || forceUpdate || (minVersionCode > BuildConfig.VERSION_CODE)
+
+                    getSharedPreferences(PREFS_REMOTE_GUARD, MODE_PRIVATE).edit()
+                        .putBoolean("locked", shouldLock)
+                        .putString("title", title)
+                        .putString("message", message)
+                        .putString("telegram_url", tgUrl)
+                        .putString("latest_version", latestVersion)
+                        .apply()
+
+                    handler.post {
+                        applyUpdateLockState(shouldLock, title, message, tgUrl, latestVersion)
+                        if (manual && !shouldLock) {
+                            Toast.makeText(this, "App is up to date!", Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                } else if (manual) {
+                    handler.post {
+                        Toast.makeText(this, "Could not reach update server", Toast.LENGTH_SHORT).show()
+                    }
+                }
+                conn.disconnect()
+            } catch (_: Throwable) {
+                if (manual) {
+                    handler.post {
+                        Toast.makeText(this, "No internet connection", Toast.LENGTH_SHORT).show()
+                    }
+                }
+            }
+        }.start()
+    }
+
+    private fun applyUpdateLockState(
+        locked: Boolean,
+        title: String,
+        message: String,
+        telegramUrl: String,
+        latestVersion: String
+    ) {
+        isAppForceLocked = locked
+        lockTelegramUrl = telegramUrl
+        if (locked) {
+            lockTitleTv.text = title
+            lockMsgTv.text = message
+            lockVersionTv.text = "Installed v${BuildConfig.VERSION_NAME}  ·  New v$latestVersion"
+            updateLockOverlay.visibility = View.VISIBLE
+            toolsModal.visibility = View.GONE
+            telegramGate.visibility = View.GONE
+            entryStage.visibility = View.GONE
+            entryCinematicView.stop()
+            stopEntryAudioOnly()
+            BotForegroundService.stop(this)
+        } else {
+            updateLockOverlay.visibility = View.GONE
+            if (!initialLaunchHandled) {
+                telegramGate.visibility = View.VISIBLE
+                beginUnlockedStartupFlow()
+            } else if (!BotForegroundService.isRunning()) {
+                BotForegroundService.start(this)
+                serverLoaded = false
+                waitForServerAndLoad()
+            }
+        }
+    }
+
+    private fun openUpdateTelegramUrl() {
+        try {
+            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(lockTelegramUrl)).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            startActivity(intent)
+        } catch (_: Throwable) {
+            launchTelegramChannel()
+        }
+    }
+
     private fun unlockTelegramGateAndStartEntry() {
+        if (isAppForceLocked) return
         telegramGateDismissed = true
         telegramGate.visibility = View.GONE
         if (!entryPlayed) {
@@ -495,6 +783,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun startEpicEntrySequence() {
+        if (isAppForceLocked) return
         entryPlayed = true
         entryStage.alpha = 1f
         entryStage.visibility = View.VISIBLE
@@ -589,7 +878,8 @@ class MainActivity : AppCompatActivity() {
     override fun onResume() {
         super.onResume()
         updateOverlayButtonLabel()
-        if (awaitingTelegramReturn) {
+        checkRemoteConfigAsync(manual = false)
+        if (!isAppForceLocked && awaitingTelegramReturn) {
             awaitingTelegramReturn = false
             unlockTelegramGateAndStartEntry()
         }
@@ -606,25 +896,27 @@ class MainActivity : AppCompatActivity() {
 
     override fun onDestroy() {
         super.onDestroy()
+        handler.removeCallbacks(remotePollRunnable)
         entryCinematicView.stop()
         stopEntryAudioOnly()
     }
 
     override fun onUserLeaveHint() {
         super.onUserLeaveHint()
-        if (telegramGateDismissed && Settings.canDrawOverlays(this)) {
+        if (!isAppForceLocked && telegramGateDismissed && Settings.canDrawOverlays(this)) {
             OverlayLogService.show(this, expanded = false)
         }
     }
 
     override fun onStop() {
         super.onStop()
-        if (telegramGateDismissed && !isChangingConfigurations && !isFinishing && Settings.canDrawOverlays(this)) {
+        if (!isAppForceLocked && telegramGateDismissed && !isChangingConfigurations && !isFinishing && Settings.canDrawOverlays(this)) {
             OverlayLogService.show(this, expanded = false)
         }
     }
 
     private fun launchTelegramChannel() {
+        if (isAppForceLocked) return
         awaitingTelegramReturn = true
         try {
             val intent = Intent(Intent.ACTION_VIEW, Uri.parse(TELEGRAM_URL)).apply {
@@ -637,6 +929,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun triggerOverlayAndMinimize() {
+        if (isAppForceLocked) return
         if (!Settings.canDrawOverlays(this)) {
             openOverlaySettings()
             return
@@ -676,9 +969,9 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun waitForServerAndLoad() {
-        if (serverLoaded) return
+        if (serverLoaded || isAppForceLocked) return
         Thread {
-            while (!serverLoaded) {
+            while (!serverLoaded && !isAppForceLocked) {
                 try {
                     val conn = (URL("http://127.0.0.1:20000/api/ping").openConnection() as HttpURLConnection).apply {
                         connectTimeout = 800

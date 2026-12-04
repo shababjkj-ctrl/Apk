@@ -15,9 +15,22 @@ android {
         versionCode = 1
         versionName = "1.0.0"
 
+        val remoteConfigUrl = (System.getenv("FTC_REMOTE_CONFIG_URL") ?: "").trim().ifEmpty {
+            "https://ftc-glory-default-rtdb.firebaseio.com/appConfig.json"
+        }
+        buildConfigField(
+            "String",
+            "REMOTE_CONFIG_URL",
+            "\"${remoteConfigUrl.replace("\"", "\\\"")}\""
+        )
+
         ndk {
             abiFilters += listOf("arm64-v8a", "armeabi-v7a")
         }
+    }
+
+    buildFeatures {
+        buildConfig = true
     }
 
     buildTypes {
@@ -43,13 +56,20 @@ android {
 chaquopy {
     defaultConfig {
         version = "3.11"
+        val customBuildPython = (System.getenv("CHAQUOPY_BUILD_PYTHON") ?: "").trim()
+        if (customBuildPython.isNotEmpty()) {
+            buildPython(customBuildPython)
+        }
         pip {
             options("--prefer-binary")
-            install("aiohttp>=3.9.0")
+            install("aiohttp==3.9.1")
+            install("yarl==1.9.3")
+            install("multidict==5.1.0")
+            install("frozenlist==1.4.0")
             install("httpx>=0.25.0")
             install("requests>=2.31.0")
-            install("pycryptodome>=3.20.0")
-            install("protobuf>=4.25.0")
+            install("pycryptodome==3.21.0")
+            install("protobuf==4.25.5")
             install("protobuf-decoder>=0.2.0")
             install("blackboxprotobuf>=1.0.1")
             install("colorama>=0.4.6")

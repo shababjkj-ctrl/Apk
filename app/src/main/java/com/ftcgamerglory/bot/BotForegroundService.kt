@@ -29,12 +29,27 @@ class BotForegroundService : Service() {
 
         private val running = AtomicBoolean(false)
 
+        fun isRunning(): Boolean = running.get()
+
         fun start(context: Context) {
             val intent = Intent(context, BotForegroundService::class.java)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 context.startForegroundService(intent)
             } else {
                 context.startService(intent)
+            }
+        }
+
+        fun stop(context: Context) {
+            OverlayLogService.hide(context)
+            if (!running.get()) return
+            try {
+                context.startService(
+                    Intent(context, BotForegroundService::class.java).apply {
+                        action = ACTION_STOP
+                    }
+                )
+            } catch (_: Throwable) {
             }
         }
     }
@@ -63,7 +78,20 @@ class BotForegroundService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
             ACTION_STOP -> {
+                running.set(false)
                 OverlayLogService.hide(this)
+                Thread {
+                    try {
+                        val conn = (URL("http://127.0.0.1:20000/api/account/pause_all").openConnection() as HttpURLConnection).apply {
+                            requestMethod = "POST"
+                            connectTimeout = 800
+                            readTimeout = 800
+                        }
+                        conn.responseCode
+                        conn.disconnect()
+                    } catch (_: Throwable) {
+                    }
+                }.start()
                 stopForeground(STOP_FOREGROUND_REMOVE)
                 stopSelf()
                 return START_NOT_STICKY
