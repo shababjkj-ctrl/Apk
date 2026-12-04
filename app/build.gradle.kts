@@ -69,7 +69,7 @@ chaquopy {
             install("httpx>=0.25.0")
             install("requests>=2.31.0")
             install("pycryptodome==3.21.0")
-            install("protobuf==4.25.5")
+            install("protobuf==7.35.1")
             install("protobuf-decoder>=0.2.0")
             install("blackboxprotobuf>=1.0.1")
             install("colorama>=0.4.6")
