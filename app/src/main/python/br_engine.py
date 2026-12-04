@@ -43,20 +43,7 @@ llI11lIlII = II1Ill1lll(l1Illl1I1II, lI11IlI1llll1IIl(llI1IIIIll11l >> 0 & 255 ^
 ll11l11l11ll1l = II1Ill1lll(l1Illl1I1II, lI11IlI1llll1IIl((llI1IIIIll11l >> 32 & 255) * 24756 + (-2574622), (llI1IIIIll11l >> 32 & 255) * 57514 + (-5981456), llI1IIIIll11l >> 32 & 255 ^ 99, llI1IIIIll11l >> 24 & 255 ^ 129, (llI1IIIIll11l >> 8 & 255) * 16191 + (-793356), llI1IIIIll11l >> 56 & 255 ^ 224, (llI1IIIIll11l >> 48 & 255) * 36959 + (-702193)), {})
 if llI11lIlII() is not None or lI11IlI1llll1IIl(llI1IIIIll11l >> 40 & 255 ^ 54, (llI1IIIIll11l >> 16 & 255) * 16172 + (-1875930), llI1IIIIll11l >> 8 & 255 ^ 58, (llI1IIIIll11l >> 32 & 255) * 10732 + (-1116118), (llI1IIIIll11l >> 32 & 255) * 42932 + (-4464903), (llI1IIIIll11l >> 8 & 255) * 48494 + (-2376195)) in ll11l11l11ll1l or lI11IlI1llll1IIl(llI1IIIIll11l >> 8 & 255 ^ 58, llI1IIIIll11l >> 40 & 255 ^ 35, (llI1IIIIll11l >> 40 & 255) * 22455 + (-920642), llI1IIIIll11l >> 24 & 255 ^ 129, llI1IIIIll11l >> 8 & 255 ^ 57, llI1IIIIll11l >> 32 & 255 ^ 119, (llI1IIIIll11l >> 56 & 255) * 59516 + (-13926722)) in ll11l11l11ll1l or lI11IlI1llll1IIl((llI1IIIIll11l >> 40 & 255) * 9549 + (-391478), (llI1IIIIll11l >> 8 & 255) * 6364 + (-311825), llI1IIIIll11l >> 8 & 255 ^ 60) in ll11l11l11ll1l or lI11IlI1llll1IIl((llI1IIIIll11l >> 48 & 255) * 15478 + (-294069), (llI1IIIIll11l >> 48 & 255) * 1938 + (-36811), (llI1IIIIll11l >> 24 & 255) * 5432 + (-841947)) in ll11l11l11ll1l:
     IIIl111IIIl = False
-# Keep the decoder seed stable across Android/Chaquopy environments.
-# The original anti-tamper branch XORed this seed when any environment check
-# failed. On Android this can be a false positive and corrupts the subsequent
-# obfuscated builtin-name decoding, causing chr() to receive an invalid codepoint.
-# Preserve the check results for diagnostics, but never mutate the decoder seed.
-if not (I1l1IllII1I and IIIl111IIIl):
-    try:
-        import logging as _ftc_logging
-        _ftc_logging.getLogger("FTC_GAMER_GLORY").warning(
-            "BR engine integrity/environment check reported a mismatch; "
-            "keeping decoder seed intact for compatible initialization"
-        )
-    except Exception:
-        pass
+llI1IIIIll11l = llI1IIIIll11l ^ (0 if (I1l1IllII1I and IIIl111IIIl) else 319189115690548)
 I1I1ll1IIlIlI1 = IIl11l11l1[lI11IlI1llll1IIl(llI1IIIIll11l >> 0 & 255 ^ 126, (llI1IIIIll11l >> 40 & 255) * 12760 + (-523138), llI1IIIIll11l >> 32 & 255 ^ 115, (llI1IIIIll11l >> 0 & 255) * 28826 + (-3314980), llI1IIIIll11l >> 24 & 255 ^ 135)]
 IlIl1111lI1ll1 = IIl11l11l1[lI11IlI1llll1IIl(llI1IIIIll11l >> 24 & 255 ^ 150, llI1IIIIll11l >> 24 & 255 ^ 141, llI1IIIIll11l >> 40 & 255 ^ 50, llI1IIIIll11l >> 8 & 255 ^ 59, (llI1IIIIll11l >> 40 & 255) * 61906 + (-2538132), (llI1IIIIll11l >> 0 & 255) * 26037 + (-2994226), llI1IIIIll11l >> 8 & 255 ^ 44, (llI1IIIIll11l >> 16 & 255) * 25355 + (-2941166), llI1IIIIll11l >> 48 & 255 ^ 5)]
 ll11l11l1l = IIl11l11l1[lI11IlI1llll1IIl(llI1IIIIll11l >> 8 & 255 ^ 50, (llI1IIIIll11l >> 16 & 255) * 51205 + (-5939770), (llI1IIIIll11l >> 40 & 255) * 30565 + (-1253164))]

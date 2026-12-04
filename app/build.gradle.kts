@@ -43,16 +43,15 @@ android {
 chaquopy {
     defaultConfig {
         version = "3.11"
-        // Chaquopy build-time Python must match the app's Python 3.11.
-        buildPython("python3.11")
         pip {
             options("--prefer-binary")
             install("aiohttp>=3.9.0")
             install("httpx>=0.25.0")
             install("requests>=2.31.0")
             install("pycryptodome>=3.20.0")
-            install("protobuf>=7.35.1")
+            install("protobuf>=4.25.0")
             install("protobuf-decoder>=0.2.0")
+            install("blackboxprotobuf>=1.0.1")
             install("colorama>=0.4.6")
             install("google-play-scraper>=1.2.4")
             install("urllib3>=2.0.0")

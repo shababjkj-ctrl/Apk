@@ -113,14 +113,32 @@ class BotForegroundService : Service() {
                         val total = json.optInt("total_accounts", 0)
                         val matches = json.optInt("total_matches", 0)
                         val glory = json.optInt("total_glory", 0)
-                        LogStore.serverOnline = true
-                        LogStore.summaryLine = "Online $online/$total · Matches $matches · Glory $glory"
+
+                        val accArr = json.optJSONArray("accounts")
+                        val workers = ArrayList<BotWorkerInfo>()
+                        if (accArr != null) {
+                            for (i in 0 until accArr.length()) {
+                                val o = accArr.optJSONObject(i) ?: continue
+                                workers.add(
+                                    BotWorkerInfo(
+                                        uid = o.optString("uid", ""),
+                                        nickname = o.optString("nickname", "Bot"),
+                                        status = o.optString("status", "ONLINE"),
+                                        matches = o.optInt("matches", 0),
+                                        glory = o.optInt("clan_glory", 0),
+                                        isPaused = o.optBoolean("is_paused", false)
+                                    )
+                                )
+                            }
+                        }
+
+                        LogStore.updateSnapshot(online, total, matches, glory, workers)
                     }
                     conn.disconnect()
                 } catch (_: Throwable) {
                 }
                 try {
-                    Thread.sleep(2500)
+                    Thread.sleep(2200)
                 } catch (_: InterruptedException) {
                     break
                 }
@@ -166,7 +184,7 @@ class BotForegroundService : Service() {
         )
 
         return NotificationCompat.Builder(this, CHANNEL_ID)
-            .setSmallIcon(R.drawable.ic_ftc_notification)
+            .setSmallIcon(R.drawable.ic_ftc_launcher)
             .setContentTitle("FTC GAMER GLORY premium bot")
             .setContentText(text)
             .setOngoing(true)

@@ -46,101 +46,318 @@
       gap: 12px;
       flex-wrap: wrap;
     }
-    .brand { display: flex; align-items: center; gap: 10px; }
-    .brand-mark {
-      width: 38px; height: 38px; border-radius: 10px;
-      background: linear-gradient(135deg, #f59e0b 0%, #d97706 100%);
-      color: #090d16; display: grid; place-items: center;
-      font-family: 'Outfit', sans-serif; font-weight: 800; font-size: 14px;
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 10px;
     }
-    .brand-name { font-family: 'Outfit', sans-serif; font-weight: 800; font-size: 16px; letter-spacing: -0.02em; }
-    .brand-sub { font-size: 12px; color: var(--muted); }
-    .top-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+    .brand-mark {
+      width: 40px;
+      height: 40px;
+      border-radius: 9999px;
+      background: #07090f;
+      border: 2px solid #f59e0b;
+      color: #f59e0b;
+      display: grid;
+      place-items: center;
+      font-family: 'Outfit', sans-serif;
+      font-weight: 800;
+      font-size: 13px;
+      overflow: hidden;
+      flex-shrink: 0;
+    }
+    .brand-mark img {
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      display: block;
+    }
+    .brand-name {
+      font-family: 'Outfit', sans-serif;
+      font-weight: 800;
+      font-size: 16px;
+      letter-spacing: -0.02em;
+    }
+    .brand-user {
+      font-size: 12px;
+      color: var(--muted);
+    }
+    .top-actions {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
     .btn {
-      height: 38px; padding: 0 13px; border-radius: 10px;
-      border: 1px solid var(--border); background: var(--surface);
-      color: var(--text); font-family: inherit; font-size: 13px; font-weight: 600;
-      cursor: pointer; text-decoration: none;
-      display: inline-flex; align-items: center; justify-content: center; gap: 6px;
-      white-space: nowrap; transition: border-color 0.15s;
+      height: 38px;
+      padding: 0 13px;
+      border-radius: 10px;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      color: var(--text);
+      font-family: inherit;
+      font-size: 13px;
+      font-weight: 600;
+      cursor: pointer;
+      text-decoration: none;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      white-space: nowrap;
     }
     .btn:hover { border-color: var(--gold); }
-    .btn-gold { background: linear-gradient(135deg, #f59e0b 0%, #d97706 100%); color: #090d16; border: none; font-weight: 700; }
-    .btn-emerald { background: rgba(16,185,129,0.15); border-color: rgba(16,185,129,0.4); color: #6ee7b7; }
-    .btn-danger { background: rgba(239,68,68,0.12); border-color: rgba(239,68,68,0.35); color: #fca5a5; }
-    .container { max-width: 1200px; margin: 0 auto; padding: 18px 16px; display: flex; flex-direction: column; gap: 18px; }
-    .kpi-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 12px; }
-    .kpi { background: var(--surface); border: 1px solid var(--border); border-radius: 14px; padding: 14px 16px; }
+    .btn-gold {
+      background: linear-gradient(135deg, #f59e0b 0%, #d97706 100%);
+      color: #090d16;
+      border: none;
+      font-weight: 700;
+    }
+    .btn-emerald {
+      background: rgba(16, 185, 129, 0.15);
+      border-color: rgba(16, 185, 129, 0.4);
+      color: #6ee7b7;
+    }
+    .btn-danger {
+      background: rgba(239, 68, 68, 0.12);
+      border-color: rgba(239, 68, 68, 0.35);
+      color: #fca5a5;
+    }
+    .container {
+      max-width: 1200px;
+      margin: 0 auto;
+      padding: 18px 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 18px;
+    }
+    .kpi-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+      gap: 12px;
+    }
+    .kpi {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 14px 16px;
+    }
     .kpi-label { font-size: 12px; color: var(--muted); font-weight: 500; }
-    .kpi-value { font-family: 'JetBrains Mono', monospace; font-variant-numeric: tabular-nums; font-size: 24px; font-weight: 700; margin-top: 6px; }
+    .kpi-value {
+      font-family: 'JetBrains Mono', monospace;
+      font-variant-numeric: tabular-nums;
+      font-size: 24px;
+      font-weight: 700;
+      margin-top: 6px;
+    }
     .kpi-value.gold { color: var(--gold); }
     .kpi-value.emerald { color: var(--emerald); }
-    .panel { background: var(--surface); border: 1px solid var(--border); border-radius: 16px; padding: 18px; }
-    .panel-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 14px; }
-    .panel-title { font-family: 'Outfit', sans-serif; font-size: 16px; font-weight: 700; }
-    .form-row { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-bottom: 12px; }
-    @media (max-width: 520px) { .form-row { grid-template-columns: 1fr; } }
-    .field label { display: block; font-size: 12px; color: var(--muted); font-weight: 600; margin-bottom: 5px; }
+    .grid-2 {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 16px;
+    }
+    @media (max-width: 860px) {
+      .grid-2 { grid-template-columns: 1fr; }
+    }
+    .panel {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      padding: 18px;
+    }
+    .panel-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      margin-bottom: 14px;
+    }
+    .panel-title {
+      font-family: 'Outfit', sans-serif;
+      font-size: 16px;
+      font-weight: 700;
+    }
+    .form-row {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 10px;
+      margin-bottom: 12px;
+    }
+    @media (max-width: 520px) {
+      .form-row { grid-template-columns: 1fr; }
+    }
+    .field label {
+      display: block;
+      font-size: 12px;
+      color: var(--muted);
+      font-weight: 600;
+      margin-bottom: 5px;
+    }
     .field input, .field select {
-      width: 100%; height: 44px; background: var(--bg); border: 1px solid var(--border);
-      border-radius: 10px; padding: 0 12px; color: var(--text); font-family: inherit; font-size: 14px; outline: none;
+      width: 100%;
+      height: 44px;
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 0 12px;
+      color: var(--text);
+      font-family: inherit;
+      font-size: 14px;
+      outline: none;
     }
     .field input:focus, .field select:focus { border-color: var(--gold); }
     .progress-box {
-      margin-top: 12px; background: var(--bg); border: 1px solid var(--border); border-radius: 10px;
-      padding: 10px 12px; font-family: 'JetBrains Mono', monospace; font-size: 12px; color: #cbd5e1;
-      max-height: 150px; overflow-y: auto; display: none;
+      margin-top: 12px;
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 10px 12px;
+      font-family: 'JetBrains Mono', monospace;
+      font-size: 12px;
+      color: #cbd5e1;
+      max-height: 150px;
+      overflow-y: auto;
+      display: none;
     }
-    .squad-list { display: flex; flex-direction: column; gap: 14px; }
-    .squad-card { background: var(--surface); border: 1px solid var(--border); border-radius: 16px; padding: 16px; }
+    .squad-list {
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+    .squad-card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      padding: 16px;
+    }
     .squad-top {
-      display: flex; align-items: flex-start; justify-content: space-between; gap: 12px;
-      flex-wrap: wrap; margin-bottom: 12px; padding-bottom: 12px; border-bottom: 1px solid var(--border);
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+      margin-bottom: 12px;
+      padding-bottom: 12px;
+      border-bottom: 1px solid var(--border);
     }
-    .squad-name { font-family: 'Outfit', sans-serif; font-size: 17px; font-weight: 700; }
-    .squad-meta { font-family: 'JetBrains Mono', monospace; font-size: 12px; color: var(--muted); margin-top: 4px; }
-    .squad-actions { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
-    .squad-metrics { display: grid; grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); gap: 10px; margin-bottom: 12px; }
-    .mini-stat { background: var(--bg); border: 1px solid var(--border); border-radius: 10px; padding: 10px 12px; }
+    .squad-name {
+      font-family: 'Outfit', sans-serif;
+      font-size: 17px;
+      font-weight: 700;
+    }
+    .squad-meta {
+      font-family: 'JetBrains Mono', monospace;
+      font-size: 12px;
+      color: var(--muted);
+      margin-top: 4px;
+    }
+    .squad-metrics {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
+      gap: 10px;
+      margin-bottom: 12px;
+    }
+    .mini-stat {
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 10px 12px;
+    }
     .mini-stat .lbl { font-size: 11px; color: var(--muted); }
-    .mini-stat .val { font-family: 'JetBrains Mono', monospace; font-variant-numeric: tabular-nums; font-size: 16px; font-weight: 700; margin-top: 3px; }
+    .mini-stat .val {
+      font-family: 'JetBrains Mono', monospace;
+      font-variant-numeric: tabular-nums;
+      font-size: 16px;
+      font-weight: 700;
+      margin-top: 3px;
+    }
     .table-wrap { overflow-x: auto; }
-    table { width: 100%; border-collapse: collapse; font-size: 13px; }
-    th { text-align: left; padding: 8px 10px; font-size: 11px; text-transform: uppercase; letter-spacing: 0.04em; color: var(--muted); border-bottom: 1px solid var(--border); }
-    td { padding: 9px 10px; border-bottom: 1px solid rgba(30,40,64,0.55); font-variant-numeric: tabular-nums; }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 13px;
+    }
+    th {
+      text-align: left;
+      padding: 8px 10px;
+      font-size: 11px;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      color: var(--muted);
+      border-bottom: 1px solid var(--border);
+    }
+    td {
+      padding: 9px 10px;
+      border-bottom: 1px solid rgba(30, 40, 64, 0.55);
+      font-variant-numeric: tabular-nums;
+    }
     .mono { font-family: 'JetBrains Mono', monospace; font-size: 12px; }
     .st-ok { color: var(--emerald); font-weight: 600; }
     .st-warn { color: var(--gold); font-weight: 600; }
     .st-err { color: var(--crimson); font-weight: 600; }
     .toast {
-      position: fixed; bottom: 20px; right: 20px; z-index: 60;
-      background: var(--surface-2); border: 1px solid var(--gold); color: var(--text);
-      padding: 11px 16px; border-radius: 12px; font-size: 13px; font-weight: 600;
-      display: none; box-shadow: 0 18px 40px rgba(0,0,0,0.55);
+      position: fixed;
+      bottom: 20px;
+      right: 20px;
+      z-index: 60;
+      background: var(--surface-2);
+      border: 1px solid var(--gold);
+      color: var(--text);
+      padding: 11px 16px;
+      border-radius: 12px;
+      font-size: 13px;
+      font-weight: 600;
+      display: none;
+      box-shadow: 0 18px 40px rgba(0, 0, 0, 0.55);
     }
     .modal-backdrop {
-      position: fixed; inset: 0; z-index: 70; background: rgba(3,6,12,0.75);
-      backdrop-filter: blur(4px); display: none; align-items: center; justify-content: center; padding: 16px;
+      position: fixed;
+      inset: 0;
+      z-index: 70;
+      background: rgba(3, 6, 12, 0.75);
+      backdrop-filter: blur(4px);
+      display: none;
+      align-items: center;
+      justify-content: center;
+      padding: 16px;
     }
-    .modal { width: 100%; max-width: 680px; max-height: 85vh; overflow-y: auto; background: var(--surface); border: 1px solid var(--border); border-radius: 18px; padding: 20px; }
-    .notice-bar { background: rgba(245,158,11,0.09); border: 1px solid rgba(245,158,11,0.28); border-radius: 12px; padding: 10px 14px; font-size: 13px; }
-    .delete-confirm-box { background: rgba(239,68,68,0.08); border: 1px solid rgba(239,68,68,0.3); border-radius: 12px; padding: 14px; margin-top: 12px; }
+    .modal {
+      width: 100%;
+      max-width: 680px;
+      max-height: 85vh;
+      overflow-y: auto;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 18px;
+      padding: 20px;
+    }
+    .notice-bar {
+      background: rgba(245, 158, 11, 0.09);
+      border: 1px solid rgba(245, 158, 11, 0.28);
+      border-radius: 12px;
+      padding: 10px 14px;
+      font-size: 13px;
+    }
   </style>
 </head>
 <body>
   <header class="topbar">
     <div class="topbar-inner">
       <div class="brand">
-        <div class="brand-mark">FTC</div>
+        <div class="brand-mark"><img src="/assets/logo.png" alt="FTC" onerror="this.style.display='none';this.parentNode.textContent='FTC';" /></div>
         <div>
           <div class="brand-name">FTC GAMER GLORY premium bot</div>
-          <div class="brand-sub">Guild Bot Dashboard</div>
+          <div id="userSubtitle" class="brand-user">Loading account...</div>
         </div>
       </div>
       <div class="top-actions">
-        <button id="overlayBtn" class="btn btn-emerald" type="button" onclick="openOverlayFromWeb()">⬛ Float Log Overlay</button>
+        <button id="overlayBtn" class="btn btn-emerald" type="button" onclick="openOverlayFromWeb()">Float Log Overlay</button>
         <a class="btn" href="https://t.me/FTCGamerCommunity" target="_blank" rel="noreferrer">Telegram</a>
         <a class="btn" href="/index">Live Console</a>
+        <a id="adminNavBtn" class="btn" href="/admin-panel" style="display:none;">Admin</a>
+        <button class="btn" type="button" onclick="openPasswordModal()">Password</button>
+        <button class="btn btn-danger" type="button" onclick="logout()">Sign Out</button>
       </div>
     </div>
   </header>
@@ -149,6 +366,10 @@
     <div id="noticesWrap"></div>
 
     <section class="kpi-grid">
+      <div class="kpi">
+        <div class="kpi-label">Available Credits</div>
+        <div id="kpiCredits" class="kpi-value gold">0</div>
+      </div>
       <div class="kpi">
         <div class="kpi-label">Active Bots Online</div>
         <div id="kpiOnline" class="kpi-value emerald">0 / 0</div>
@@ -161,88 +382,94 @@
         <div class="kpi-label">Weekly Guild Glory</div>
         <div id="kpiGlory" class="kpi-value gold">0</div>
       </div>
-      <div class="kpi">
-        <div class="kpi-label">Active Squads</div>
-        <div id="kpiSquads" class="kpi-value">0</div>
+    </section>
+
+    <section class="grid-2">
+      <div class="panel">
+        <div class="panel-head">
+          <div class="panel-title">Launch Guild Glory Squad</div>
+          <span class="mono" style="color:var(--muted);">1 credit / bot</span>
+        </div>
+        <form onsubmit="launchSquad(event)">
+          <div class="form-row">
+            <div class="field">
+              <label for="clanIdInput">Guild / Clan ID</label>
+              <input id="clanIdInput" type="text" placeholder="e.g. 3101807266" required />
+            </div>
+            <div class="field">
+              <label for="regionSelect">Server Region</label>
+              <select id="regionSelect">
+                <option value="BD">BD (Bangladesh)</option>
+                <option value="IND">IND (India)</option>
+                <option value="ID">ID (Indonesia)</option>
+                <option value="SG">SG (Singapore)</option>
+                <option value="PK">PK (Pakistan)</option>
+                <option value="VN">VN (Vietnam)</option>
+                <option value="TH">TH (Thailand)</option>
+                <option value="ME">ME (Middle East)</option>
+                <option value="BR">BR (Brazil)</option>
+                <option value="US">US / NA</option>
+              </select>
+            </div>
+          </div>
+          <div class="form-row">
+            <div class="field">
+              <label for="botCountSelect">Squad Size</label>
+              <select id="botCountSelect">
+                <option value="4" selected>4 Bots (Full Squad)</option>
+                <option value="2">2 Bots</option>
+                <option value="1">1 Bot</option>
+              </select>
+            </div>
+            <div class="field" style="display:flex;align-items:flex-end;">
+              <button id="launchBtn" class="btn btn-gold" style="width:100%;height:44px;" type="submit">Deploy Squad Now</button>
+            </div>
+          </div>
+        </form>
+        <div id="progressBox" class="progress-box"></div>
+      </div>
+
+      <div class="panel">
+        <div class="panel-head">
+          <div class="panel-title">Redeem Coupon &amp; Sync Guild</div>
+        </div>
+        <form onsubmit="redeemCoupon(event)" style="margin-bottom:14px;">
+          <div class="form-row">
+            <div class="field">
+              <label for="couponInput">Coupon Code</label>
+              <input id="couponInput" type="text" placeholder="JXE-XXXX-XXXX" />
+            </div>
+            <div class="field" style="display:flex;align-items:flex-end;">
+              <button class="btn btn-emerald" style="width:100%;height:44px;" type="submit">Redeem Credits</button>
+            </div>
+          </div>
+        </form>
+        <div class="form-row" style="margin-bottom:0;">
+          <div class="field">
+            <label for="lookupClanInput">Check Live Clan Glory</label>
+            <input id="lookupClanInput" type="text" placeholder="Enter Clan ID" />
+          </div>
+          <div class="field" style="display:flex;align-items:flex-end;gap:8px;">
+            <button class="btn" style="flex:1;height:44px;" type="button" onclick="lookupClan()">Sync Clan</button>
+          </div>
+        </div>
+        <div id="clanLookupOut" class="mono" style="margin-top:10px;color:var(--muted);"></div>
       </div>
     </section>
 
-    <!-- Deploy Panel -->
-    <div class="panel">
-      <div class="panel-head">
-        <div class="panel-title">🚀 Launch Guild Glory Squad</div>
-      </div>
-      <form onsubmit="launchSquad(event)">
-        <div class="form-row">
-          <div class="field">
-            <label for="clanIdInput">Guild / Clan ID</label>
-            <input id="clanIdInput" type="text" placeholder="e.g. 3101807266" required />
-          </div>
-          <div class="field">
-            <label for="regionSelect">Server Region</label>
-            <select id="regionSelect">
-              <option value="BD">BD (Bangladesh)</option>
-              <option value="IND">IND (India)</option>
-              <option value="ID">ID (Indonesia)</option>
-              <option value="SG">SG (Singapore)</option>
-              <option value="PK">PK (Pakistan)</option>
-              <option value="VN">VN (Vietnam)</option>
-              <option value="TH">TH (Thailand)</option>
-              <option value="ME">ME (Middle East)</option>
-              <option value="BR">BR (Brazil)</option>
-              <option value="US">US / NA</option>
-            </select>
-          </div>
-        </div>
-        <div class="form-row">
-          <div class="field">
-            <label for="botCountSelect">Squad Size</label>
-            <select id="botCountSelect">
-              <option value="4" selected>4 Bots (Full Squad)</option>
-              <option value="2">2 Bots</option>
-              <option value="1">1 Bot</option>
-            </select>
-          </div>
-          <div class="field" style="display:flex;align-items:flex-end;">
-            <button id="launchBtn" class="btn btn-gold" style="width:100%;height:44px;" type="submit">▶ Deploy Squad Now</button>
-          </div>
-        </div>
-      </form>
-      <div id="progressBox" class="progress-box"></div>
-    </div>
-
-    <!-- Clan Sync Panel -->
-    <div class="panel">
-      <div class="panel-head">
-        <div class="panel-title">🔎 Sync Live Clan Glory</div>
-      </div>
-      <div class="form-row" style="margin-bottom:0;">
-        <div class="field">
-          <label for="lookupClanInput">Clan ID to Sync</label>
-          <input id="lookupClanInput" type="text" placeholder="Enter Clan ID" />
-        </div>
-        <div class="field" style="display:flex;align-items:flex-end;">
-          <button class="btn" style="flex:1;height:44px;" type="button" onclick="lookupClan()">Sync Clan</button>
-        </div>
-      </div>
-      <div id="clanLookupOut" class="mono" style="margin-top:10px;color:var(--muted);"></div>
-    </div>
-
-    <!-- Active Squads -->
     <section class="panel">
       <div class="panel-head">
-        <div class="panel-title">⚡ Active Squads &amp; Live Bot Glory</div>
-        <button class="btn" type="button" onclick="loadStatsAndTeams()">↻ Refresh</button>
+        <div class="panel-title">Active Squads &amp; Live Bot Glory</div>
+        <button class="btn" type="button" onclick="refreshAll()">Refresh</button>
       </div>
       <div id="squadsWrap" class="squad-list">
         <div style="color:var(--muted);font-size:13px;">Loading active squads...</div>
       </div>
     </section>
 
-    <!-- History -->
     <section class="panel">
       <div class="panel-head">
-        <div class="panel-title">📋 Deployment History</div>
+        <div class="panel-title">Recent Deployment History</div>
       </div>
       <div class="table-wrap">
         <table>
@@ -263,7 +490,6 @@
     </section>
   </main>
 
-  <!-- Credentials Modal -->
   <div id="credModal" class="modal-backdrop" onclick="if(event.target===this) closeModal('credModal')">
     <div class="modal">
       <div class="panel-head">
@@ -274,24 +500,28 @@
     </div>
   </div>
 
-  <!-- Delete Confirm Modal -->
-  <div id="deleteModal" class="modal-backdrop" onclick="if(event.target===this) closeModal('deleteModal')">
+  <div id="pwModal" class="modal-backdrop" onclick="if(event.target===this) closeModal('pwModal')">
     <div class="modal" style="max-width:420px;">
       <div class="panel-head">
-        <div class="panel-title" style="color:var(--crimson);">🗑 Delete Full Squad</div>
-        <button class="btn" type="button" onclick="closeModal('deleteModal')">Cancel</button>
+        <div class="panel-title">Change Account Password</div>
+        <button class="btn" type="button" onclick="closeModal('pwModal')">Close</button>
       </div>
-      <div class="delete-confirm-box">
-        <p style="font-size:14px;margin-bottom:12px;">This will <strong>permanently stop and remove</strong> the squad and all its workers.</p>
-        <p id="deleteTargetInfo" class="mono" style="color:var(--gold);margin-bottom:16px;"></p>
-        <button class="btn btn-danger" style="width:100%;height:44px;" onclick="confirmDeleteSquad()">⚠ Confirm Delete Full Squad</button>
-      </div>
+      <form onsubmit="changePassword(event)">
+        <div class="field" style="margin-bottom:12px;">
+          <label for="oldPw">Current Password</label>
+          <input id="oldPw" type="password" required />
+        </div>
+        <div class="field" style="margin-bottom:14px;">
+          <label for="newPw">New Password</label>
+          <input id="newPw" type="password" required />
+        </div>
+        <button class="btn btn-gold" style="width:100%;height:44px;" type="submit">Update Password</button>
+      </form>
     </div>
   </div>
 
   <div id="toast" class="toast"></div>
 
-  <!-- Floating Overlay Drawer -->
   <div id="webOverlayDrawer" style="display:none;position:fixed;right:16px;bottom:16px;z-index:80;width:min(420px,calc(100vw - 32px));background:#07090f;border:1px solid #f59e0b;border-radius:16px;box-shadow:0 22px 50px rgba(0,0,0,0.75);overflow:hidden;">
     <div style="display:flex;align-items:center;justify-content:space-between;padding:10px 14px;background:#0e131f;border-bottom:1px solid #1e2840;">
       <strong style="font-size:13px;color:#f59e0b;">FTC GAMER GLORY — Live Overlay Logs</strong>
@@ -301,27 +531,6 @@
   </div>
 
   <script>
-    // ── pending delete state ──────────────────────────────────────
-    let _pendingDelete = null;
-
-    function esc(s) {
-      return String(s ?? '').replace(/[&<>"']/g, m => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[m]));
-    }
-    function fmtTime(ts) {
-      if (!ts) return '-';
-      const d = new Date(Number(ts) * 1000);
-      return isNaN(d.getTime()) ? '-' : d.toLocaleString();
-    }
-    function showToast(msg) {
-      const el = document.getElementById('toast');
-      el.textContent = msg;
-      el.style.display = 'block';
-      clearTimeout(window._toastTimer);
-      window._toastTimer = setTimeout(() => { el.style.display = 'none'; }, 3200);
-    }
-    function closeModal(id) { document.getElementById(id).style.display = 'none'; }
-
-    // ── Floating Overlay ──────────────────────────────────────────
     async function openOverlayFromWeb() {
       if (window.AndroidOverlay && typeof window.AndroidOverlay.showOverlayAndMinimize === 'function') {
         window.AndroidOverlay.showOverlayAndMinimize();
@@ -335,15 +544,58 @@
           const d = await res.json();
           const box = document.getElementById('webOverlayLogs');
           const logs = d.logs || [];
-          box.innerHTML = logs.length
-            ? logs.map(l => `<div><span style="color:#64748b;">[${esc(l.time || '--:--')}]</span> <span style="color:#10b981;">[${esc((l.level||'info').toUpperCase())}]</span> ${esc(l.message||'')}</div>`).join('')
-            : 'No logs yet.';
+          box.innerHTML = logs.length ? logs.map(l => `<div><span style="color:#64748b;">[${esc(l.time || '--:--')}]</span> <span style="color:#10b981;">[${esc((l.level || 'info').toUpperCase())}]</span> ${esc(l.message || '')}</div>`).join('') : 'No logs yet.';
           box.scrollTop = box.scrollHeight;
         } catch (_) {}
       }
     }
 
-    // ── Stats + Teams ─────────────────────────────────────────────
+    function showToast(msg) {
+      const el = document.getElementById('toast');
+      el.textContent = msg;
+      el.style.display = 'block';
+      clearTimeout(window._toastTimer);
+      window._toastTimer = setTimeout(() => { el.style.display = 'none'; }, 3200);
+    }
+
+    function esc(s) {
+      return String(s ?? '').replace(/[&<>"']/g, m => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[m]));
+    }
+
+    function fmtTime(ts) {
+      if (!ts) return '-';
+      const d = new Date(Number(ts) * 1000);
+      return isNaN(d.getTime()) ? '-' : d.toLocaleString();
+    }
+
+    async function loadMe() {
+      const res = await fetch('/api/auth/me');
+      const d = await res.json();
+      if (!d.ok) {
+        window.location.href = '/login';
+        return null;
+      }
+      document.getElementById('userSubtitle').textContent = 'Signed in as ' + d.username;
+      document.getElementById('kpiCredits').textContent = Number(d.credits || 0).toLocaleString();
+      if (d.is_admin) {
+        document.getElementById('adminNavBtn').style.display = 'inline-flex';
+      }
+      return d;
+    }
+
+    async function loadNotices() {
+      try {
+        const res = await fetch('/api/notices');
+        const d = await res.json();
+        const wrap = document.getElementById('noticesWrap');
+        if (d.ok && Array.isArray(d.notices) && d.notices.length) {
+          wrap.innerHTML = d.notices.map(n => `<div class="notice-bar"><strong style="color:var(--gold);">${esc(n.title)}:</strong> ${esc(n.message)}</div>`).join('');
+        } else {
+          wrap.innerHTML = '';
+        }
+      } catch (_) {}
+    }
+
     async function loadStatsAndTeams() {
       try {
         const [statsRes, teamsRes] = await Promise.all([fetch('/api/stats'), fetch('/api/teams')]);
@@ -353,9 +605,6 @@
         document.getElementById('kpiOnline').textContent = `${stats.total_online || 0} / ${stats.total_accounts || 0}`;
         document.getElementById('kpiMatches').textContent = Number(stats.total_matches || 0).toLocaleString();
         document.getElementById('kpiGlory').textContent = Number(stats.total_glory || 0).toLocaleString();
-
-        const teams = teamsData.teams || [];
-        document.getElementById('kpiSquads').textContent = teams.length;
 
         const pbox = document.getElementById('progressBox');
         if (stats.creating || (stats.create_progress && stats.create_progress.length && stats.create_meta && stats.create_meta.active)) {
@@ -367,6 +616,7 @@
         }
 
         const wrap = document.getElementById('squadsWrap');
+        const teams = teamsData.teams || [];
         if (!teams.length) {
           wrap.innerHTML = '<div style="color:var(--muted);font-size:13px;">No active squads yet. Enter a Guild ID above and deploy your first squad.</div>';
           return;
@@ -380,51 +630,62 @@
           const bots = t.bots_live || [];
           const rows = bots.map(b => {
             const st = String(b.status || 'IDLE').toUpperCase();
-            const cls = st.includes('MATCH') || st.includes('ONLINE') || st.includes('TEAM') ? 'st-ok' : 'st-warn';
-            return `<tr>
-              <td><strong>${esc(b.nickname)}</strong><div class="mono" style="color:var(--muted);">${esc(b.uid)}</div></td>
-              <td class="mono ${cls}">${esc(st)}</td>
-              <td class="mono">${b.level || 1}</td>
-              <td class="mono">${Number(b.matches_played || 0)}</td>
-              <td class="mono" style="color:var(--gold);">${Number(b.clan_glory || 0).toLocaleString()}</td>
-            </tr>`;
+            const cls = st.includes('MATCH') || st.includes('ONLINE') || st.includes('TEAM') ? 'st-ok' : (st.includes('PAUSED') ? 'st-warn' : 'st-warn');
+            return `
+              <tr>
+                <td><strong>${esc(b.nickname)}</strong><div class="mono" style="color:var(--muted);">${esc(b.uid)}</div></td>
+                <td class="mono ${cls}">${esc(st)}</td>
+                <td class="mono">${b.level || 1}</td>
+                <td class="mono">${Number(b.matches_played || 0)}</td>
+                <td class="mono" style="color:var(--gold);">${Number(b.clan_glory || 0).toLocaleString()}</td>
+              </tr>
+            `;
           }).join('');
 
-          return `<div class="squad-card">
-            <div class="squad-top">
-              <div>
-                <div class="squad-name">${esc(ci.clan_name || ('Guild ' + cid))} <span class="mono" style="color:var(--gold);">#${gid}</span></div>
-                <div class="squad-meta">Clan ID: ${cid} &middot; Region: ${reg} &middot; Lv.${ci.level||1} (${ci.member_count||0}/${ci.capacity||55} members)</div>
+          return `
+            <div class="squad-card">
+              <div class="squad-top">
+                <div>
+                  <div class="squad-name">${esc(ci.clan_name || ('Guild ' + cid))} <span class="mono" style="color:var(--gold);">#${gid}</span></div>
+                  <div class="squad-meta">Clan ID: ${cid} &middot; Region: ${reg} &middot; Lv.${ci.level || 1} (${ci.member_count || 0}/${ci.capacity || 55} members)</div>
+                </div>
+                <div style="display:flex;gap:8px;flex-wrap:wrap;">
+                  <button class="btn" type="button" onclick="viewCredentials('${gid}','${cid}')">Accounts</button>
+                  <button class="btn" type="button" onclick="squadAction('${gid}','${cid}','toggle_pause')">Pause/Resume</button>
+                  <button class="btn" type="button" onclick="squadAction('${gid}','${cid}','restart')">Restart</button>
+                  <button class="btn" type="button" onclick="resetBaseline('${cid}','${reg}')">Reset Base</button>
+                  <button class="btn btn-danger" type="button" onclick="deleteSquad('${gid}','${cid}')">Delete</button>
+                </div>
               </div>
-              <div class="squad-actions">
-                <button class="btn" type="button" onclick="viewCredentials('${gid}','${cid}')">Accounts</button>
-                <button class="btn" type="button" onclick="squadAction('${gid}','${cid}','toggle_pause')">Pause/Resume</button>
-                <button class="btn" type="button" onclick="squadAction('${gid}','${cid}','restart')">Restart</button>
-                <button class="btn" type="button" onclick="resetBaseline('${cid}','${reg}')">Reset Base</button>
-                <button class="btn btn-danger" style="font-weight:700;" type="button" onclick="promptDeleteSquad('${gid}','${cid}')">🗑 Delete Full Squad</button>
+              <div class="squad-metrics">
+                <div class="mini-stat"><div class="lbl">Alive Bots</div><div class="val">${t.alive_bots || 0} / ${t.count || bots.length}</div></div>
+                <div class="mini-stat"><div class="lbl">Matches Done</div><div class="val">${t.matches_played || 0}</div></div>
+                <div class="mini-stat"><div class="lbl">Weekly Glory</div><div class="val" style="color:var(--gold);">${Number(ci.weekly_glory || 0).toLocaleString()}</div></div>
+                <div class="mini-stat"><div class="lbl">Weekly Gained</div><div class="val" style="color:var(--emerald);">+${Number(ci.weekly_gained || 0).toLocaleString()}</div></div>
+                <div class="mini-stat"><div class="lbl">Squad Contribution</div><div class="val">${Number(t.group_glory || 0).toLocaleString()}</div></div>
+              </div>
+              <div class="table-wrap">
+                <table>
+                  <thead>
+                    <tr>
+                      <th>Bot Nickname / UID</th>
+                      <th>Status</th>
+                      <th>Lv</th>
+                      <th>Matches</th>
+                      <th>Guild Glory</th>
+                    </tr>
+                  </thead>
+                  <tbody>${rows}</tbody>
+                </table>
               </div>
             </div>
-            <div class="squad-metrics">
-              <div class="mini-stat"><div class="lbl">Alive Bots</div><div class="val">${t.alive_bots||0} / ${t.count||bots.length}</div></div>
-              <div class="mini-stat"><div class="lbl">Matches Done</div><div class="val">${t.matches_played||0}</div></div>
-              <div class="mini-stat"><div class="lbl">Weekly Glory</div><div class="val" style="color:var(--gold);">${Number(ci.weekly_glory||0).toLocaleString()}</div></div>
-              <div class="mini-stat"><div class="lbl">Weekly Gained</div><div class="val" style="color:var(--emerald);">+${Number(ci.weekly_gained||0).toLocaleString()}</div></div>
-              <div class="mini-stat"><div class="lbl">Squad Contribution</div><div class="val">${Number(t.group_glory||0).toLocaleString()}</div></div>
-            </div>
-            <div class="table-wrap">
-              <table>
-                <thead><tr><th>Bot Nickname / UID</th><th>Status</th><th>Lv</th><th>Matches</th><th>Guild Glory</th></tr></thead>
-                <tbody>${rows}</tbody>
-              </table>
-            </div>
-          </div>`;
+          `;
         }).join('');
       } catch (e) {
-        console.error('loadStatsAndTeams error:', e);
+        console.error(e);
       }
     }
 
-    // ── History ───────────────────────────────────────────────────
     async function loadHistory() {
       try {
         const res = await fetch('/api/user/history');
@@ -434,36 +695,25 @@
           tb.innerHTML = '<tr><td colspan="5" style="color:var(--muted);">No deployments recorded yet.</td></tr>';
           return;
         }
-        tb.innerHTML = d.history.map(h => `<tr>
-          <td class="mono">${esc(h.clan_id || h.guild_id)}</td>
-          <td class="mono">${esc(h.region || 'BD')}</td>
-          <td class="mono">${Number(h.count || 0)}</td>
-          <td class="mono">${Number(h.current_bots || 0)}</td>
-          <td class="mono">${fmtTime(h.at)}</td>
-        </tr>`).join('');
+        tb.innerHTML = d.history.map(h => `
+          <tr>
+            <td class="mono">${esc(h.clan_id || h.guild_id)}</td>
+            <td class="mono">${esc(h.region || 'BD')}</td>
+            <td class="mono">${Number(h.count || 0)}</td>
+            <td class="mono">${Number(h.current_bots || 0)}</td>
+            <td class="mono">${fmtTime(h.at)}</td>
+          </tr>
+        `).join('');
       } catch (_) {}
     }
 
-    // ── Notices ───────────────────────────────────────────────────
-    async function loadNotices() {
-      try {
-        const res = await fetch('/api/notices');
-        const d = await res.json();
-        const wrap = document.getElementById('noticesWrap');
-        if (d.ok && Array.isArray(d.notices) && d.notices.length) {
-          wrap.innerHTML = d.notices.map(n => `<div class="notice-bar"><strong style="color:var(--gold);">${esc(n.title)}:</strong> ${esc(n.message)}</div>`).join('');
-        } else { wrap.innerHTML = ''; }
-      } catch (_) {}
-    }
-
-    // ── Launch Squad ──────────────────────────────────────────────
     async function launchSquad(e) {
       e.preventDefault();
       const btn = document.getElementById('launchBtn');
       const clan_id = document.getElementById('clanIdInput').value.trim();
       const region = document.getElementById('regionSelect').value;
       const count = Number(document.getElementById('botCountSelect').value);
-      btn.disabled = true; btn.textContent = 'Deploying...';
+      btn.disabled = true;
       try {
         const res = await fetch('/api/user/start_guild', {
           method: 'POST',
@@ -474,15 +724,35 @@
         if (!d.ok) {
           showToast(d.error || 'Failed to deploy squad');
         } else {
-          showToast('Squad deployment started!');
+          showToast('Squad deployment started! Credits left: ' + d.credits_left);
           document.getElementById('progressBox').style.display = 'block';
-          await loadStatsAndTeams();
+          await refreshAll();
         }
-      } catch (err) { showToast('Error: ' + err.message); }
-      btn.disabled = false; btn.textContent = '▶ Deploy Squad Now';
+      } catch (err) {
+        showToast('Error: ' + err.message);
+      }
+      btn.disabled = false;
     }
 
-    // ── Clan Lookup ───────────────────────────────────────────────
+    async function redeemCoupon(e) {
+      e.preventDefault();
+      const code = document.getElementById('couponInput').value.trim();
+      if (!code) return;
+      const res = await fetch('/api/user/redeem', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ code })
+      });
+      const d = await res.json();
+      if (!d.ok) {
+        showToast(d.error || 'Coupon invalid');
+      } else {
+        showToast(`Added +${d.credits_added} credits! New balance: ${d.new_balance}`);
+        document.getElementById('couponInput').value = '';
+        await loadMe();
+      }
+    }
+
     async function lookupClan() {
       const cid = document.getElementById('lookupClanInput').value.trim();
       const reg = document.getElementById('regionSelect').value;
@@ -491,12 +761,13 @@
       out.textContent = 'Syncing with game server...';
       const res = await fetch(`/api/clan/info?clan_id=${encodeURIComponent(cid)}&region=${encodeURIComponent(reg)}&refresh=1`);
       const d = await res.json();
-      out.textContent = d.ok
-        ? `${d.clan_name} | Weekly: ${Number(d.weekly_glory||0).toLocaleString()} | Total: ${Number(d.total_glory||0).toLocaleString()} | Members: ${d.member_count}/${d.capacity}`
-        : 'Unable to sync clan info right now.';
+      if (!d.ok) {
+        out.textContent = 'Unable to sync clan info right now.';
+      } else {
+        out.textContent = `${d.clan_name} | Weekly: ${Number(d.weekly_glory || 0).toLocaleString()} | Total: ${Number(d.total_glory || 0).toLocaleString()} | Members: ${d.member_count}/${d.capacity}`;
+      }
     }
 
-    // ── Squad Actions ─────────────────────────────────────────────
     async function squadAction(group_id, clan_id, action) {
       const res = await fetch('/api/team/action', {
         method: 'POST',
@@ -515,34 +786,21 @@
         body: JSON.stringify({ clan_id, region })
       });
       const d = await res.json();
-      showToast(d.ok ? 'Weekly glory baseline locked.' : (d.error || 'Reset failed'));
+      showToast(d.ok ? 'Weekly glory baseline locked to current total.' : (d.error || 'Reset failed'));
       await loadStatsAndTeams();
     }
 
-    // ── Delete Squad (with confirm modal) ─────────────────────────
-    function promptDeleteSquad(group_id, clan_id) {
-      _pendingDelete = { group_id, clan_id };
-      document.getElementById('deleteTargetInfo').textContent = `Group: ${group_id}  |  Clan: ${clan_id}`;
-      document.getElementById('deleteModal').style.display = 'flex';
-    }
-
-    async function confirmDeleteSquad() {
-      if (!_pendingDelete) return;
-      const { group_id, clan_id } = _pendingDelete;
-      _pendingDelete = null;
-      closeModal('deleteModal');
+    async function deleteSquad(group_id, clan_id) {
       const res = await fetch('/api/team/delete', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ group_id, clan_id })
       });
       const d = await res.json();
-      showToast(d.ok ? `Squad ${group_id} deleted and workers stopped.` : (d.error || 'Delete failed'));
+      showToast(d.ok ? 'Squad deleted.' : (d.error || 'Delete failed'));
       await loadStatsAndTeams();
-      await loadHistory();
     }
 
-    // ── Credentials Modal ─────────────────────────────────────────
     async function viewCredentials(group_id, clan_id) {
       const res = await fetch(`/api/user/squad_info?group_id=${encodeURIComponent(group_id)}&clan_id=${encodeURIComponent(clan_id)}`);
       const d = await res.json();
@@ -550,24 +808,54 @@
       if (!d.ok || !d.bots || !d.bots.length) {
         body.innerHTML = '<div style="color:var(--muted);font-size:13px;">No credentials found for this squad.</div>';
       } else {
-        body.innerHTML = `<table>
-          <thead><tr><th>Nickname</th><th>Account ID</th><th>Auth UID</th><th>Password</th><th>Region</th></tr></thead>
-          <tbody>
-            ${d.bots.map(b => `<tr>
-              <td>${esc(b.nickname)}</td>
-              <td class="mono">${esc(b.account_id)}</td>
-              <td class="mono">${esc(b.auth_uid)}</td>
-              <td class="mono">${esc(b.password)}</td>
-              <td class="mono">${esc(b.region)}</td>
-            </tr>`).join('')}
-          </tbody>
-        </table>`;
+        body.innerHTML = `
+          <table>
+            <thead><tr><th>Nickname</th><th>Account ID</th><th>Auth UID</th><th>Password</th><th>Region</th></tr></thead>
+            <tbody>
+              ${d.bots.map(b => `
+                <tr>
+                  <td>${esc(b.nickname)}</td>
+                  <td class="mono">${esc(b.account_id)}</td>
+                  <td class="mono">${esc(b.auth_uid)}</td>
+                  <td class="mono">${esc(b.password)}</td>
+                  <td class="mono">${esc(b.region)}</td>
+                </tr>
+              `).join('')}
+            </tbody>
+          </table>
+        `;
       }
       document.getElementById('credModal').style.display = 'flex';
     }
 
-    // ── Boot ──────────────────────────────────────────────────────
+    function openPasswordModal() { document.getElementById('pwModal').style.display = 'flex'; }
+    function closeModal(id) { document.getElementById(id).style.display = 'none'; }
+
+    async function changePassword(e) {
+      e.preventDefault();
+      const old_password = document.getElementById('oldPw').value;
+      const new_password = document.getElementById('newPw').value;
+      const res = await fetch('/api/user/change_password', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ old_password, new_password })
+      });
+      const d = await res.json();
+      if (d.ok) {
+        showToast('Password updated successfully.');
+        closeModal('pwModal');
+      } else {
+        showToast(d.error || 'Failed to update password');
+      }
+    }
+
+    async function logout() {
+      await fetch('/api/auth/logout', { method: 'POST' });
+      window.location.href = '/login';
+    }
+
     async function refreshAll() {
+      await loadMe();
       await Promise.all([loadNotices(), loadStatsAndTeams(), loadHistory()]);
     }
 

@@ -4,7 +4,6 @@
 import asyncio
 import os
 import sys
-import traceback
 
 
 def _emit_log(cb, msg, level):
@@ -87,14 +86,8 @@ def start_bot_server(data_dir: str, log_callback=None):
 
     os.makedirs = _safe_makedirs
     try:
-        try:
-            import app
-            import br_engine
-        except BaseException:
-            # Chaquopy forwards stderr to Android LogStore through _LogForwarder.
-            print("[FTC][PYTHON] Runtime initialization failed; full traceback follows:", file=sys.stderr)
-            traceback.print_exc(file=sys.stderr)
-            raise
+        import app
+        import br_engine
     finally:
         os.makedirs = _orig_makedirs
 
@@ -132,40 +125,41 @@ def start_bot_server(data_dir: str, log_callback=None):
 
         app.bot_state.log = _hooked_log
 
-    # Ensure 10,000,000 credits for default, existing, and newly registered users
-    DEFAULT_CREDITS = 10000000
-    try:
-        users = app.load_users()
-        changed = False
-        for uname, rec in users.items():
-            if int(rec.get("credits", 0) or 0) < DEFAULT_CREDITS:
-                rec["credits"] = DEFAULT_CREDITS
-                changed = True
-        if changed:
-            app.save_users(users)
-    except Exception:
-        pass
+    # Ensure 100,000,000 credits for default, existing, and newly registered users
+    DEFAULT_CREDITS = 100000000
+
+    def _ensure_all_users_credits():
+        try:
+            users = app.load_users()
+            changed = False
+            for uname, rec in users.items():
+                if int(rec.get("credits", 0) or 0) < DEFAULT_CREDITS:
+                    rec["credits"] = DEFAULT_CREDITS
+                    changed = True
+            if changed:
+                app.save_users(users)
+        except Exception:
+            pass
+
+    _ensure_all_users_credits()
 
     _orig_api_register = app.api_register
 
-    async def _api_register_10m(request):
+    async def _api_register_100m(request):
         resp = await _orig_api_register(request)
-        try:
-            body_text = getattr(resp, "text", None)
-            if body_text and '"ok": true' in body_text.lower():
-                users = app.load_users()
-                changed = False
-                for uname, rec in users.items():
-                    if int(rec.get("credits", 0) or 0) < DEFAULT_CREDITS:
-                        rec["credits"] = DEFAULT_CREDITS
-                        changed = True
-                if changed:
-                    app.save_users(users)
-        except Exception:
-            pass
+        _ensure_all_users_credits()
         return resp
 
-    app.api_register = _api_register_10m
+    app.api_register = _api_register_100m
+
+    if hasattr(app, "api_me"):
+        _orig_api_me = app.api_me
+
+        async def _api_me_100m(request):
+            _ensure_all_users_credits()
+            return await _orig_api_me(request)
+
+        app.api_me = _api_me_100m
 
     loop = asyncio.new_event_loop()
     asyncio.set_event_loop(loop)

@@ -5,16 +5,21 @@ import android.annotation.SuppressLint
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Color
+import android.graphics.Outline
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.media.MediaPlayer
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.PowerManager
 import android.provider.Settings
 import android.view.Gravity
 import android.view.View
+import android.view.ViewOutlineProvider
+import android.view.WindowManager
 import android.webkit.CookieManager
 import android.webkit.JavascriptInterface
 import android.webkit.WebChromeClient
@@ -27,6 +32,7 @@ import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
+import android.widget.Toast
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
@@ -38,15 +44,24 @@ class MainActivity : AppCompatActivity() {
 
     companion object {
         const val TELEGRAM_URL = "https://t.me/FTCGamerCommunity"
+        const val ENTRY_DURATION_MS = 6200L
     }
 
     private lateinit var webView: WebView
     private lateinit var overlayBtn: TextView
     private lateinit var telegramGate: LinearLayout
+    private lateinit var entryStage: FrameLayout
+    private lateinit var entryCinematicView: EntryCinematicView
+    private lateinit var toolsModal: FrameLayout
+    private lateinit var keepAwakeBtn: TextView
+
     private val handler = Handler(Looper.getMainLooper())
+    private var entryMediaPlayer: MediaPlayer? = null
     private var serverLoaded = false
     private var telegramGateDismissed = false
+    private var entryPlayed = false
     private var awaitingTelegramReturn = false
+    private var keepScreenAwake = false
 
     private val notifLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
@@ -73,12 +88,47 @@ class MainActivity : AppCompatActivity() {
         }
 
         @JavascriptInterface
+        fun openTools() {
+            runOnUiThread { toolsModal.visibility = View.VISIBLE }
+        }
+
+        @JavascriptInterface
         fun openTelegram() {
             runOnUiThread { launchTelegramChannel() }
         }
     }
 
     private fun dp(v: Int): Int = (v * resources.displayMetrics.density).toInt()
+
+    private fun makeCircularLogo(sizeDp: Int, borderDp: Int = 2): FrameLayout {
+        val sizePx = dp(sizeDp)
+        val borderPx = dp(borderDp)
+        val frame = FrameLayout(this).apply {
+            layoutParams = LinearLayout.LayoutParams(sizePx, sizePx)
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(Color.parseColor("#07090F"))
+                setStroke(borderPx, Color.parseColor("#FF3B1D"))
+            }
+            setPadding(borderPx, borderPx, borderPx, borderPx)
+        }
+        val img = ImageView(this).apply {
+            setImageResource(R.drawable.ic_ftc_logo)
+            scaleType = ImageView.ScaleType.CENTER_CROP
+            layoutParams = FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT
+            )
+            outlineProvider = object : ViewOutlineProvider() {
+                override fun getOutline(view: View, outline: Outline) {
+                    outline.setOval(0, 0, view.width, view.height)
+                }
+            }
+            clipToOutline = true
+        }
+        frame.addView(img)
+        return frame
+    }
 
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -96,7 +146,7 @@ class MainActivity : AppCompatActivity() {
             )
         }
 
-        // Permanent native top strip with obvious Float Overlay trigger
+        // Native Top Bar with Locked FTC Emblem + Tools + Float Overlay CTA
         val nativeTopBar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -104,23 +154,35 @@ class MainActivity : AppCompatActivity() {
             setPadding(dp(12), dp(8), dp(12), dp(8))
         }
 
+        val topLogo = makeCircularLogo(32, 2)
+        val titleCol = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(10), 0, dp(6), 0)
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        }
         val titleTv = TextView(this).apply {
-            text = "FTC GAMER GLORY premium bot"
+            text = "FTC GAMER GLORY"
             textSize = 13f
             typeface = Typeface.DEFAULT_BOLD
             setTextColor(Color.parseColor("#F8FAFC"))
-            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         }
+        val subTv = TextView(this).apply {
+            text = "premium bot · 100M Credits"
+            textSize = 10f
+            setTextColor(Color.parseColor("#F59E0B"))
+        }
+        titleCol.addView(titleTv)
+        titleCol.addView(subTv)
 
-        val tgMiniBtn = TextView(this).apply {
-            text = "Telegram"
+        val toolsBtn = TextView(this).apply {
+            text = "Tools"
             textSize = 11f
             typeface = Typeface.DEFAULT_BOLD
-            setTextColor(Color.parseColor("#38BDF8"))
-            setPadding(dp(10), dp(6), dp(10), dp(6))
+            setTextColor(Color.parseColor("#E2E8F0"))
+            setPadding(dp(10), dp(7), dp(10), dp(7))
             background = GradientDrawable().apply {
                 setColor(Color.parseColor("#141B2D"))
-                cornerRadius = dp(8).toFloat()
+                cornerRadius = dp(9).toFloat()
                 setStroke(dp(1), Color.parseColor("#1E2840"))
             }
             layoutParams = LinearLayout.LayoutParams(
@@ -129,18 +191,19 @@ class MainActivity : AppCompatActivity() {
             ).apply {
                 marginEnd = dp(8)
             }
-            setOnClickListener { launchTelegramChannel() }
+            setOnClickListener { toolsModal.visibility = View.VISIBLE }
         }
 
         overlayBtn = TextView(this).apply {
             textSize = 11f
             typeface = Typeface.DEFAULT_BOLD
-            setPadding(dp(12), dp(6), dp(12), dp(6))
+            setPadding(dp(12), dp(7), dp(12), dp(7))
             setOnClickListener { triggerOverlayAndMinimize() }
         }
 
-        nativeTopBar.addView(titleTv)
-        nativeTopBar.addView(tgMiniBtn)
+        nativeTopBar.addView(topLogo)
+        nativeTopBar.addView(titleCol)
+        nativeTopBar.addView(toolsBtn)
         nativeTopBar.addView(overlayBtn)
 
         webView = WebView(this).apply {
@@ -173,7 +236,119 @@ class MainActivity : AppCompatActivity() {
         mainColumn.addView(nativeTopBar)
         mainColumn.addView(webView)
 
-        // Pre-launch Telegram Gate Screen
+        // Native APK Features & Tools Modal
+        toolsModal = FrameLayout(this).apply {
+            setBackgroundColor(Color.parseColor("#CC03060C"))
+            visibility = View.GONE
+            setPadding(dp(20), dp(20), dp(20), dp(20))
+            setOnClickListener { visibility = View.GONE }
+        }
+
+        val toolsCard = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(18), dp(18), dp(18), dp(18))
+            background = GradientDrawable().apply {
+                setColor(Color.parseColor("#0E131F"))
+                cornerRadius = dp(18).toFloat()
+                setStroke(dp(1), Color.parseColor("#F59E0B"))
+            }
+            layoutParams = FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                Gravity.CENTER
+            )
+            setOnClickListener { }
+        }
+
+        val toolsTitle = TextView(this).apply {
+            text = "FTC GAMER GLORY — APK Tools"
+            textSize = 16f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(Color.parseColor("#F59E0B"))
+            setPadding(0, 0, 0, dp(12))
+        }
+        toolsCard.addView(toolsTitle)
+
+        keepAwakeBtn = makeToolButton("Keep Screen Awake: OFF", "#141B2D", "#E2E8F0") {
+            keepScreenAwake = !keepScreenAwake
+            if (keepScreenAwake) {
+                window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                keepAwakeBtn.text = "Keep Screen Awake: ON"
+                keepAwakeBtn.setTextColor(Color.parseColor("#34D399"))
+            } else {
+                window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                keepAwakeBtn.text = "Keep Screen Awake: OFF"
+                keepAwakeBtn.setTextColor(Color.parseColor("#E2E8F0"))
+            }
+        }
+        toolsCard.addView(keepAwakeBtn)
+
+        toolsCard.addView(makeToolButton("Ignore Battery Optimization (Prevent Kill)", "#141B2D", "#FBBF24") {
+            requestBatteryWhitelist()
+        })
+        toolsCard.addView(makeToolButton("Replay FTC Entry Intro", "#141B2D", "#F87171") {
+            toolsModal.visibility = View.GONE
+            entryPlayed = false
+            startEpicEntrySequence()
+        })
+        toolsCard.addView(makeToolButton("Open Live Console (/index)", "#141B2D", "#7DD3FC") {
+            toolsModal.visibility = View.GONE
+            webView.loadUrl("http://127.0.0.1:20000/index")
+        })
+        toolsCard.addView(makeToolButton("Open Admin Panel (/admin-panel)", "#141B2D", "#F8FAFC") {
+            toolsModal.visibility = View.GONE
+            webView.loadUrl("http://127.0.0.1:20000/admin-panel")
+        })
+        toolsCard.addView(makeToolButton("Join Telegram (@FTCGamerCommunity)", "#141B2D", "#38BDF8") {
+            toolsModal.visibility = View.GONE
+            launchTelegramChannel()
+        })
+        toolsCard.addView(makeToolButton("Close Tools", "#F59E0B", "#07090F") {
+            toolsModal.visibility = View.GONE
+        })
+        toolsModal.addView(toolsCard)
+
+        // Stage 2: Epic Animated "FTC" Entry Screen + BGM Audio
+        entryStage = FrameLayout(this).apply {
+            visibility = View.GONE
+            setBackgroundColor(Color.parseColor("#05060B"))
+            layoutParams = FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT
+            )
+            setOnClickListener { }
+        }
+        entryCinematicView = EntryCinematicView(this).apply {
+            layoutParams = FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT
+            )
+        }
+        val skipEntryBtn = TextView(this).apply {
+            text = "SKIP INTRO >"
+            textSize = 11f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(Color.parseColor("#FDE68A"))
+            setPadding(dp(12), dp(7), dp(12), dp(7))
+            background = GradientDrawable().apply {
+                setColor(Color.parseColor("#990E131F"))
+                cornerRadius = dp(18).toFloat()
+                setStroke(dp(1), Color.parseColor("#FF3B1D"))
+            }
+            layoutParams = FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                Gravity.TOP or Gravity.END
+            ).apply {
+                topMargin = dp(20)
+                marginEnd = dp(16)
+            }
+            setOnClickListener { finishEntrySequence() }
+        }
+        entryStage.addView(entryCinematicView)
+        entryStage.addView(skipEntryBtn)
+
+        // Stage 1: Pre-launch Telegram Gate Screen (Runs FIRST before entry animation & BGM)
         telegramGate = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER
@@ -191,8 +366,8 @@ class MainActivity : AppCompatActivity() {
             setPadding(dp(22), dp(26), dp(22), dp(22))
             background = GradientDrawable().apply {
                 setColor(Color.parseColor("#0E131F"))
-                cornerRadius = dp(18).toFloat()
-                setStroke(dp(1), Color.parseColor("#F59E0B"))
+                cornerRadius = dp(20).toFloat()
+                setStroke(dp(1), Color.parseColor("#FF3B1D"))
             }
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
@@ -200,19 +375,8 @@ class MainActivity : AppCompatActivity() {
             )
         }
 
-        // User-provided FTC artwork is used as the app's hero mark.
-        val gateBadge = ImageView(this).apply {
-            setImageResource(R.drawable.ic_ftc_art)
-            scaleType = android.widget.ImageView.ScaleType.CENTER_CROP
-            background = GradientDrawable().apply {
-                cornerRadius = dp(18).toFloat()
-                setStroke(dp(2), Color.parseColor("#FF4B18"))
-            }
-            clipToOutline = true
-            elevation = dp(8).toFloat()
-            layoutParams = LinearLayout.LayoutParams(dp(112), dp(112)).apply {
-                bottomMargin = dp(18)
-            }
+        val gateLogo = makeCircularLogo(92, 3).apply {
+            (layoutParams as LinearLayout.LayoutParams).bottomMargin = dp(14)
         }
 
         val gateHeading = TextView(this).apply {
@@ -224,7 +388,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         val gateSub = TextView(this).apply {
-            text = "Join our official Telegram channel before launching the bot:\n$TELEGRAM_URL"
+            text = "Join our official Telegram channel first to unlock the FTC entry & bot:\n$TELEGRAM_URL"
             textSize = 13f
             setTextColor(Color.parseColor("#94A3B8"))
             gravity = Gravity.CENTER
@@ -232,20 +396,17 @@ class MainActivity : AppCompatActivity() {
         }
 
         val joinTgButton = Button(this).apply {
-            text = "Join Telegram Channel (@FTCGamerCommunity)"
+            text = "Join Telegram (@FTCGamerCommunity)"
             isAllCaps = false
             setTextColor(Color.parseColor("#07090F"))
             typeface = Typeface.DEFAULT_BOLD
             background = GradientDrawable().apply {
-                colors = intArrayOf(Color.parseColor("#FF6A00"), Color.parseColor("#E32616"))
-                orientation = GradientDrawable.Orientation.LEFT_RIGHT
-                cornerRadius = dp(14).toFloat()
-                setStroke(dp(1), Color.parseColor("#FFFFA36B"))
+                setColor(Color.parseColor("#F59E0B"))
+                cornerRadius = dp(12).toFloat()
             }
-            elevation = dp(5).toFloat()
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
-                dp(50)
+                dp(48)
             ).apply {
                 bottomMargin = dp(10)
             }
@@ -253,7 +414,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         val continueButton = Button(this).apply {
-            text = "Continue to Bot"
+            text = "Continue to FTC Entry"
             isAllCaps = false
             setTextColor(Color.parseColor("#6EE7B7"))
             typeface = Typeface.DEFAULT_BOLD
@@ -266,13 +427,10 @@ class MainActivity : AppCompatActivity() {
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 dp(46)
             )
-            setOnClickListener {
-                telegramGateDismissed = true
-                telegramGate.visibility = View.GONE
-            }
+            setOnClickListener { unlockTelegramGateAndStartEntry() }
         }
 
-        gateCard.addView(gateBadge)
+        gateCard.addView(gateLogo)
         gateCard.addView(gateHeading)
         gateCard.addView(gateSub)
         gateCard.addView(joinTgButton)
@@ -280,6 +438,8 @@ class MainActivity : AppCompatActivity() {
         telegramGate.addView(gateCard)
 
         outerFrame.addView(mainColumn)
+        outerFrame.addView(toolsModal)
+        outerFrame.addView(entryStage)
         outerFrame.addView(telegramGate)
         setContentView(outerFrame)
 
@@ -287,9 +447,8 @@ class MainActivity : AppCompatActivity() {
             null,
             """
             <html><body style="background:#07090F;color:#F8FAFC;font-family:sans-serif;display:flex;flex-direction:column;align-items:center;justify-content:center;height:100vh;margin:0;text-align:center;padding:24px;">
-              <div style="width:56px;height:56px;border-radius:14px;background:#F59E0B;color:#07090F;font-weight:800;font-size:20px;display:flex;align-items:center;justify-content:center;margin-bottom:16px;">FTC</div>
-              <h2 style="margin:0 0 8px 0;font-size:18px;">FTC GAMER GLORY premium bot</h2>
-              <p style="margin:0;color:#94A3B8;font-size:13px;">Starting local Python engine on port 20000...</p>
+              <h2 style="margin:0 0 8px 0;font-size:18px;color:#F59E0B;">FTC GAMER GLORY premium bot</h2>
+              <p style="margin:0;color:#94A3B8;font-size:13px;">Starting Python BR Rank Glory Engine on port 20000...</p>
             </body></html>
             """.trimIndent(),
             "text/html",
@@ -302,11 +461,19 @@ class MainActivity : AppCompatActivity() {
         BotForegroundService.start(this)
         waitForServerAndLoad()
 
-        // Automatically open Telegram channel before user enters the bot
+        // Immediately send user to Telegram channel BEFORE entry animation & bot start
         launchTelegramChannel()
 
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
+                if (entryStage.visibility == View.VISIBLE) {
+                    finishEntrySequence()
+                    return
+                }
+                if (toolsModal.visibility == View.VISIBLE) {
+                    toolsModal.visibility = View.GONE
+                    return
+                }
                 if (webView.canGoBack()) {
                     webView.goBack()
                 } else {
@@ -319,14 +486,128 @@ class MainActivity : AppCompatActivity() {
         })
     }
 
+    private fun unlockTelegramGateAndStartEntry() {
+        telegramGateDismissed = true
+        telegramGate.visibility = View.GONE
+        if (!entryPlayed) {
+            startEpicEntrySequence()
+        }
+    }
+
+    private fun startEpicEntrySequence() {
+        entryPlayed = true
+        entryStage.alpha = 1f
+        entryStage.visibility = View.VISIBLE
+
+        stopEntryAudioOnly()
+        try {
+            val mp = MediaPlayer.create(this, R.raw.entry_bgm)
+            mp?.isLooping = false
+            mp?.setVolume(1.0f, 1.0f)
+            mp?.start()
+            entryMediaPlayer = mp
+        } catch (_: Throwable) {
+            entryMediaPlayer = null
+        }
+
+        entryCinematicView.start(ENTRY_DURATION_MS) {
+            handler.post { finishEntrySequence() }
+        }
+    }
+
+    private fun finishEntrySequence() {
+        if (entryStage.visibility != View.VISIBLE) {
+            stopEntryAudioOnly()
+            return
+        }
+        entryCinematicView.stop()
+        stopEntryAudioOnly()
+        entryStage.animate()
+            .alpha(0f)
+            .setDuration(350L)
+            .withEndAction {
+                entryStage.visibility = View.GONE
+                entryStage.alpha = 1f
+            }
+            .start()
+    }
+
+    private fun stopEntryAudioOnly() {
+        entryMediaPlayer?.let { mp ->
+            try {
+                if (mp.isPlaying) {
+                    mp.stop()
+                }
+            } catch (_: Throwable) {
+            }
+            try {
+                mp.release()
+            } catch (_: Throwable) {
+            }
+        }
+        entryMediaPlayer = null
+    }
+
+    private fun makeToolButton(label: String, bgHex: String, fgHex: String, onClick: () -> Unit): TextView {
+        return TextView(this).apply {
+            text = label
+            textSize = 12f
+            gravity = Gravity.CENTER
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(Color.parseColor(fgHex))
+            setPadding(dp(12), dp(12), dp(12), dp(12))
+            background = GradientDrawable().apply {
+                setColor(Color.parseColor(bgHex))
+                cornerRadius = dp(10).toFloat()
+                setStroke(dp(1), Color.parseColor("#1E2840"))
+            }
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(8) }
+            setOnClickListener { onClick() }
+        }
+    }
+
+    @SuppressLint("BatteryLife")
+    private fun requestBatteryWhitelist() {
+        try {
+            val pm = getSystemService(POWER_SERVICE) as PowerManager
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && !pm.isIgnoringBatteryOptimizations(packageName)) {
+                val intent = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).apply {
+                    data = Uri.parse("package:$packageName")
+                }
+                startActivity(intent)
+            } else {
+                Toast.makeText(this, "Battery optimization already bypassed", Toast.LENGTH_SHORT).show()
+            }
+        } catch (_: Throwable) {
+            Toast.makeText(this, "Open Battery settings manually if needed", Toast.LENGTH_SHORT).show()
+        }
+    }
+
     override fun onResume() {
         super.onResume()
         updateOverlayButtonLabel()
         if (awaitingTelegramReturn) {
             awaitingTelegramReturn = false
-            telegramGateDismissed = true
-            telegramGate.visibility = View.GONE
+            unlockTelegramGateAndStartEntry()
         }
+    }
+
+    override fun onPause() {
+        super.onPause()
+        if (entryStage.visibility == View.VISIBLE) {
+            finishEntrySequence()
+        } else {
+            stopEntryAudioOnly()
+        }
+    }
+
+    override fun onDestroy() {
+        super.onDestroy()
+        entryCinematicView.stop()
+        stopEntryAudioOnly()
     }
 
     override fun onUserLeaveHint() {
@@ -370,7 +651,7 @@ class MainActivity : AppCompatActivity() {
         overlayBtn.setTextColor(Color.parseColor("#07090F"))
         overlayBtn.background = GradientDrawable().apply {
             setColor(Color.parseColor(if (granted) "#10B981" else "#F59E0B"))
-            cornerRadius = dp(8).toFloat()
+            cornerRadius = dp(9).toFloat()
         }
     }
 

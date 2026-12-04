@@ -11,6 +11,15 @@ data class LogEntry(
     val message: String
 )
 
+data class BotWorkerInfo(
+    val uid: String,
+    val nickname: String,
+    val status: String,
+    val matches: Int,
+    val glory: Int,
+    val isPaused: Boolean
+)
+
 object LogStore {
     private const val MAX_LOGS = 400
     private val entries = ArrayList<LogEntry>(MAX_LOGS)
@@ -21,7 +30,22 @@ object LogStore {
     var serverOnline: Boolean = false
 
     @Volatile
+    var onlineCount: Int = 0
+
+    @Volatile
+    var totalCount: Int = 0
+
+    @Volatile
+    var totalMatches: Int = 0
+
+    @Volatile
+    var totalGlory: Int = 0
+
+    @Volatile
     var summaryLine: String = "Starting Python engine..."
+
+    @Volatile
+    var workers: List<BotWorkerInfo> = emptyList()
 
     @Synchronized
     fun append(message: String, level: String = "info") {
@@ -35,6 +59,23 @@ object LogStore {
             entries.removeAt(0)
         }
         entries.add(LogEntry(now, level.lowercase(Locale.US), clean))
+        notifyListeners()
+    }
+
+    fun updateSnapshot(
+        online: Int,
+        total: Int,
+        matches: Int,
+        glory: Int,
+        botList: List<BotWorkerInfo>
+    ) {
+        serverOnline = true
+        onlineCount = online
+        totalCount = total
+        totalMatches = matches
+        totalGlory = glory
+        workers = botList
+        summaryLine = "Online $online/$total · Matches $matches · Glory $glory"
         notifyListeners()
     }
 
