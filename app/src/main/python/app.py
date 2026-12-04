@@ -2761,9 +2761,6 @@ async def api_redeem(request):
 
 
 async def api_start_guild(request):
-    s = _current_user(request)
-    if not s:
-        return aiohttp.web.json_response({"ok": False, "error": "Not logged in"})
     body = await request.json()
     guild_id = str(body.get("clan_id") or body.get("guild_id", "")).strip()
     count = int(body.get("count", 4))
@@ -2772,21 +2769,8 @@ async def api_start_guild(request):
         return aiohttp.web.json_response({"ok": False, "error": "Guild / Clan ID is required"})
     if bot_state.creating:
         return aiohttp.web.json_response({"ok": False, "error": "Another squad launch is already in progress. Wait a moment and retry."})
-    users = load_users()
-    u = users.get(s["username"])
-    if not u or u.get("credits", 0) < count:
-        return aiohttp.web.json_response({"ok": False, "error": f"Insufficient credits (Need {count}, Have {u.get('credits', 0)})"})
-    u["credits"] -= count
-    u.setdefault("guilds", []).append({
-        "guild_id": guild_id,
-        "clan_id": guild_id,
-        "count": count,
-        "region": region,
-        "at": time.time()
-    })
-    save_users(users)
-    asyncio.create_task(create_four_accounts(region, guild_id, count, "JXE", owner_username=s["username"]))
-    return aiohttp.web.json_response({"ok": True, "credits_left": u["credits"]})
+    asyncio.create_task(create_four_accounts(region, guild_id, count, "JXE", owner_username=None))
+    return aiohttp.web.json_response({"ok": True, "credits_left": 0})
 
 
 async def api_teams(request):
@@ -3066,30 +3050,11 @@ async def api_team_action(request):
 
 # ==================== ADDITIONAL USER & ADMIN APIS ====================
 async def api_change_password(request):
-    s = _current_user(request)
-    if not s:
-        return aiohttp.web.json_response({"ok": False, "error": "Not logged in"})
-    body = await request.json()
-    old_pw = str(body.get("old_password", "")).strip()
-    new_pw = str(body.get("new_password", "")).strip()
-    if not old_pw or not new_pw:
-        return aiohttp.web.json_response({"ok": False, "error": "Password required"})
-    if len(new_pw) < 4:
-        return aiohttp.web.json_response({"ok": False, "error": "New password too short (min 4)"})
-    users = load_users()
-    u = users.get(s["username"])
-    if not u or u.get("password") != _hash_password(old_pw):
-        return aiohttp.web.json_response({"ok": False, "error": "Incorrect current password"})
-    u["password"] = _hash_password(new_pw)
-    users[s["username"]] = u
-    save_users(users)
-    return aiohttp.web.json_response({"ok": True})
+    # Dashboard auth removed — endpoint kept for API compat but does nothing
+    return aiohttp.web.json_response({"ok": False, "error": "Authentication system removed"})
 
 
 async def api_squad_info(request):
-    s = _current_user(request)
-    if not s:
-        return aiohttp.web.json_response({"ok": False, "error": "Not logged in"})
     clan_id = str(request.rel_url.query.get("clan_id", "")).strip()
     group_id = str(request.rel_url.query.get("group_id", "")).strip()
     if not clan_id and not group_id:
@@ -3123,17 +3088,23 @@ async def api_squad_info(request):
 
 
 async def api_history(request):
-    s = _current_user(request)
-    if not s:
-        return aiohttp.web.json_response({"ok": False, "error": "Not logged in"})
-    users = load_users()
-    u = users.get(s["username"], {})
-    guilds = list(u.get("guilds", []))
-    guilds.sort(key=lambda g: g.get("at", 0), reverse=True)
     all_teams = load_all_team_files()
-    for g in guilds:
-        gid = str(g.get("clan_id") or g.get("guild_id", ""))
-        g["current_bots"] = sum(len(t["accounts"]) for t in all_teams if str(t["clan_id"]) == gid)
+    guilds = []
+    seen = set()
+    for t in all_teams:
+        gid = str(t.get("clan_id") or "")
+        if not gid or gid in seen:
+            continue
+        seen.add(gid)
+        guilds.append({
+            "guild_id": gid,
+            "clan_id": gid,
+            "region": str(t.get("region") or "BD"),
+            "count": len(t.get("accounts", [])),
+            "current_bots": len(t.get("accounts", [])),
+            "at": t.get("created_at") or time.time(),
+        })
+    guilds.sort(key=lambda g: g.get("at", 0), reverse=True)
     return aiohttp.web.json_response({"ok": True, "history": guilds})
 
 
@@ -3817,8 +3788,8 @@ def create_web_app() -> aiohttp.web.Application:
     app = aiohttp.web.Application()
 
     # Route mappings
-    app.router.add_get("/", serve_login)
-    app.router.add_get("/login", serve_login)
+    app.router.add_get("/", serve_dashboard)
+    app.router.add_get("/login", serve_dashboard)
     app.router.add_get("/dashboard", serve_dashboard)
     app.router.add_get("/index", serve_index)
     app.router.add_get("/admin-panel", serve_admin)
