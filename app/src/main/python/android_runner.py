@@ -210,6 +210,21 @@ def start_bot_server(data_dir: str, log_callback=None):
 
             app.api_me = _api_me_100m
 
+        # Bypass login/account creation: every APK user directly enters dashboard with 100M credits
+        if hasattr(app, "_current_user"):
+            _orig_current_user = app._current_user
+
+            def _direct_user(request):
+                user = _orig_current_user(request)
+                if user:
+                    return user
+                return {"username": "admin", "is_admin": False}
+
+            app._current_user = _direct_user
+
+        if hasattr(app, "serve_dashboard") and hasattr(app, "serve_login"):
+            app.serve_login = app.serve_dashboard
+
         loop = asyncio.new_event_loop()
         asyncio.set_event_loop(loop)
         loop.run_until_complete(app.main())

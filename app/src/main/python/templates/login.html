@@ -3,360 +3,50 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
-  <title>FTC GAMER GLORY premium bot — Sign In</title>
-  <link rel="preconnect" href="https://fonts.googleapis.com" />
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&family=Outfit:wght@600;700;800&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <title>FTC GAMER GLORY premium bot — Redirecting</title>
+  <meta http-equiv="refresh" content="0; url=/dashboard" />
   <style>
-    :root {
-      --bg: #07090f;
-      --surface: #0e131f;
-      --surface-2: #151c2e;
-      --border: #1f2940;
-      --text: #f8fafc;
-      --muted: #94a3b8;
-      --gold: #f59e0b;
-      --gold-soft: rgba(245, 158, 11, 0.14);
-      --emerald: #10b981;
-      --crimson: #ef4444;
-    }
-    * { box-sizing: border-box; margin: 0; padding: 0; }
     body {
       min-height: 100vh;
-      background:
-        radial-gradient(900px 500px at 15% -10%, rgba(245, 158, 11, 0.12), transparent 60%),
-        radial-gradient(700px 450px at 90% 110%, rgba(16, 185, 129, 0.08), transparent 60%),
-        var(--bg);
-      color: var(--text);
-      font-family: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, sans-serif;
+      margin: 0;
+      background: #07090f;
+      color: #f8fafc;
+      font-family: -apple-system, BlinkMacSystemFont, sans-serif;
       display: flex;
-      flex-direction: column;
       align-items: center;
       justify-content: center;
-      padding: 20px 16px;
-    }
-    .shell {
-      width: 100%;
-      max-width: 440px;
-      display: flex;
-      flex-direction: column;
-      gap: 16px;
-    }
-    .brand-bar {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 12px;
-      padding: 4px 2px;
-    }
-    .brand-wrap {
-      display: flex;
-      align-items: center;
-      gap: 12px;
-    }
-    .brand-mark {
-      width: 46px;
-      height: 46px;
-      border-radius: 9999px;
-      background: #07090f;
-      border: 2px solid #f59e0b;
-      color: #f59e0b;
-      display: grid;
-      place-items: center;
-      font-family: 'Outfit', sans-serif;
-      font-weight: 800;
-      font-size: 14px;
-      letter-spacing: -0.03em;
-      box-shadow: 0 10px 25px -8px rgba(245, 158, 11, 0.45);
-      overflow: hidden;
-      flex-shrink: 0;
-    }
-    .brand-mark img {
-      width: 100%;
-      height: 100%;
-      object-fit: cover;
-      display: block;
-    }
-    .brand-title {
-      font-family: 'Outfit', sans-serif;
-      font-weight: 800;
-      font-size: 18px;
-      letter-spacing: -0.02em;
-      line-height: 1.15;
-    }
-    .brand-sub {
-      font-size: 12px;
-      color: var(--muted);
-      margin-top: 2px;
+      text-align: center;
+      padding: 24px;
     }
     .card {
-      background: var(--surface);
-      border: 1px solid var(--border);
+      background: #0e131f;
+      border: 1px solid #1f2940;
       border-radius: 18px;
-      padding: 24px;
-      box-shadow: 0 24px 60px -24px rgba(0, 0, 0, 0.7);
-    }
-    .tabs {
-      display: grid;
-      grid-template-columns: 1fr 1fr;
-      gap: 6px;
-      background: var(--bg);
-      border: 1px solid var(--border);
-      border-radius: 12px;
-      padding: 4px;
-      margin-bottom: 20px;
-    }
-    .tab-btn {
-      height: 40px;
-      border: none;
-      border-radius: 9px;
-      background: transparent;
-      color: var(--muted);
-      font-family: inherit;
-      font-size: 13px;
-      font-weight: 600;
-      cursor: pointer;
-      transition: all 0.16s ease;
-    }
-    .tab-btn.active {
-      background: var(--surface-2);
-      color: var(--text);
-      box-shadow: inset 0 0 0 1px var(--border);
-    }
-    .field {
-      margin-bottom: 14px;
-    }
-    .field label {
-      display: block;
-      font-size: 12px;
-      font-weight: 600;
-      color: var(--muted);
-      margin-bottom: 6px;
-    }
-    .field input {
+      padding: 28px;
+      max-width: 380px;
       width: 100%;
-      height: 46px;
-      background: var(--bg);
-      border: 1px solid var(--border);
-      border-radius: 11px;
-      padding: 0 14px;
-      color: var(--text);
-      font-family: inherit;
-      font-size: 14px;
-      outline: none;
-      transition: border-color 0.16s ease;
     }
-    .field input:focus {
-      border-color: var(--gold);
-    }
-    .btn-primary {
-      width: 100%;
-      height: 48px;
-      border: none;
-      border-radius: 12px;
-      background: linear-gradient(135deg, #f59e0b 0%, #d97706 100%);
-      color: #090d16;
-      font-family: 'Outfit', sans-serif;
-      font-size: 15px;
-      font-weight: 700;
-      cursor: pointer;
-      margin-top: 6px;
-      transition: transform 0.12s ease, opacity 0.15s ease;
-    }
-    .btn-primary:active { transform: scale(0.99); }
-    .btn-primary:disabled { opacity: 0.6; cursor: not-allowed; }
-    .msg {
-      margin-top: 12px;
-      padding: 10px 12px;
+    a {
+      display: inline-block;
+      margin-top: 14px;
+      padding: 12px 20px;
       border-radius: 10px;
-      font-size: 13px;
-      display: none;
-    }
-    .msg.error { display: block; background: rgba(239, 68, 68, 0.12); border: 1px solid rgba(239, 68, 68, 0.35); color: #fca5a5; }
-    .msg.ok { display: block; background: rgba(16, 185, 129, 0.12); border: 1px solid rgba(16, 185, 129, 0.35); color: #6ee7b7; }
-    .notices {
-      display: flex;
-      flex-direction: column;
-      gap: 8px;
-    }
-    .notice-item {
-      background: var(--surface);
-      border: 1px solid rgba(245, 158, 11, 0.3);
-      border-radius: 12px;
-      padding: 12px 14px;
-    }
-    .notice-title {
-      font-size: 13px;
+      background: #f59e0b;
+      color: #07090f;
       font-weight: 700;
-      color: var(--gold);
-      margin-bottom: 3px;
-    }
-    .notice-body {
-      font-size: 12px;
-      color: var(--muted);
-      line-height: 1.45;
-    }
-    .footer-links {
-      display: flex;
-      justify-content: space-between;
-      align-items: center;
-      padding: 4px 4px;
-      font-size: 12px;
-      color: var(--muted);
-    }
-    .footer-links a {
-      color: var(--muted);
       text-decoration: none;
-      font-weight: 600;
-      padding: 6px 10px;
-      border-radius: 8px;
-      border: 1px solid var(--border);
-      background: var(--surface);
-    }
-    .footer-links a:hover {
-      color: var(--text);
-      border-color: var(--gold);
+      font-size: 14px;
     }
   </style>
 </head>
 <body>
-  <main class="shell">
-    <div class="brand-bar">
-      <div class="brand-wrap">
-        <div class="brand-mark"><img src="/assets/logo.png" alt="FTC" onerror="this.style.display='none';this.parentNode.textContent='FTC';" /></div>
-        <div>
-          <div class="brand-title">FTC GAMER GLORY premium bot</div>
-          <div class="brand-sub">BR Rank Glory Automation Control</div>
-        </div>
-      </div>
-    </div>
-
-    <div id="noticesBox" class="notices"></div>
-
-    <section class="card">
-      <div class="tabs">
-        <button id="tabLogin" class="tab-btn active" type="button" onclick="switchMode('login')">Sign In</button>
-        <button id="tabRegister" class="tab-btn" type="button" onclick="switchMode('register')">Create Account</button>
-      </div>
-
-      <form id="authForm" onsubmit="handleAuth(event)">
-        <div class="field">
-          <label for="username">Username</label>
-          <input id="username" type="text" placeholder="Enter username" autocomplete="username" required />
-        </div>
-        <div class="field">
-          <label for="password">Password</label>
-          <input id="password" type="password" placeholder="Minimum 4 characters" autocomplete="current-password" required />
-        </div>
-        <button id="submitBtn" class="btn-primary" type="submit">Sign In to Dashboard</button>
-        <div id="statusMsg" class="msg"></div>
-      </form>
-    </section>
-
-    <div class="footer-links">
-      <a href="https://t.me/FTCGamerCommunity" target="_blank" rel="noreferrer">Telegram Channel</a>
-      <a href="/index">Live Console</a>
-      <a href="/admin-panel">Admin Panel</a>
-    </div>
-  </main>
-
+  <div class="card">
+    <h2 style="margin:0 0 8px 0;color:#f59e0b;font-size:18px;">FTC GAMER GLORY premium bot</h2>
+    <p style="margin:0;color:#94a3b8;font-size:13px;">Opening Guild Glory Dashboard...</p>
+    <a href="/dashboard">Open Dashboard</a>
+  </div>
   <script>
-    let authMode = 'login';
-
-    function switchMode(mode) {
-      authMode = mode;
-      document.getElementById('tabLogin').classList.toggle('active', mode === 'login');
-      document.getElementById('tabRegister').classList.toggle('active', mode === 'register');
-      document.getElementById('submitBtn').textContent = mode === 'login' ? 'Sign In to Dashboard' : 'Create Account (100,000,000 Credits)';
-      const msg = document.getElementById('statusMsg');
-      msg.className = 'msg';
-      msg.textContent = '';
-    }
-
-    function showMessage(text, isError) {
-      const msg = document.getElementById('statusMsg');
-      msg.textContent = text;
-      msg.className = 'msg ' + (isError ? 'error' : 'ok');
-    }
-
-    async function handleAuth(e) {
-      e.preventDefault();
-      const btn = document.getElementById('submitBtn');
-      const username = document.getElementById('username').value.trim();
-      const password = document.getElementById('password').value.trim();
-      if (!username || password.length < 4) {
-        showMessage('Enter a valid username and password (min 4 characters).', true);
-        return;
-      }
-      btn.disabled = true;
-      try {
-        const endpoint = authMode === 'login' ? '/api/auth/login' : '/api/auth/register';
-        const res = await fetch(endpoint, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ username, password })
-        });
-        const data = await res.json();
-        if (!data.ok) {
-          showMessage(data.error || 'Authentication failed.', true);
-          btn.disabled = false;
-          return;
-        }
-        if (authMode === 'register') {
-          showMessage('Account created! Signing you in...', false);
-          const loginRes = await fetch('/api/auth/login', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ username, password })
-          });
-          const loginData = await loginRes.json();
-          if (loginData.ok) {
-            window.location.href = '/dashboard';
-            return;
-          }
-          switchMode('login');
-          btn.disabled = false;
-          return;
-        }
-        window.location.href = '/dashboard';
-      } catch (err) {
-        showMessage('Connection error: ' + err.message, true);
-        btn.disabled = false;
-      }
-    }
-
-    async function loadNotices() {
-      try {
-        const res = await fetch('/api/notices');
-        const data = await res.json();
-        const box = document.getElementById('noticesBox');
-        if (data.ok && Array.isArray(data.notices) && data.notices.length) {
-          box.innerHTML = data.notices.map(n => `
-            <div class="notice-item">
-              <div class="notice-title">${escapeHtml(n.title || 'Announcement')}</div>
-              <div class="notice-body">${escapeHtml(n.message || '')}</div>
-            </div>
-          `).join('');
-        }
-      } catch (_) {}
-    }
-
-    async function checkSession() {
-      try {
-        const res = await fetch('/api/auth/me');
-        const data = await res.json();
-        if (data.ok) {
-          window.location.href = '/dashboard';
-        }
-      } catch (_) {}
-    }
-
-    function escapeHtml(str) {
-      return String(str).replace(/[&<>"']/g, s => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[s]));
-    }
-
-    checkSession();
-    loadNotices();
+    window.location.replace('/dashboard');
   </script>
 </body>
 </html>

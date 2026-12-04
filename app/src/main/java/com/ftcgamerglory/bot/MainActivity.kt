@@ -13,12 +13,12 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
-import android.os.PowerManager
 import android.provider.Settings
+import android.text.InputType
 import android.view.Gravity
+import android.view.HapticFeedbackConstants
 import android.view.View
 import android.view.ViewOutlineProvider
-import android.view.WindowManager
 import android.webkit.CookieManager
 import android.webkit.JavascriptInterface
 import android.webkit.WebChromeClient
@@ -27,9 +27,11 @@ import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.Button
+import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
+import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.OnBackPressedCallback
@@ -50,8 +52,6 @@ class MainActivity : AppCompatActivity() {
     private lateinit var overlayBtn: TextView
     private lateinit var telegramGate: LinearLayout
     private lateinit var gateSubTv: TextView
-    private lateinit var toolsModal: FrameLayout
-    private lateinit var keepAwakeBtn: TextView
 
     // Un-dismissible Firebase Remote Update / App Lock Screen
     private lateinit var updateLockOverlay: LinearLayout
@@ -63,11 +63,33 @@ class MainActivity : AppCompatActivity() {
     private var activeConfig: FirebaseAppConfig = FirebaseAppConfig()
     private var isAppLocked: Boolean = false
 
+    // Discreet In-APK Firebase Admin Panel (in-memory Bearer token only; never stored on disk)
+    private lateinit var adminModalOverlay: FrameLayout
+    private lateinit var adminAuthBox: LinearLayout
+    private lateinit var adminControlBox: LinearLayout
+    private lateinit var adminBackendInput: EditText
+    private lateinit var adminPassInput: EditText
+    private lateinit var adminAuthSubmitBtn: Button
+    private lateinit var adminAuthStatusTv: TextView
+    private lateinit var adminSessionBannerTv: TextView
+    private lateinit var adminToggleEnabledBtn: Button
+    private lateinit var adminTitleInput: EditText
+    private lateinit var adminMsgInput: EditText
+    private lateinit var adminChannelInput: EditText
+    private lateinit var adminUpdateUrlInput: EditText
+    private lateinit var adminSaveBtn: Button
+    private lateinit var adminSaveStatusTv: TextView
+    private lateinit var adminLockSessionBtn: Button
+
+    private var adminSessionToken: String? = null
+    private var adminBackendConfigured: Boolean? = null
+    private var adminFirebaseWriteReady: Boolean = false
+    private var adminDraftEnabled: Boolean = true
+
     private val handler = Handler(Looper.getMainLooper())
     private var serverLoaded = false
     private var telegramGateDismissed = false
     private var awaitingTelegramReturn = false
-    private var keepScreenAwake = false
     private var initialLaunchHandled = false
 
     private val firebasePollRunnable = object : Runnable {
@@ -99,13 +121,6 @@ class MainActivity : AppCompatActivity() {
         @JavascriptInterface
         fun showOverlayAndMinimize() {
             runOnUiThread { triggerOverlayAndMinimize() }
-        }
-
-        @JavascriptInterface
-        fun openTools() {
-            runOnUiThread {
-                if (!isAppLocked) toolsModal.visibility = View.VISIBLE
-            }
         }
 
         @JavascriptInterface
@@ -163,7 +178,7 @@ class MainActivity : AppCompatActivity() {
             )
         }
 
-        // Native Top Bar with Locked FTC Emblem + Tools + Float Overlay CTA
+        // Native Top Bar with Locked FTC Emblem + Float Overlay CTA (No Tools option)
         val nativeTopBar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -171,7 +186,14 @@ class MainActivity : AppCompatActivity() {
             setPadding(dp(12), dp(8), dp(12), dp(8))
         }
 
-        val topLogo = makeCircularLogo(32, 2)
+        val topLogo = makeCircularLogo(32, 2).apply {
+            isLongClickable = true
+            setOnLongClickListener {
+                it.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+                openFirebaseAdminModal()
+                true
+            }
+        }
         val titleCol = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(10), 0, dp(6), 0)
@@ -191,28 +213,6 @@ class MainActivity : AppCompatActivity() {
         titleCol.addView(titleTv)
         titleCol.addView(subTv)
 
-        val toolsBtn = TextView(this).apply {
-            text = "Tools"
-            textSize = 11f
-            typeface = Typeface.DEFAULT_BOLD
-            setTextColor(Color.parseColor("#E2E8F0"))
-            setPadding(dp(10), dp(7), dp(10), dp(7))
-            background = GradientDrawable().apply {
-                setColor(Color.parseColor("#141B2D"))
-                cornerRadius = dp(9).toFloat()
-                setStroke(dp(1), Color.parseColor("#1E2840"))
-            }
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply {
-                marginEnd = dp(8)
-            }
-            setOnClickListener {
-                if (!isAppLocked) toolsModal.visibility = View.VISIBLE
-            }
-        }
-
         overlayBtn = TextView(this).apply {
             textSize = 11f
             typeface = Typeface.DEFAULT_BOLD
@@ -222,7 +222,6 @@ class MainActivity : AppCompatActivity() {
 
         nativeTopBar.addView(topLogo)
         nativeTopBar.addView(titleCol)
-        nativeTopBar.addView(toolsBtn)
         nativeTopBar.addView(overlayBtn)
 
         webView = WebView(this).apply {
@@ -255,73 +254,6 @@ class MainActivity : AppCompatActivity() {
         mainColumn.addView(nativeTopBar)
         mainColumn.addView(webView)
 
-        // Native APK Features & Tools Modal
-        toolsModal = FrameLayout(this).apply {
-            setBackgroundColor(Color.parseColor("#CC03060C"))
-            visibility = View.GONE
-            setPadding(dp(20), dp(20), dp(20), dp(20))
-            setOnClickListener { visibility = View.GONE }
-        }
-
-        val toolsCard = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(18), dp(18), dp(18), dp(18))
-            background = GradientDrawable().apply {
-                setColor(Color.parseColor("#0E131F"))
-                cornerRadius = dp(18).toFloat()
-                setStroke(dp(1), Color.parseColor("#F59E0B"))
-            }
-            layoutParams = FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.MATCH_PARENT,
-                FrameLayout.LayoutParams.WRAP_CONTENT,
-                Gravity.CENTER
-            )
-            setOnClickListener { }
-        }
-
-        val toolsTitle = TextView(this).apply {
-            text = "FTC GAMER GLORY — APK Tools"
-            textSize = 16f
-            typeface = Typeface.DEFAULT_BOLD
-            setTextColor(Color.parseColor("#F59E0B"))
-            setPadding(0, 0, 0, dp(12))
-        }
-        toolsCard.addView(toolsTitle)
-
-        keepAwakeBtn = makeToolButton("Keep Screen Awake: OFF", "#141B2D", "#E2E8F0") {
-            keepScreenAwake = !keepScreenAwake
-            if (keepScreenAwake) {
-                window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-                keepAwakeBtn.text = "Keep Screen Awake: ON"
-                keepAwakeBtn.setTextColor(Color.parseColor("#34D399"))
-            } else {
-                window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-                keepAwakeBtn.text = "Keep Screen Awake: OFF"
-                keepAwakeBtn.setTextColor(Color.parseColor("#E2E8F0"))
-            }
-        }
-        toolsCard.addView(keepAwakeBtn)
-
-        toolsCard.addView(makeToolButton("Ignore Battery Optimization (Prevent Kill)", "#141B2D", "#FBBF24") {
-            requestBatteryWhitelist()
-        })
-        toolsCard.addView(makeToolButton("Open Live Console (/index)", "#141B2D", "#7DD3FC") {
-            toolsModal.visibility = View.GONE
-            webView.loadUrl("http://127.0.0.1:20000/index")
-        })
-        toolsCard.addView(makeToolButton("Open Admin Panel (/admin-panel)", "#141B2D", "#F8FAFC") {
-            toolsModal.visibility = View.GONE
-            webView.loadUrl("http://127.0.0.1:20000/admin-panel")
-        })
-        toolsCard.addView(makeToolButton("Join Official Telegram Channel", "#141B2D", "#38BDF8") {
-            toolsModal.visibility = View.GONE
-            launchTelegramChannel()
-        })
-        toolsCard.addView(makeToolButton("Close Tools", "#F59E0B", "#07090F") {
-            toolsModal.visibility = View.GONE
-        })
-        toolsModal.addView(toolsCard)
-
         // Stage 1: Pre-launch Telegram Gate Screen (Runs FIRST before bot dashboard)
         telegramGate = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -351,6 +283,12 @@ class MainActivity : AppCompatActivity() {
 
         val gateLogo = makeCircularLogo(92, 3).apply {
             (layoutParams as LinearLayout.LayoutParams).bottomMargin = dp(14)
+            isLongClickable = true
+            setOnLongClickListener {
+                it.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+                openFirebaseAdminModal()
+                true
+            }
         }
 
         val gateHeading = TextView(this).apply {
@@ -461,6 +399,12 @@ class MainActivity : AppCompatActivity() {
 
         val lockLogo = makeCircularLogo(88, 3).apply {
             (layoutParams as LinearLayout.LayoutParams).bottomMargin = dp(14)
+            isLongClickable = true
+            setOnLongClickListener {
+                it.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+                openFirebaseAdminModal()
+                true
+            }
         }
 
         lockTitleTv = TextView(this).apply {
@@ -545,10 +489,12 @@ class MainActivity : AppCompatActivity() {
         lockCard.addView(lockRetryBtn)
         updateLockOverlay.addView(lockCard)
 
+        adminModalOverlay = buildFirebaseAdminModal()
+
         outerFrame.addView(mainColumn)
-        outerFrame.addView(toolsModal)
         outerFrame.addView(telegramGate)
         outerFrame.addView(updateLockOverlay)
+        outerFrame.addView(adminModalOverlay)
         setContentView(outerFrame)
 
         webView.loadDataWithBaseURL(
@@ -576,12 +522,12 @@ class MainActivity : AppCompatActivity() {
 
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
-                if (isAppLocked || updateLockOverlay.visibility == View.VISIBLE) {
-                    moveTaskToBack(true)
+                if (adminModalOverlay.visibility == View.VISIBLE) {
+                    closeFirebaseAdminModal()
                     return
                 }
-                if (toolsModal.visibility == View.VISIBLE) {
-                    toolsModal.visibility = View.GONE
+                if (isAppLocked || updateLockOverlay.visibility == View.VISIBLE) {
+                    moveTaskToBack(true)
                     return
                 }
                 if (webView.canGoBack()) {
@@ -648,7 +594,6 @@ class MainActivity : AppCompatActivity() {
             lockDownloadBtn.alpha = if (hasUpdateLink) 1.0f else 0.72f
             lockDownloadBtn.text = if (hasUpdateLink) "Download Update" else "Download via Telegram"
             updateLockOverlay.visibility = View.VISIBLE
-            toolsModal.visibility = View.GONE
             telegramGate.visibility = View.GONE
             webView.onPause()
             BotForegroundService.stop(this)
@@ -704,44 +649,6 @@ class MainActivity : AppCompatActivity() {
         telegramGate.visibility = View.GONE
     }
 
-    private fun makeToolButton(label: String, bgHex: String, fgHex: String, onClick: () -> Unit): TextView {
-        return TextView(this).apply {
-            text = label
-            textSize = 12f
-            gravity = Gravity.CENTER
-            typeface = Typeface.DEFAULT_BOLD
-            setTextColor(Color.parseColor(fgHex))
-            setPadding(dp(12), dp(12), dp(12), dp(12))
-            background = GradientDrawable().apply {
-                setColor(Color.parseColor(bgHex))
-                cornerRadius = dp(10).toFloat()
-                setStroke(dp(1), Color.parseColor("#1E2840"))
-            }
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { bottomMargin = dp(8) }
-            setOnClickListener { onClick() }
-        }
-    }
-
-    @SuppressLint("BatteryLife")
-    private fun requestBatteryWhitelist() {
-        try {
-            val pm = getSystemService(POWER_SERVICE) as PowerManager
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && !pm.isIgnoringBatteryOptimizations(packageName)) {
-                val intent = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).apply {
-                    data = Uri.parse("package:$packageName")
-                }
-                startActivity(intent)
-            } else {
-                Toast.makeText(this, "Battery optimization already bypassed", Toast.LENGTH_SHORT).show()
-            }
-        } catch (_: Throwable) {
-            Toast.makeText(this, "Open Battery settings manually if needed", Toast.LENGTH_SHORT).show()
-        }
-    }
-
     override fun onResume() {
         super.onResume()
         updateOverlayButtonLabel()
@@ -755,6 +662,522 @@ class MainActivity : AppCompatActivity() {
     override fun onDestroy() {
         super.onDestroy()
         handler.removeCallbacks(firebasePollRunnable)
+        adminSessionToken = null
+    }
+
+    private fun makeAdminLabel(textStr: String): TextView {
+        return TextView(this).apply {
+            text = textStr
+            textSize = 11f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(Color.parseColor("#94A3B8"))
+            setPadding(0, dp(8), 0, dp(4))
+        }
+    }
+
+    private fun makeAdminInput(hintText: String, isPassword: Boolean = false): EditText {
+        return EditText(this).apply {
+            hint = hintText
+            setHintTextColor(Color.parseColor("#64748B"))
+            setTextColor(Color.parseColor("#F8FAFC"))
+            textSize = 13f
+            setSingleLine(true)
+            setPadding(dp(12), dp(10), dp(12), dp(10))
+            background = GradientDrawable().apply {
+                setColor(Color.parseColor("#07090F"))
+                cornerRadius = dp(10).toFloat()
+                setStroke(dp(1), Color.parseColor("#1E2840"))
+            }
+            if (isPassword) {
+                inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+            } else {
+                inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
+            }
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            )
+        }
+    }
+
+    private fun buildFirebaseAdminModal(): FrameLayout {
+        val backdrop = FrameLayout(this).apply {
+            visibility = View.GONE
+            setBackgroundColor(Color.parseColor("#EA04060B"))
+            setPadding(dp(16), dp(20), dp(16), dp(20))
+            layoutParams = FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT
+            )
+            setOnClickListener { }
+        }
+
+        val scroll = ScrollView(this).apply {
+            layoutParams = FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                Gravity.CENTER
+            )
+        }
+
+        val card = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(18), dp(18), dp(18), dp(18))
+            background = GradientDrawable().apply {
+                setColor(Color.parseColor("#0E131F"))
+                cornerRadius = dp(18).toFloat()
+                setStroke(dp(1), Color.parseColor("#F59E0B"))
+            }
+            layoutParams = FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.WRAP_CONTENT
+            )
+        }
+
+        // Header Row
+        val headerRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
+                bottomMargin = dp(8)
+            }
+        }
+
+        val headerTextCol = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        headerTextCol.addView(TextView(this).apply {
+            text = "FTC Firebase Admin Panel"
+            textSize = 16f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(Color.parseColor("#F59E0B"))
+        })
+        headerTextCol.addView(TextView(this).apply {
+            text = "Trusted Backend -> Firebase RTDB (/appConfig)"
+            textSize = 11f
+            setTextColor(Color.parseColor("#94A3B8"))
+        })
+
+        adminLockSessionBtn = Button(this).apply {
+            text = "Lock"
+            isAllCaps = false
+            visibility = View.GONE
+            textSize = 11f
+            setTextColor(Color.parseColor("#FCA5A5"))
+            background = GradientDrawable().apply {
+                setColor(Color.parseColor("#3B1219"))
+                cornerRadius = dp(8).toFloat()
+            }
+            setPadding(dp(10), 0, dp(10), 0)
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                dp(34)
+            ).apply {
+                rightMargin = dp(6)
+            }
+            setOnClickListener { lockAdminSession() }
+        }
+
+        val closeBtn = Button(this).apply {
+            text = "Close"
+            isAllCaps = false
+            textSize = 11f
+            setTextColor(Color.parseColor("#E2E8F0"))
+            background = GradientDrawable().apply {
+                setColor(Color.parseColor("#141B2D"))
+                cornerRadius = dp(8).toFloat()
+                setStroke(dp(1), Color.parseColor("#1E2840"))
+            }
+            setPadding(dp(12), 0, dp(12), 0)
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                dp(34)
+            )
+            setOnClickListener { closeFirebaseAdminModal() }
+        }
+
+        headerRow.addView(headerTextCol)
+        headerRow.addView(adminLockSessionBtn)
+        headerRow.addView(closeBtn)
+        card.addView(headerRow)
+
+        // Auth Section (No hardcoded password in APK; verified server-side only)
+        adminAuthBox = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+        }
+
+        adminAuthBox.addView(makeAdminLabel("Trusted Backend URL (HTTPS)"))
+        adminBackendInput = makeAdminInput("https://your-studio-or-backend.run.app")
+        adminAuthBox.addView(adminBackendInput)
+
+        val checkBtn = Button(this).apply {
+            text = "Check Backend Status"
+            isAllCaps = false
+            textSize = 12f
+            setTextColor(Color.parseColor("#93C5FD"))
+            background = GradientDrawable().apply {
+                setColor(Color.parseColor("#141B2D"))
+                cornerRadius = dp(10).toFloat()
+                setStroke(dp(1), Color.parseColor("#1E3A8A"))
+            }
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                dp(40)
+            ).apply {
+                topMargin = dp(8)
+            }
+            setOnClickListener { checkBackendStatusAsync() }
+        }
+        adminAuthBox.addView(checkBtn)
+
+        adminAuthBox.addView(makeAdminLabel("Admin Passcode"))
+        adminPassInput = makeAdminInput("Enter admin passcode", isPassword = true)
+        adminAuthBox.addView(adminPassInput)
+
+        adminAuthSubmitBtn = Button(this).apply {
+            text = "Unlock Admin Panel"
+            isAllCaps = false
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(Color.parseColor("#07090F"))
+            background = GradientDrawable().apply {
+                setColor(Color.parseColor("#F59E0B"))
+                cornerRadius = dp(10).toFloat()
+            }
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                dp(44)
+            ).apply {
+                topMargin = dp(12)
+            }
+            setOnClickListener { submitAdminPasscodeAsync() }
+        }
+        adminAuthBox.addView(adminAuthSubmitBtn)
+
+        adminAuthStatusTv = TextView(this).apply {
+            text = "Enter your Trusted Backend URL and Admin passcode."
+            textSize = 11.5f
+            setTextColor(Color.parseColor("#94A3B8"))
+            setPadding(0, dp(8), 0, dp(4))
+        }
+        adminAuthBox.addView(adminAuthStatusTv)
+
+        val openConsoleBtn = Button(this).apply {
+            text = "Open Firebase Console in Browser"
+            isAllCaps = false
+            textSize = 11.5f
+            setTextColor(Color.parseColor("#CBD5E1"))
+            background = GradientDrawable().apply {
+                setColor(Color.parseColor("#0B101B"))
+                cornerRadius = dp(10).toFloat()
+                setStroke(dp(1), Color.parseColor("#1E2840"))
+            }
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                dp(40)
+            ).apply {
+                topMargin = dp(8)
+            }
+            setOnClickListener {
+                openSafeExternalUrl("https://console.firebase.google.com/", allowTelegramScheme = false)
+            }
+        }
+        adminAuthBox.addView(openConsoleBtn)
+
+        // Authenticated Controls Section
+        adminControlBox = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            visibility = View.GONE
+        }
+
+        adminSessionBannerTv = TextView(this).apply {
+            text = "Authenticated"
+            textSize = 11.5f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(Color.parseColor("#6EE7B7"))
+            setPadding(dp(10), dp(8), dp(10), dp(8))
+            background = GradientDrawable().apply {
+                setColor(Color.parseColor("#064E3B"))
+                cornerRadius = dp(8).toFloat()
+            }
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
+                bottomMargin = dp(8)
+            }
+        }
+        adminControlBox.addView(adminSessionBannerTv)
+
+        adminToggleEnabledBtn = Button(this).apply {
+            isAllCaps = false
+            typeface = Typeface.DEFAULT_BOLD
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                dp(46)
+            ).apply {
+                bottomMargin = dp(6)
+            }
+            setOnClickListener {
+                adminDraftEnabled = !adminDraftEnabled
+                renderAdminEnabledToggle()
+            }
+        }
+        adminControlBox.addView(adminToggleEnabledBtn)
+
+        adminControlBox.addView(makeAdminLabel("Update Title (title)"))
+        adminTitleInput = makeAdminInput("UPDATE AVAILABLE")
+        adminControlBox.addView(adminTitleInput)
+
+        adminControlBox.addView(makeAdminLabel("Update Message (message)"))
+        adminMsgInput = makeAdminInput("Join our Telegram channel for the latest update.")
+        adminControlBox.addView(adminMsgInput)
+
+        adminControlBox.addView(makeAdminLabel("Telegram Channel URL (channelUrl)"))
+        adminChannelInput = makeAdminInput("https://t.me/FTCGamerCommunity")
+        adminControlBox.addView(adminChannelInput)
+
+        adminControlBox.addView(makeAdminLabel("APK Download URL (updateUrl - optional)"))
+        adminUpdateUrlInput = makeAdminInput("https://...")
+        adminControlBox.addView(adminUpdateUrlInput)
+
+        adminSaveBtn = Button(this).apply {
+            text = "Save & Push to Firebase RTDB"
+            isAllCaps = false
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(Color.parseColor("#07090F"))
+            background = GradientDrawable().apply {
+                setColor(Color.parseColor("#F59E0B"))
+                cornerRadius = dp(10).toFloat()
+            }
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                dp(46)
+            ).apply {
+                topMargin = dp(14)
+            }
+            setOnClickListener { pushAdminConfigAsync() }
+        }
+        adminControlBox.addView(adminSaveBtn)
+
+        adminSaveStatusTv = TextView(this).apply {
+            text = ""
+            textSize = 11.5f
+            setTextColor(Color.parseColor("#94A3B8"))
+            setPadding(0, dp(8), 0, 0)
+        }
+        adminControlBox.addView(adminSaveStatusTv)
+
+        card.addView(adminAuthBox)
+        card.addView(adminControlBox)
+        scroll.addView(card)
+        backdrop.addView(scroll)
+        return backdrop
+    }
+
+    private fun openFirebaseAdminModal() {
+        val savedBackend = FirebaseAdminClient.getSavedBackendUrl(this)
+        if (adminBackendInput.text.isNullOrBlank() && savedBackend.isNotEmpty()) {
+            adminBackendInput.setText(savedBackend)
+        }
+        syncAdminFormFromActiveConfig()
+        renderAdminModalState()
+        adminModalOverlay.visibility = View.VISIBLE
+        if (savedBackend.isNotEmpty() && adminSessionToken == null) {
+            checkBackendStatusAsync()
+        }
+    }
+
+    private fun closeFirebaseAdminModal() {
+        adminModalOverlay.visibility = View.GONE
+        adminPassInput.setText("")
+    }
+
+    private fun syncAdminFormFromActiveConfig() {
+        adminDraftEnabled = activeConfig.enabled
+        renderAdminEnabledToggle()
+        adminTitleInput.setText(activeConfig.title)
+        adminMsgInput.setText(activeConfig.message)
+        adminChannelInput.setText(activeConfig.channelUrl)
+        adminUpdateUrlInput.setText(activeConfig.updateUrl)
+    }
+
+    private fun renderAdminEnabledToggle() {
+        if (adminDraftEnabled) {
+            adminToggleEnabledBtn.text = "APP UNLOCKED (enabled: true) — Tap to Lock"
+            adminToggleEnabledBtn.setTextColor(Color.parseColor("#07090F"))
+            adminToggleEnabledBtn.background = GradientDrawable().apply {
+                setColor(Color.parseColor("#10B981"))
+                cornerRadius = dp(10).toFloat()
+            }
+        } else {
+            adminToggleEnabledBtn.text = "APP LOCKED / UPDATE SCREEN (enabled: false)"
+            adminToggleEnabledBtn.setTextColor(Color.parseColor("#FFFFFF"))
+            adminToggleEnabledBtn.background = GradientDrawable().apply {
+                setColor(Color.parseColor("#EF4444"))
+                cornerRadius = dp(10).toFloat()
+            }
+        }
+    }
+
+    private fun renderAdminModalState() {
+        val authed = !adminSessionToken.isNullOrBlank()
+        adminAuthBox.visibility = if (authed) View.GONE else View.VISIBLE
+        adminControlBox.visibility = if (authed) View.VISIBLE else View.GONE
+        adminLockSessionBtn.visibility = if (authed) View.VISIBLE else View.GONE
+        adminAuthSubmitBtn.text = if (adminBackendConfigured == false) {
+            "Claim & Unlock Admin"
+        } else {
+            "Unlock Admin Panel"
+        }
+        if (authed) {
+            adminSessionBannerTv.text = if (adminFirebaseWriteReady) {
+                "Authenticated · Live Firebase RTDB Sync Ready"
+            } else {
+                "Authenticated · Backend Local Sync (Add Firebase Service Account on server for RTDB push)"
+            }
+        }
+    }
+
+    private fun lockAdminSession() {
+        val backendUrl = FirebaseAdminClient.sanitizeBackendUrl(adminBackendInput.text?.toString())
+        val token = adminSessionToken
+        adminSessionToken = null
+        adminPassInput.setText("")
+        adminSaveStatusTv.text = ""
+        if (backendUrl.isNotEmpty() && !token.isNullOrBlank()) {
+            FirebaseAdminClient.logout(backendUrl, token)
+        }
+        renderAdminModalState()
+    }
+
+    private fun checkBackendStatusAsync() {
+        val rawUrl = adminBackendInput.text?.toString().orEmpty()
+        val cleanUrl = FirebaseAdminClient.saveBackendUrl(this, rawUrl)
+        if (cleanUrl.isEmpty()) {
+            adminAuthStatusTv.setTextColor(Color.parseColor("#FCA5A5"))
+            adminAuthStatusTv.text = "Enter a valid public https:// backend URL."
+            return
+        }
+        adminAuthStatusTv.setTextColor(Color.parseColor("#FCD34D"))
+        adminAuthStatusTv.text = "Checking Trusted Backend..."
+        Thread {
+            val status = FirebaseAdminClient.fetchAdminStatus(cleanUrl, adminSessionToken)
+            handler.post {
+                if (status.ok) {
+                    adminBackendConfigured = status.configured
+                    adminFirebaseWriteReady = status.firebaseWriteConfigured
+                    adminAuthStatusTv.setTextColor(Color.parseColor("#6EE7B7"))
+                    adminAuthStatusTv.text = if (status.configured) {
+                        "Backend online. Enter your Admin passcode to unlock."
+                    } else {
+                        "Backend online (First-Run). Enter a new Admin passcode to claim & lock."
+                    }
+                    renderAdminModalState()
+                } else {
+                    adminAuthStatusTv.setTextColor(Color.parseColor("#FCA5A5"))
+                    adminAuthStatusTv.text = status.error ?: "Unable to connect to backend."
+                }
+            }
+        }.start()
+    }
+
+    private fun submitAdminPasscodeAsync() {
+        val rawUrl = adminBackendInput.text?.toString().orEmpty()
+        val cleanUrl = FirebaseAdminClient.saveBackendUrl(this, rawUrl)
+        if (cleanUrl.isEmpty()) {
+            adminAuthStatusTv.setTextColor(Color.parseColor("#FCA5A5"))
+            adminAuthStatusTv.text = "Enter a valid public https:// backend URL first."
+            return
+        }
+        val passcode = adminPassInput.text?.toString()?.trim().orEmpty()
+        if (passcode.length < 6) {
+            adminAuthStatusTv.setTextColor(Color.parseColor("#FCA5A5"))
+            adminAuthStatusTv.text = "Passcode must be at least 6 characters."
+            return
+        }
+        adminAuthSubmitBtn.isEnabled = false
+        adminAuthStatusTv.setTextColor(Color.parseColor("#FCD34D"))
+        adminAuthStatusTv.text = "Verifying passcode with server..."
+
+        Thread {
+            val status = FirebaseAdminClient.fetchAdminStatus(cleanUrl, null)
+            if (!status.ok) {
+                handler.post {
+                    adminAuthSubmitBtn.isEnabled = true
+                    adminAuthStatusTv.setTextColor(Color.parseColor("#FCA5A5"))
+                    adminAuthStatusTv.text = status.error ?: "Trusted Backend unreachable."
+                }
+                return@Thread
+            }
+            val mode = if (status.configured) "login" else "claim"
+            val authRes = FirebaseAdminClient.authenticate(cleanUrl, mode, passcode)
+            handler.post {
+                adminAuthSubmitBtn.isEnabled = true
+                adminBackendConfigured = true
+                adminFirebaseWriteReady = status.firebaseWriteConfigured
+                if (authRes.ok && authRes.token.isNotEmpty()) {
+                    adminSessionToken = authRes.token
+                    adminPassInput.setText("")
+                    adminAuthStatusTv.text = ""
+                    adminSaveStatusTv.text = ""
+                    syncAdminFormFromActiveConfig()
+                    renderAdminModalState()
+                } else {
+                    adminAuthStatusTv.setTextColor(Color.parseColor("#FCA5A5"))
+                    adminAuthStatusTv.text = authRes.error ?: "Incorrect passcode."
+                }
+            }
+        }.start()
+    }
+
+    private fun pushAdminConfigAsync() {
+        val token = adminSessionToken.orEmpty()
+        val backendUrl = FirebaseAdminClient.saveBackendUrl(this, adminBackendInput.text?.toString().orEmpty())
+        if (backendUrl.isEmpty() || token.isEmpty()) {
+            lockAdminSession()
+            return
+        }
+
+        val draft = FirebaseAppConfig(
+            enabled = adminDraftEnabled,
+            title = adminTitleInput.text?.toString()?.trim().orEmpty().ifEmpty { FirebaseConfigManager.DEFAULT_TITLE },
+            message = adminMsgInput.text?.toString()?.trim().orEmpty(),
+            channelUrl = adminChannelInput.text?.toString()?.trim().orEmpty().ifEmpty { FirebaseConfigManager.DEFAULT_CHANNEL_URL },
+            updateUrl = adminUpdateUrlInput.text?.toString()?.trim().orEmpty()
+        )
+
+        adminSaveBtn.isEnabled = false
+        adminSaveStatusTv.setTextColor(Color.parseColor("#FCD34D"))
+        adminSaveStatusTv.text = "Pushing update to Firebase RTDB..."
+
+        Thread {
+            val pushRes = FirebaseAdminClient.pushRemoteConfig(backendUrl, token, draft)
+            handler.post {
+                adminSaveBtn.isEnabled = true
+                if (pushRes.unauthorized) {
+                    adminSessionToken = null
+                    adminAuthStatusTv.setTextColor(Color.parseColor("#FCA5A5"))
+                    adminAuthStatusTv.text = pushRes.error ?: "Session expired. Unlock again."
+                    renderAdminModalState()
+                    return@post
+                }
+                if (pushRes.ok && pushRes.config != null) {
+                    applyFirebaseConfig(pushRes.config)
+                    syncAdminFormFromActiveConfig()
+                    adminSaveStatusTv.setTextColor(Color.parseColor("#6EE7B7"))
+                    adminSaveStatusTv.text = pushRes.notice
+                    refreshFirebaseConfigAsync(manual = false)
+                    Toast.makeText(this, pushRes.notice, Toast.LENGTH_SHORT).show()
+                } else {
+                    adminSaveStatusTv.setTextColor(Color.parseColor("#FCA5A5"))
+                    adminSaveStatusTv.text = pushRes.error ?: "Failed to save remote config."
+                }
+            }
+        }.start()
     }
 
     override fun onUserLeaveHint() {
@@ -841,7 +1264,7 @@ class MainActivity : AppCompatActivity() {
                         serverLoaded = true
                         handler.post {
                             if (!isAppLocked) {
-                                webView.loadUrl("http://127.0.0.1:20000/")
+                                webView.loadUrl("http://127.0.0.1:20000/dashboard")
                             }
                         }
                         break

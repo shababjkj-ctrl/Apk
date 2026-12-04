@@ -24,6 +24,13 @@ android {
             "\"${firebaseDbUrl.replace("\"", "\\\"")}\""
         )
 
+        val adminBackendUrl = (System.getenv("FTC_ADMIN_BACKEND_URL") ?: "").trim()
+        buildConfigField(
+            "String",
+            "ADMIN_BACKEND_URL",
+            "\"${adminBackendUrl.replace("\"", "\\\"")}\""
+        )
+
         ndk {
             abiFilters += listOf("arm64-v8a", "armeabi-v7a")
         }

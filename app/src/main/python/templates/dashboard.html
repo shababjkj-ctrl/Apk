@@ -348,16 +348,13 @@
         <div class="brand-mark"><img src="/assets/logo.png" alt="FTC" onerror="this.style.display='none';this.parentNode.textContent='FTC';" /></div>
         <div>
           <div class="brand-name">FTC GAMER GLORY premium bot</div>
-          <div id="userSubtitle" class="brand-user">Loading account...</div>
+          <div id="userSubtitle" class="brand-user">100,000,000 Credits · Direct Access</div>
         </div>
       </div>
       <div class="top-actions">
         <button id="overlayBtn" class="btn btn-emerald" type="button" onclick="openOverlayFromWeb()">Float Log Overlay</button>
         <a class="btn" href="https://t.me/FTCGamerCommunity" target="_blank" rel="noreferrer">Telegram</a>
         <a class="btn" href="/index">Live Console</a>
-        <a id="adminNavBtn" class="btn" href="/admin-panel" style="display:none;">Admin</a>
-        <button class="btn" type="button" onclick="openPasswordModal()">Password</button>
-        <button class="btn btn-danger" type="button" onclick="logout()">Sign Out</button>
       </div>
     </div>
   </header>
@@ -500,26 +497,6 @@
     </div>
   </div>
 
-  <div id="pwModal" class="modal-backdrop" onclick="if(event.target===this) closeModal('pwModal')">
-    <div class="modal" style="max-width:420px;">
-      <div class="panel-head">
-        <div class="panel-title">Change Account Password</div>
-        <button class="btn" type="button" onclick="closeModal('pwModal')">Close</button>
-      </div>
-      <form onsubmit="changePassword(event)">
-        <div class="field" style="margin-bottom:12px;">
-          <label for="oldPw">Current Password</label>
-          <input id="oldPw" type="password" required />
-        </div>
-        <div class="field" style="margin-bottom:14px;">
-          <label for="newPw">New Password</label>
-          <input id="newPw" type="password" required />
-        </div>
-        <button class="btn btn-gold" style="width:100%;height:44px;" type="submit">Update Password</button>
-      </form>
-    </div>
-  </div>
-
   <div id="toast" class="toast"></div>
 
   <div id="webOverlayDrawer" style="display:none;position:fixed;right:16px;bottom:16px;z-index:80;width:min(420px,calc(100vw - 32px));background:#07090f;border:1px solid #f59e0b;border-radius:16px;box-shadow:0 22px 50px rgba(0,0,0,0.75);overflow:hidden;">
@@ -569,18 +546,16 @@
     }
 
     async function loadMe() {
-      const res = await fetch('/api/auth/me');
-      const d = await res.json();
-      if (!d.ok) {
-        window.location.href = '/login';
+      try {
+        const res = await fetch('/api/auth/me');
+        const d = await res.json();
+        document.getElementById('userSubtitle').textContent = '100,000,000 Credits · Direct Access';
+        document.getElementById('kpiCredits').textContent = Number((d && d.credits) || 100000000).toLocaleString();
+        return d;
+      } catch (_) {
+        document.getElementById('kpiCredits').textContent = (100000000).toLocaleString();
         return null;
       }
-      document.getElementById('userSubtitle').textContent = 'Signed in as ' + d.username;
-      document.getElementById('kpiCredits').textContent = Number(d.credits || 0).toLocaleString();
-      if (d.is_admin) {
-        document.getElementById('adminNavBtn').style.display = 'inline-flex';
-      }
-      return d;
     }
 
     async function loadNotices() {
@@ -828,31 +803,7 @@
       document.getElementById('credModal').style.display = 'flex';
     }
 
-    function openPasswordModal() { document.getElementById('pwModal').style.display = 'flex'; }
     function closeModal(id) { document.getElementById(id).style.display = 'none'; }
-
-    async function changePassword(e) {
-      e.preventDefault();
-      const old_password = document.getElementById('oldPw').value;
-      const new_password = document.getElementById('newPw').value;
-      const res = await fetch('/api/user/change_password', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ old_password, new_password })
-      });
-      const d = await res.json();
-      if (d.ok) {
-        showToast('Password updated successfully.');
-        closeModal('pwModal');
-      } else {
-        showToast(d.error || 'Failed to update password');
-      }
-    }
-
-    async function logout() {
-      await fetch('/api/auth/logout', { method: 'POST' });
-      window.location.href = '/login';
-    }
 
     async function refreshAll() {
       await loadMe();

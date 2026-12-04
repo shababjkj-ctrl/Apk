@@ -57,6 +57,7 @@ jobs:
         env:
           CHAQUOPY_BUILD_PYTHON: ${{ steps.setup-python.outputs.python-path }}
           FTC_FIREBASE_DB_URL: ${{ vars.FTC_FIREBASE_DB_URL || 'https://ftc-glory-default-rtdb.firebaseio.com' }}
+          FTC_ADMIN_BACKEND_URL: ${{ vars.FTC_ADMIN_BACKEND_URL || '' }}
         run: gradle assembleDebug --no-daemon --stacktrace
 
       - name: Prepare named APK artifact
