@@ -1,29 +1,39 @@
-# FTC GAMER GLORY premium bot — Android APK + GitHub Builder
+# FTC GAMER GLORY premium bot (Android APK + Firebase RTDB)
+
+Android APK build of the **FTC GAMER GLORY premium bot** powered by **Chaquopy (Python 3.11 + `app.py` aiohttp port 20000)**, **Firebase Realtime Database (`FTC GLORY`)** remote update control, **Android WebView**, **Pre-launch Telegram Gate**, and a **Minimized Floating Overlay HUD**.
 
 ## Features Included
-- **Instant Telegram Gate -> Killer FTC Animated Entry + BGM**: Opening the APK immediately takes users to `https://t.me/FTCGamerCommunity`, then plays the exclusive `FTC` animated entry with `entry_bgm.mp3`, then opens the main bot.
-- **Locked Official Artwork**: Your custom `FTC` image is locked across the APK launcher icon, floating overlay button, and entry screen.
-- **100,000,000 Credits**: Every user and admin account starts with `100,000,000` credits.
-- **Floating 3-Tab Gaming HUD Overlay**: Drag anywhere on screen and tap to inspect `LIVE LOGS`, `BOTS`, and `CONTROLS`.
-- **Remote Kill Switch / Force Update (`remote_config.json`)**: Lock all installed APKs anytime directly from GitHub.
+- **Firebase Realtime Database Remote Control (`https://ftc-glory-default-rtdb.firebaseio.com/appConfig.json`)**:
+  - Read-only HTTPS client inside the APK (no admin secrets or service account credentials are ever bundled in the APK).
+  - Refreshes automatically every **45 seconds** + on resume + manual refresh button, with safe offline caching (`SharedPreferences`).
+  - When `"enabled": false`, all bot controls stop and the un-dismissible **UPDATE AVAILABLE** screen displays your Admin message, dynamic **Join Telegram Channel** (`channelUrl`), and **Download Update** (`updateUrl`) buttons.
+- **Protobuf 7.35.1 + JXE-CRYPT Compatibility**:
+  - Pinned `protobuf==7.35.1` (`py3-none-any`) matching `JXEFF_pb2`, `JXETeam_pb2`, `StartMatch_pb2`, `infoClan_pb2`, `thunderFF_pb2`, and `reqClan_pb2` (resolves `ImportError: cannot import name 'runtime_version' from 'google.protobuf'`).
+- **Android 15 & Redmi A5 (ARM64) Ready**:
+  - Compiled against Android SDK 35 (`arm64-v8a` & `armeabi-v7a`) with legacy JNI packaging for Chaquopy native libraries and `fitsSystemWindows` edge-to-edge safety.
+- **Locked FTC Emblem**: `ic_launcher.png`, `ic_launcher_round.png`, and `ic_ftc_logo.png` use the official locked FTC artwork.
+- **100,000,000 Credits**: Automatically enforced for existing, admin, and newly registered accounts.
+- **Floating Draggable Overlay HUD**: Minimizable circular FTC overlay with `LIVE LOGS`, `BOTS`, and `CONTROLS` tabs.
 
-## How to Lock All APKs (Force Update Notice)
-1. Open `remote_config.json` in your GitHub repository (press the **Edit / Pencil** icon).
-2. Change `"force_update": false` to `"force_update": true` (or set `"app_enabled": false`).
-3. Click **Commit changes**.
-4. Immediately every installed APK shows an un-dismissible **"New Update Available!"** screen stopping the bot and asking users to join `https://t.me/FTCGamerCommunity` to get the update.
-5. Note: GitHub repos should be **Public** for raw `remote_config.json` access without a token, or set repository variable `FTC_REMOTE_CONFIG_URL` to any custom public JSON URL (Gist / Pastebin / server).
+## Firebase Realtime Database Setup (Required Once)
+1. Open Firebase Console -> **FTC GLORY** -> **Realtime Database** -> **Rules**.
+2. Paste the contents of `database.rules.json` from this repository and click **Publish**:
+   - Allows APK clients read-only access to `/appConfig.json` (`.read: true`, `.write: false`).
+   - Blocks all client writes (`PUT`/`PATCH`/`DELETE`). Only Firebase Console Admins or a trusted backend using a Firebase Service Account (`FIREBASE_SERVICE_ACCOUNT_JSON`) can modify `/appConfig`.
+3. Under **Data**, import or set `/appConfig`:
+```json
+{
+  "appConfig": {
+    "enabled": true,
+    "title": "UPDATE AVAILABLE",
+    "message": "Join our Telegram channel for the latest update.",
+    "channelUrl": "https://t.me/FTCGamerCommunity",
+    "updateUrl": ""
+  }
+}
+```
 
-## How to Build the APK on GitHub
-1. Extract the downloaded ZIP file.
-2. Create a **Public** repository on GitHub (so `remote_config.json` can be read by installed APKs).
-3. Push all extracted files (including `.github/workflows/build-apk.yml` and `remote_config.json`) to `main`:
-   ```bash
-   git init
-   git add .
-   git commit -m "FTC GAMER GLORY premium bot"
-   git branch -M main
-   git remote add origin https://github.com/<YOUR_USERNAME>/<YOUR_REPO>.git
-   git push -u origin main
-   ```
-4. Open **Actions -> Build FTC GAMER GLORY APK** and download `FTC-GAMER-GLORY-premium-bot-apk`.
+## Build via GitHub Actions
+1. Push this project root (including `.github/workflows/build-apk.yml`) to your GitHub `main` branch.
+2. Open the **Actions** tab and wait for **Build FTC GAMER GLORY APK**.
+3. Download the artifact **`FTC-GAMER-GLORY-premium-bot-apk`**.

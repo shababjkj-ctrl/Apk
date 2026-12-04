@@ -1,7 +1,9 @@
 {
-  "enabled": true,
-  "title": "UPDATE AVAILABLE",
-  "message": "নতুন আপডেট পেতে আমাদের Telegram Channel-এ Join করুন।",
-  "channelUrl": "https://t.me/FTCGamerCommunity",
-  "updateUrl": ""
+  "appConfig": {
+    "enabled": true,
+    "title": "UPDATE AVAILABLE",
+    "message": "Join our Telegram channel for the latest update.",
+    "channelUrl": "https://t.me/FTCGamerCommunity",
+    "updateUrl": ""
+  }
 }

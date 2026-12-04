@@ -50,13 +50,19 @@ class OverlayLogService : Service() {
             val intent = Intent(context, OverlayLogService::class.java).apply {
                 action = if (expanded) ACTION_EXPAND else ACTION_SHOW
             }
-            context.startService(intent)
+            try {
+                context.startService(intent)
+            } catch (_: Throwable) {
+            }
         }
 
         fun hide(context: Context) {
-            context.startService(
-                Intent(context, OverlayLogService::class.java).apply { action = ACTION_HIDE }
-            )
+            try {
+                context.startService(
+                    Intent(context, OverlayLogService::class.java).apply { action = ACTION_HIDE }
+                )
+            } catch (_: Throwable) {
+            }
         }
     }
 

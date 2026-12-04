@@ -6,7 +6,7 @@ plugins {
 
 android {
     namespace = "com.ftcgamerglory.bot"
-    compileSdk = 34
+    compileSdk = 35
 
     defaultConfig {
         applicationId = "com.ftcgamerglory.bot"
@@ -15,13 +15,13 @@ android {
         versionCode = 1
         versionName = "1.0.0"
 
-        val remoteConfigUrl = (System.getenv("FTC_REMOTE_CONFIG_URL") ?: "").trim().ifEmpty {
-            "https://ftc-glory-default-rtdb.firebaseio.com/appConfig.json"
+        val firebaseDbUrl = (System.getenv("FTC_FIREBASE_DB_URL") ?: "").trim().ifEmpty {
+            "https://ftc-glory-default-rtdb.firebaseio.com"
         }
         buildConfigField(
             "String",
-            "REMOTE_CONFIG_URL",
-            "\"${remoteConfigUrl.replace("\"", "\\\"")}\""
+            "FIREBASE_DB_URL",
+            "\"${firebaseDbUrl.replace("\"", "\\\"")}\""
         )
 
         ndk {
@@ -31,6 +31,12 @@ android {
 
     buildFeatures {
         buildConfig = true
+    }
+
+    packaging {
+        jniLibs {
+            useLegacyPackaging = true
+        }
     }
 
     buildTypes {
