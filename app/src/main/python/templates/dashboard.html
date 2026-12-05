@@ -372,6 +372,10 @@
         <div id="kpiOnline" class="kpi-value emerald">0 / 0</div>
       </div>
       <div class="kpi">
+        <div class="kpi-label">Live Matches Now</div>
+        <div id="kpiLiveMatches" class="kpi-value" style="color:#38bdf8;">0</div>
+      </div>
+      <div class="kpi">
         <div class="kpi-label">Matches Completed</div>
         <div id="kpiMatches" class="kpi-value">0</div>
       </div>
@@ -446,12 +450,12 @@
 
       <div class="panel">
         <div class="panel-head">
-          <div class="panel-title">Redeem Coupon &amp; Sync Guild</div>
+          <div class="panel-title">Redeem Code</div>
         </div>
-        <form onsubmit="redeemCoupon(event)" style="margin-bottom:14px;">
-          <div class="form-row">
+        <form onsubmit="redeemCoupon(event)" style="margin-bottom:0;">
+          <div class="form-row" style="margin-bottom:0;">
             <div class="field">
-              <label for="couponInput">Coupon Code</label>
+              <label for="couponInput">Redeem Code</label>
               <input id="couponInput" type="text" placeholder="FTC-XXXX-XXXX" />
             </div>
             <div class="field" style="display:flex;align-items:flex-end;">
@@ -459,16 +463,6 @@
             </div>
           </div>
         </form>
-        <div class="form-row" style="margin-bottom:0;">
-          <div class="field">
-            <label for="lookupClanInput">Check Live Clan Glory</label>
-            <input id="lookupClanInput" type="text" placeholder="Enter Clan ID" />
-          </div>
-          <div class="field" style="display:flex;align-items:flex-end;gap:8px;">
-            <button class="btn" style="flex:1;height:44px;" type="button" onclick="lookupClan()">Sync Clan</button>
-          </div>
-        </div>
-        <div id="clanLookupOut" class="mono" style="margin-top:10px;color:var(--muted);"></div>
       </div>
     </section>
 
@@ -596,6 +590,7 @@
         const teamsData = await teamsRes.json();
 
         document.getElementById('kpiOnline').textContent = `${stats.total_online || 0} / ${stats.total_accounts || 0}`;
+        document.getElementById('kpiLiveMatches').textContent = Number(stats.total_active_matches || 0).toLocaleString();
         document.getElementById('kpiMatches').textContent = Number(stats.total_matches || 0).toLocaleString();
         document.getElementById('kpiGlory').textContent = Number(stats.total_glory || 0).toLocaleString();
 
@@ -624,12 +619,17 @@
           const rows = bots.map(b => {
             const st = String(b.status || 'IDLE').toUpperCase();
             const cls = st.includes('MATCH') || st.includes('ONLINE') || st.includes('TEAM') ? 'st-ok' : (st.includes('PAUSED') ? 'st-warn' : 'st-warn');
+            const am = Number(b.active_matches || 0);
+            const liveBadge = am > 0
+              ? `<span style="display:inline-block;padding:2px 8px;border-radius:6px;background:rgba(56,189,248,0.16);color:#38bdf8;border:1px solid rgba(56,189,248,0.4);font-weight:700;">${am} Live</span>`
+              : `<span style="color:var(--muted);">0</span>`;
             return `
               <tr>
                 <td><strong>${esc(b.nickname)}</strong><div class="mono" style="color:var(--muted);">${esc(b.uid)}</div></td>
                 <td class="mono ${cls}">${esc(st)}</td>
-                <td class="mono">${b.level || 1}</td>
+                <td class="mono">${liveBadge}</td>
                 <td class="mono">${Number(b.matches_played || 0)}</td>
+                <td class="mono">${b.level || 1}</td>
                 <td class="mono" style="color:var(--gold);">${Number(b.clan_glory || 0).toLocaleString()}</td>
               </tr>
             `;
@@ -652,6 +652,7 @@
               </div>
               <div class="squad-metrics">
                 <div class="mini-stat"><div class="lbl">Alive Bots</div><div class="val">${t.alive_bots || 0} / ${t.count || bots.length}</div></div>
+                <div class="mini-stat"><div class="lbl">Live Matches</div><div class="val" style="color:#38bdf8;">${Number(t.active_matches || 0)}</div></div>
                 <div class="mini-stat"><div class="lbl">Matches Done</div><div class="val">${t.matches_played || 0}</div></div>
                 <div class="mini-stat"><div class="lbl">Weekly Glory</div><div class="val" style="color:var(--gold);">${Number(ci.weekly_glory || 0).toLocaleString()}</div></div>
                 <div class="mini-stat"><div class="lbl">Weekly Gained</div><div class="val" style="color:var(--emerald);">+${Number(ci.weekly_gained || 0).toLocaleString()}</div></div>
@@ -663,8 +664,9 @@
                     <tr>
                       <th>Bot Nickname / UID</th>
                       <th>Status</th>
+                      <th>Live Matches</th>
+                      <th>Done</th>
                       <th>Lv</th>
-                      <th>Matches</th>
                       <th>Guild Glory</th>
                     </tr>
                   </thead>
@@ -746,21 +748,6 @@
       }
     }
 
-    async function lookupClan() {
-      const cid = document.getElementById('lookupClanInput').value.trim();
-      const reg = document.getElementById('regionSelect').value;
-      if (!cid) return;
-      const out = document.getElementById('clanLookupOut');
-      out.textContent = 'Syncing with game server...';
-      const res = await fetch(`/api/clan/info?clan_id=${encodeURIComponent(cid)}&region=${encodeURIComponent(reg)}&refresh=1`);
-      const d = await res.json();
-      if (!d.ok) {
-        out.textContent = 'Unable to sync clan info right now.';
-      } else {
-        out.textContent = `${d.clan_name} | Weekly: ${Number(d.weekly_glory || 0).toLocaleString()} | Total: ${Number(d.total_glory || 0).toLocaleString()} | Members: ${d.member_count}/${d.capacity}`;
-      }
-    }
-
     async function squadAction(group_id, clan_id, action) {
       const res = await fetch('/api/team/action', {
         method: 'POST',
@@ -791,7 +778,7 @@
       });
       const d = await res.json();
       showToast(d.ok ? 'Squad deleted.' : (d.error || 'Delete failed'));
-      await loadStatsAndTeams();
+      await refreshAll();
     }
 
     async function viewCredentials(group_id, clan_id) {

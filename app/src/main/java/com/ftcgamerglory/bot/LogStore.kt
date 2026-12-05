@@ -15,6 +15,7 @@ data class BotWorkerInfo(
     val uid: String,
     val nickname: String,
     val status: String,
+    val activeMatches: Int,
     val matches: Int,
     val glory: Int,
     val isPaused: Boolean
@@ -34,6 +35,9 @@ object LogStore {
 
     @Volatile
     var totalCount: Int = 0
+
+    @Volatile
+    var totalActiveMatches: Int = 0
 
     @Volatile
     var totalMatches: Int = 0
@@ -65,6 +69,7 @@ object LogStore {
     fun updateSnapshot(
         online: Int,
         total: Int,
+        activeMatches: Int,
         matches: Int,
         glory: Int,
         botList: List<BotWorkerInfo>
@@ -72,10 +77,11 @@ object LogStore {
         serverOnline = true
         onlineCount = online
         totalCount = total
+        totalActiveMatches = activeMatches
         totalMatches = matches
         totalGlory = glory
         workers = botList
-        summaryLine = "Online $online/$total · Matches $matches · Glory $glory"
+        summaryLine = "Online $online/$total · Live $activeMatches · Done $matches · Glory $glory"
         notifyListeners()
     }
 

@@ -731,7 +731,7 @@ class OverlayLogService : Service() {
                             setTextColor(Color.parseColor(if (w.isPaused) "#FBBF24" else "#34D399"))
                         })
                         infoCol.addView(TextView(this).apply {
-                            text = "UID ${w.uid} · Matches ${w.matches} · Glory ${w.glory}"
+                            text = "UID ${w.uid} · Live ${w.activeMatches} · Done ${w.matches} · Glory ${w.glory}"
                             textSize = 10f
                             typeface = Typeface.MONOSPACE
                             setTextColor(Color.parseColor("#94A3B8"))

@@ -172,13 +172,36 @@ def start_bot_server(data_dir: str, log_callback=None):
         except Exception:
             pass
 
-        # Forward BotState.log entries directly into Android LogStore
-        if log_callback is not None and hasattr(app, "bot_state"):
+        # Forward BotState.log entries into Android LogStore and track squad matchmaking progress
+        _squad_progress_ts = {}
+        _uid_to_gid = {}
+        _global_match_progress_ts = 0.0
+
+        if hasattr(app, "bot_state"):
             _orig_bot_log = app.bot_state.log
 
             def _hooked_log(msg, level="info"):
+                nonlocal _global_match_progress_ts
                 _orig_bot_log(msg, level)
-                _emit_log(log_callback, msg, level)
+                if log_callback is not None:
+                    _emit_log(log_callback, msg, level)
+                try:
+                    txt = str(msg or "")
+                    if any(tag in txt for tag in ("[SEARCH]", "[MATCH FOUND]", "[SQUAD] Full team", "[TEAM]  In team", "Match Search Started")):
+                        import time as _tlog
+                        now_t = _tlog.time()
+                        _global_match_progress_ts = now_t
+                        matched_gid = False
+                        for _gid_k in list(_squad_progress_ts.keys()):
+                            if _gid_k in txt:
+                                _squad_progress_ts[_gid_k] = now_t
+                                matched_gid = True
+                        if not matched_gid:
+                            for _uid_k, _gid_v in list(_uid_to_gid.items()):
+                                if _uid_k and _uid_k in txt:
+                                    _squad_progress_ts[_gid_v] = now_t
+                except Exception:
+                    pass
 
             app.bot_state.log = _hooked_log
 
@@ -265,29 +288,41 @@ def start_bot_server(data_dir: str, log_callback=None):
                 br_engine.MATCH_IDLE_TIMEOUT = float(cfg["match_idle_timeout"])
                 br_engine.MATCH_SEARCH_TIMEOUT = float(cfg["match_search_timeout"])
                 br_engine.MATCH_WATCHDOG_CHECK = 5.0
-                # Squad formation pacing + anti-stuck recovery (prevents 1/4 leader-only stalls)
-                br_engine.TEAM_READY_DELAY = 0.45
-                br_engine.TEAM_CREATE_WAIT = 0.40
-                br_engine.TEAM_FINAL_WAIT = 0.05
-                br_engine.TEAM_INVITE_CYCLE_WAIT = 0.30
-                br_engine.TEAM_INVITE_MAX_TIME = 8.0
-                br_engine.TEAM_PEER_WAIT_TIMEOUT = 8.0
-                br_engine.START_MATCH_INTERVAL = 0.12
-                br_engine.NEW_MATCH_DELAY = 0.005
-                br_engine.NON_MATCH_RECONNECT_DELAY = 0.10
+                # Squad formation pacing + anti-stall tuning (fast parallel without choking gateway TCP)
+                br_engine.TEAM_READY_DELAY = 0.50
+                br_engine.TEAM_CREATE_WAIT = 0.50
+                br_engine.TEAM_FINAL_WAIT = 0.10
+                br_engine.TEAM_INVITE_CYCLE_WAIT = 0.35
+                br_engine.TEAM_INVITE_MAX_TIME = 10.0
+                br_engine.TEAM_PEER_WAIT_TIMEOUT = 10.0
+                br_engine.START_MATCH_INTERVAL = 0.75
+                br_engine.NEW_MATCH_DELAY = 0.20
+                br_engine.NON_MATCH_RECONNECT_DELAY = 0.30
             except Exception:
                 pass
             try:
                 app.MATCH_IDLE_TIMEOUT = float(cfg["match_idle_timeout"])
-                app.TEAM_PEER_WAIT_TIMEOUT = 8.0
-                app.TEAM_READY_DELAY = 0.45
-                app.TEAM_CREATE_WAIT = 0.40
-                app.START_MATCH_INTERVAL = 0.12
-                app.NEW_MATCH_DELAY = 0.005
+                app.TEAM_PEER_WAIT_TIMEOUT = 10.0
+                app.TEAM_READY_DELAY = 0.50
+                app.TEAM_CREATE_WAIT = 0.50
+                app.START_MATCH_INTERVAL = 0.75
+                app.NEW_MATCH_DELAY = 0.20
             except Exception:
                 pass
 
         _apply_parallel_cfg(_load_parallel_cfg())
+
+        if hasattr(app, "bot_state") and hasattr(app.bot_state, "increment_match_started"):
+            _orig_inc_started = app.bot_state.increment_match_started
+
+            def _ftc_inc_match_started():
+                nonlocal _global_match_progress_ts
+                _global_match_progress_ts = _time.time()
+                for _gid_k in list(_squad_progress_ts.keys()):
+                    _squad_progress_ts[_gid_k] = _global_match_progress_ts
+                return _orig_inc_started()
+
+            app.bot_state.increment_match_started = _ftc_inc_match_started
 
         if hasattr(br_engine, "_team_member_reset"):
             _orig_tm_reset = br_engine._team_member_reset
@@ -312,6 +347,7 @@ def start_bot_server(data_dir: str, log_callback=None):
                 if isinstance(ts, dict):
                     ts["_ftc_form_at"] = _time.time()
                     ts["_ftc_heal_stage"] = 0
+                    ts["_ftc_search_at"] = 0.0
                     la = ts.get("last_accept")
                     if isinstance(la, dict):
                         la.clear()
@@ -319,83 +355,267 @@ def start_bot_server(data_dir: str, log_callback=None):
 
             br_engine._trigger_squad_restart = _ftc_trigger_squad_restart
 
+        async def _send_leader_team_create(gid, ts, peers, leader_uid):
+            pinfo = peers.get(leader_uid) or {}
+            w = pinfo.get("writer")
+            ad = pinfo.get("data") or {}
+            key = pinfo.get("key") or ad.get("aes_ak") or getattr(br_engine, "AES_KEY", None)
+            iv = pinfo.get("iv") or ad.get("iv_i") or getattr(br_engine, "AES_IV", None)
+            reg = str(ad.get("region") or "BD").upper()
+            oid = ad.get("account_id") or leader_uid
+            if not (w and not w.is_closing() and key and iv):
+                return False
+            if hasattr(br_engine, "team_fresh"):
+                tf_pkt = br_engine.team_fresh(int(oid), key, iv, region=reg)
+                w.write(tf_pkt)
+                await w.drain()
+                await asyncio.sleep(0.25)
+            ct_pkt = br_engine.create_team(key, iv, region=reg, game_version="1.132.21")
+            if not w.is_closing():
+                w.write(ct_pkt)
+                await w.drain()
+            la = ts.get("last_accept")
+            if isinstance(la, dict):
+                la.clear()
+            return True
+
         async def _squad_self_heal_loop():
-            await asyncio.sleep(2.0)
+            nonlocal _global_match_progress_ts
+            await asyncio.sleep(2.5)
+            _worker_respawn_ts = {}
+            _squad_idle_action_ts = {}
+            _squad_idle_stage = {}
             while True:
                 try:
                     now = _time.time()
-                    states = getattr(br_engine, "_team_states", None)
-                    if isinstance(states, dict):
-                        team_bots = int(getattr(br_engine, "TEAM_BOTS", 4) or 4)
-                        team_size = int(getattr(br_engine, "TEAM_SIZE", 4) or 4)
-                        for gid, ts in list(states.items()):
-                            if not isinstance(ts, dict) or ts.get("searching"):
-                                continue
-                            peers = ts.get("peers") or {}
-                            members = ts.get("members") or set()
-                            leader_uid = ts.get("leader_uid")
-                            if len(peers) < team_bots or not leader_uid or leader_uid not in peers:
-                                ts["_ftc_form_at"] = 0.0
-                                ts["_ftc_heal_stage"] = 0
-                                continue
-                            if len(members) >= team_size:
-                                ts["_ftc_form_at"] = 0.0
-                                ts["_ftc_heal_stage"] = 0
-                                continue
-                            form_at = float(ts.get("_ftc_form_at") or 0.0)
-                            if form_at <= 0.0:
-                                ts["_ftc_form_at"] = now
-                                continue
-                            age = now - form_at
-                            stage = int(ts.get("_ftc_heal_stage") or 0)
-                            has_team_code = bool(ts.get("team_code"))
+                    if getattr(app.bot_state, "creating", False) or _parallel_launching:
+                        await asyncio.sleep(1.0)
+                        continue
 
-                            if len(members) <= 1 and not has_team_code and stage == 0 and age >= 2.2:
-                                ts["_ftc_heal_stage"] = 1
-                                try:
-                                    pinfo = peers.get(leader_uid) or {}
-                                    w = pinfo.get("writer")
-                                    ad = pinfo.get("data") or {}
-                                    key = pinfo.get("key") or ad.get("aes_ak") or getattr(br_engine, "AES_KEY", None)
-                                    iv = pinfo.get("iv") or ad.get("iv_i") or getattr(br_engine, "AES_IV", None)
-                                    reg = str(ad.get("region") or "BD").upper()
-                                    oid = ad.get("account_id") or leader_uid
-                                    if w and not w.is_closing() and key and iv:
-                                        if hasattr(br_engine, "team_fresh"):
-                                            tf_pkt = br_engine.team_fresh(int(oid), key, iv, region=reg)
-                                            w.write(tf_pkt)
-                                            await w.drain()
-                                            await asyncio.sleep(0.25)
-                                        ct_pkt = br_engine.create_team(key, iv, region=reg, game_version="1.132.21")
-                                        if not w.is_closing():
-                                            w.write(ct_pkt)
-                                            await w.drain()
-                                        la = ts.get("last_accept")
-                                        if isinstance(la, dict):
-                                            la.clear()
-                                        if hasattr(app, "bot_state"):
-                                            app.bot_state.log(
-                                                f"[SQUAD-FIX] [{gid}] Leader {leader_uid} missing team_code -> refreshed & re-created 4/4 squad",
-                                                "info",
-                                            )
-                                except Exception:
-                                    pass
-                            elif len(members) <= 1 and stage < 2 and age >= 4.8:
-                                ts["_ftc_heal_stage"] = 2
+                    states = getattr(br_engine, "_team_states", None)
+                    if not isinstance(states, dict):
+                        states = {}
+                    team_bots = int(getattr(br_engine, "TEAM_BOTS", 4) or 4)
+                    team_size = int(getattr(br_engine, "TEAM_SIZE", 4) or 4)
+                    search_limit = max(20.0, float(getattr(br_engine, "MATCH_SEARCH_TIMEOUT", 18.0)) + 4.0)
+
+                    # 1) Fast anti-stuck heal for active _team_states
+                    for gid, ts in list(states.items()):
+                        if not isinstance(ts, dict):
+                            continue
+                        peers = ts.get("peers") or {}
+                        members = ts.get("members") or set()
+                        leader_uid = ts.get("leader_uid")
+
+                        if gid not in _squad_progress_ts:
+                            _squad_progress_ts[gid] = now
+
+                        if ts.get("searching"):
+                            sat = float(ts.get("_ftc_search_at") or 0.0)
+                            if sat <= 0.0:
+                                ts["_ftc_search_at"] = now
+                                _squad_progress_ts[gid] = now
+                            elif (now - sat) >= search_limit:
+                                ts["searching"] = False
+                                ts["_ftc_search_at"] = 0.0
                                 ts["_ftc_form_at"] = now
+                                la = ts.get("last_accept")
+                                if isinstance(la, dict):
+                                    la.clear()
                                 if hasattr(app, "bot_state"):
                                     app.bot_state.log(
-                                        f"[SQUAD-FIX] [{gid}] Stuck at 1/{team_size} (Leader only) -> fast squad rebuild",
+                                        f"[SQUAD-FIX] [{gid}] Search stalled > {int(search_limit)}s -> rebuilding team & restarting queue",
                                         "warning",
                                     )
                                 if hasattr(br_engine, "_trigger_squad_restart"):
-                                    await br_engine._trigger_squad_restart(
-                                        ts,
-                                        f"Leader-only stuck (1/{team_size}) -> fast rebuild",
+                                    await br_engine._trigger_squad_restart(ts, "Stuck search timeout -> fresh team")
+                            continue
+                        else:
+                            ts["_ftc_search_at"] = 0.0
+
+                        if len(peers) < team_bots or not leader_uid or leader_uid not in peers:
+                            ts["_ftc_form_at"] = 0.0
+                            ts["_ftc_heal_stage"] = 0
+                            continue
+
+                        if len(members) >= team_size:
+                            ts["_ftc_form_at"] = 0.0
+                            ts["_ftc_heal_stage"] = 0
+                            continue
+
+                        form_at = float(ts.get("_ftc_form_at") or 0.0)
+                        if form_at <= 0.0:
+                            ts["_ftc_form_at"] = now
+                            continue
+                        age = now - form_at
+                        stage = int(ts.get("_ftc_heal_stage") or 0)
+                        has_team_code = bool(ts.get("team_code"))
+
+                        if len(members) <= 1 and not has_team_code and stage == 0 and age >= 2.2:
+                            ts["_ftc_heal_stage"] = 1
+                            try:
+                                if await _send_leader_team_create(gid, ts, peers, leader_uid):
+                                    if hasattr(app, "bot_state"):
+                                        app.bot_state.log(
+                                            f"[SQUAD-FIX] [{gid}] Leader {leader_uid} missing team_code -> refreshed & re-created {team_size}/{team_size} squad",
+                                            "info",
+                                        )
+                            except Exception:
+                                pass
+                        elif ((len(members) <= 1 and age >= 4.8) or age >= 8.5) and stage < 2:
+                            ts["_ftc_heal_stage"] = 2
+                            ts["_ftc_form_at"] = now
+                            if hasattr(app, "bot_state"):
+                                app.bot_state.log(
+                                    f"[SQUAD-FIX] [{gid}] Stuck at {len(members)}/{team_size} -> fast squad rebuild",
+                                    "warning",
+                                )
+                            if hasattr(br_engine, "_trigger_squad_restart"):
+                                await br_engine._trigger_squad_restart(
+                                    ts,
+                                    f"Incomplete squad stuck ({len(members)}/{team_size}) -> fast rebuild",
+                                )
+
+                    # 2) Post-match continuity & dropped-worker recovery across all active team files
+                    teams_list = []
+                    try:
+                        teams_list = app.load_all_team_files()
+                    except Exception:
+                        teams_list = []
+
+                    bs = getattr(app, "bot_state", None)
+                    for t in teams_list:
+                        reg = str(t.get("region") or "BD").upper()
+                        clan = str(t.get("clan_id") or "")
+                        gid = str(t.get("group_id") or clan or "default")
+                        accs = t.get("accounts") or []
+                        if not accs:
+                            continue
+
+                        ts = states.get(gid) if isinstance(states.get(gid), dict) else None
+                        peers = (ts.get("peers") or {}) if ts else {}
+
+                        active_accs = []
+                        squad_live_matches = 0
+                        for a in accs:
+                            u = str(a.get("uid") or "")
+                            aid = str(a.get("account_id") or "")
+                            resolved = bs._resolve_uid(u or aid) if bs else (aid or u)
+                            for _id_k in (u, aid, resolved):
+                                if _id_k:
+                                    _uid_to_gid[_id_k] = gid
+                            if bs and (bs.is_paused(u) or (aid and bs.is_paused(aid)) or (resolved and bs.is_paused(resolved))):
+                                continue
+                            active_accs.append((a, u, aid, resolved))
+                            if bs:
+                                live_rec = bs.get_account(resolved) or bs.get_account(u) or bs.get_account(aid)
+                                squad_live_matches += int(live_rec.get("active_matches", 0) or 0)
+
+                        if not active_accs:
+                            continue
+
+                        # Revive any individual bot worker that died/disconnected (keeps squad 4/4 without killing other bots' live UDP matches)
+                        for a, u, aid, resolved in active_accs:
+                            pwd = str(a.get("password") or "")
+                            if not (u and pwd and bs):
+                                continue
+                            task = (
+                                bs.account_workers.get(u)
+                                or bs.account_workers.get(aid)
+                                or bs.account_workers.get(resolved)
+                            )
+                            in_peers = (u in peers) or (aid in peers) or (resolved in peers)
+                            last_respawn = float(_worker_respawn_ts.get(u, 0.0))
+                            if (task is None or task.done()) and not in_peers and (now - last_respawn) >= 8.0:
+                                _worker_respawn_ts[u] = now
+                                try:
+                                    new_task = asyncio.create_task(
+                                        br_engine.account_loop_guest(
+                                            u, pwd, region_override=reg, clan_override=clan, group_id=gid
+                                        )
                                     )
+                                    bs.account_workers[u] = new_task
+                                    bs.update_status(resolved, "CONNECTING", 0)
+                                    bs.log(
+                                        f"[SQUAD-FIX] [{gid}] Reconnected dropped bot {u} to restore {len(active_accs)}/{team_size} squad",
+                                        "info",
+                                    )
+                                except Exception:
+                                    pass
+
+                        # Check if squad stopped starting new matches after completion
+                        last_prog = max(
+                            float(_squad_progress_ts.get(gid, 0.0)),
+                            float(t.get("created_at") or 0.0),
+                        )
+                        if _global_match_progress_ts > last_prog and len(teams_list) == 1:
+                            last_prog = _global_match_progress_ts
+                        if last_prog <= 0.0:
+                            _squad_progress_ts[gid] = now
+                            continue
+
+                        idle_age = now - last_prog
+                        last_act = float(_squad_idle_action_ts.get(gid, 0.0))
+                        act_stage = int(_squad_idle_stage.get(gid, 0))
+
+                        if idle_age < 10.0:
+                            _squad_idle_stage[gid] = 0
+                            continue
+
+                        # Stage A (>= 12s no new search/match): softly clear stuck flags & recreate team on leader TCP
+                        if idle_age >= 12.0 and act_stage < 1 and (now - last_act) >= 10.0 and ts and peers:
+                            _squad_idle_stage[gid] = 1
+                            _squad_idle_action_ts[gid] = now
+                            leader_uid = ts.get("leader_uid")
+                            if leader_uid and leader_uid in peers:
+                                try:
+                                    ts["searching"] = False
+                                    ts["_ftc_search_at"] = 0.0
+                                    ts["_ftc_form_at"] = now
+                                    ts["_ftc_heal_stage"] = 0
+                                    ts["team_code"] = None
+                                    if isinstance(ts.get("members"), set):
+                                        ts["members"].clear()
+                                    await _send_leader_team_create(gid, ts, peers, leader_uid)
+                                    if bs:
+                                        bs.log(
+                                            f"[SQUAD-FIX] [{gid}] Post-match idle {int(idle_age)}s -> triggered fresh team create & next match search",
+                                            "info",
+                                        )
+                                except Exception:
+                                    pass
+                        # Stage B (>= 18s still no new search/match): full lobby reset via _trigger_squad_restart
+                        elif idle_age >= 18.0 and act_stage < 2 and (now - last_act) >= 8.0 and ts and hasattr(br_engine, "_trigger_squad_restart"):
+                            _squad_idle_stage[gid] = 2
+                            _squad_idle_action_ts[gid] = now
+                            try:
+                                ts["searching"] = False
+                                ts["_ftc_search_at"] = 0.0
+                                if bs:
+                                    bs.log(
+                                        f"[SQUAD-FIX] [{gid}] No new match started after completion -> rebuilding squad lobby",
+                                        "warning",
+                                    )
+                                await br_engine._trigger_squad_restart(ts, "Post-match stall -> rebuild lobby & search")
+                            except Exception:
+                                pass
+                        # Stage C (>= 28s & 0 active live matches left on this squad): respawn all 4 squad workers cleanly
+                        elif idle_age >= 28.0 and squad_live_matches == 0 and (now - last_act) >= 15.0 and hasattr(app, "_restart_team_accounts"):
+                            _squad_idle_stage[gid] = 0
+                            _squad_idle_action_ts[gid] = now
+                            _squad_progress_ts[gid] = now
+                            try:
+                                if bs:
+                                    bs.log(
+                                        f"[SQUAD-FIX] [{gid}] Squad idle (0 live) for {int(idle_age)}s -> restarting {len(active_accs)} workers for new matches",
+                                        "warning",
+                                    )
+                                app._restart_team_accounts(t)
+                            except Exception:
+                                pass
                 except Exception:
                     pass
-                await asyncio.sleep(0.8)
+                await asyncio.sleep(1.0)
 
         _parallel_launching = False
 
@@ -520,6 +740,201 @@ def start_bot_server(data_dir: str, log_callback=None):
                 "match_idle_timeout": float(getattr(br_engine, "MATCH_IDLE_TIMEOUT", cfg["match_idle_timeout"])),
                 "match_search_timeout": float(getattr(br_engine, "MATCH_SEARCH_TIMEOUT", cfg["match_search_timeout"])),
             })
+
+        # ==================== MATCH COUNTERS & PER-BOT LIVE TRACKING ====================
+        if hasattr(app, "bot_state"):
+            _bs = app.bot_state
+            if hasattr(_bs, "increment_match"):
+                _orig_inc_match = _bs.increment_match
+
+                def _ftc_increment_match(uid):
+                    key = _bs._resolve_uid(uid)
+                    if key not in _bs.accounts:
+                        return None
+                    return _orig_inc_match(uid)
+
+                _bs.increment_match = _ftc_increment_match
+
+            if hasattr(_bs, "update_status"):
+                _orig_upd_status = _bs.update_status
+
+                def _ftc_update_status(uid, status, matches=None):
+                    nonlocal _global_match_progress_ts
+                    res = _orig_upd_status(uid, status, matches=matches)
+                    key = _bs._resolve_uid(uid)
+                    st_u = str(status or "").upper()
+                    if any(tok in st_u for tok in ("SEARCHING", "IN_MATCH", "IN_TEAM")):
+                        now_u = _time.time()
+                        _global_match_progress_ts = now_u
+                        for _lookup in (str(uid or ""), str(key or "")):
+                            if _lookup and _lookup in _uid_to_gid:
+                                _squad_progress_ts[_uid_to_gid[_lookup]] = now_u
+                    if key in _bs.accounts:
+                        if matches is not None:
+                            _bs.accounts[key]["active_matches"] = max(0, int(matches))
+                        elif st_u in ("OFFLINE", "PAUSED", "ERROR", "IDLE", "CONNECTING"):
+                            _bs.accounts[key]["active_matches"] = 0
+                        elif "IN_MATCH" in st_u and int(_bs.accounts[key].get("active_matches", 0) or 0) == 0:
+                            _bs.accounts[key]["active_matches"] = 1
+                    return res
+
+                _bs.update_status = _ftc_update_status
+
+        def _recompute_active_match_totals():
+            if not hasattr(app, "bot_state"):
+                return
+            bs = app.bot_state
+            accs = list(bs.accounts.values())
+            bs.total_matches = sum(
+                int(a.get("matches_played", a.get("matches", 0)) or 0) for a in accs
+            )
+            bs.total_exp_gained = sum(
+                int(a.get("gained_exp", 0) or 0) for a in accs
+            )
+            has_teams = False
+            try:
+                has_teams = bool(app.load_all_team_files())
+            except Exception:
+                has_teams = False
+            if not accs and not has_teams:
+                bs.total_matches = 0
+                bs.matches_started = 0
+                bs.total_exp_gained = 0
+
+        if hasattr(app, "api_team_delete"):
+            _orig_api_team_delete = app.api_team_delete
+
+            async def _ftc_api_team_delete(request):
+                import json as _json
+                removed_keys = set()
+                try:
+                    body = await request.json()
+                    group_id = str(body.get("group_id") or "").strip()
+                    clan_id = str(body.get("clan_id") or "").strip()
+                    tdir = getattr(app, "TEAMS_DIR", "")
+                    if tdir and os.path.exists(tdir) and (group_id or clan_id):
+                        for fname in os.listdir(tdir):
+                            if not (fname.startswith("group_") and fname.endswith(".json")):
+                                continue
+                            fp = os.path.join(tdir, fname)
+                            try:
+                                with open(fp, "r", encoding="utf-8") as _f:
+                                    td = _json.load(_f)
+                                tgid = str(td.get("group_id") or td.get("clan_id") or "")
+                                tcid = str(td.get("clan_id") or "")
+                                match = (group_id and (tgid == group_id or fname == f"group_{group_id}.json")) or (
+                                    not group_id and clan_id and tcid == clan_id
+                                )
+                                if match:
+                                    for a in td.get("accounts", []):
+                                        u = str(a.get("uid") or "")
+                                        aid = str(a.get("account_id") or "")
+                                        if u:
+                                            removed_keys.add(u)
+                                        if aid:
+                                            removed_keys.add(aid)
+                            except Exception:
+                                pass
+                except Exception:
+                    pass
+
+                resp = await _orig_api_team_delete(request)
+
+                if hasattr(app, "bot_state"):
+                    bs = app.bot_state
+                    expanded_keys = set(removed_keys)
+                    for k in list(removed_keys):
+                        for mapped in (bs.auth_to_game_id.get(k), bs.game_to_auth_id.get(k)):
+                            if mapped:
+                                expanded_keys.add(mapped)
+                    for k in expanded_keys:
+                        bs.accounts.pop(k, None)
+                        bs.paused.discard(k)
+                        bs.writers.pop(k, None)
+                        bs.auth_to_game_id.pop(k, None)
+                        bs.game_to_auth_id.pop(k, None)
+                _recompute_active_match_totals()
+                return resp
+
+            app.api_team_delete = _ftc_api_team_delete
+
+        if hasattr(app, "api_account_delete"):
+            _orig_api_account_delete = app.api_account_delete
+
+            async def _ftc_api_account_delete(request):
+                resp = await _orig_api_account_delete(request)
+                _recompute_active_match_totals()
+                return resp
+
+            app.api_account_delete = _ftc_api_account_delete
+
+        if hasattr(app, "api_stats"):
+            _orig_api_stats = app.api_stats
+
+            async def _ftc_api_stats(request):
+                import json as _json
+                import aiohttp.web
+                _recompute_active_match_totals()
+                resp = await _orig_api_stats(request)
+                try:
+                    raw = getattr(resp, "text", None)
+                    if raw:
+                        data = _json.loads(raw)
+                        accs = data.get("accounts") or []
+                        for a in accs:
+                            st_u = str(a.get("status") or "").upper()
+                            am = int(a.get("active_matches", 0) or 0)
+                            if st_u in ("OFFLINE", "PAUSED", "ERROR", "IDLE", "CONNECTING"):
+                                am = 0
+                            elif "IN_MATCH" in st_u and am <= 0:
+                                am = 1
+                            a["active_matches"] = am
+                        data["total_active_matches"] = sum(int(a.get("active_matches", 0) or 0) for a in accs)
+                        data["total_matches"] = sum(
+                            int(a.get("matches_played", a.get("matches", 0)) or 0) for a in accs
+                        )
+                        if hasattr(app, "bot_state"):
+                            app.bot_state.total_matches = int(data["total_matches"])
+                        return aiohttp.web.Response(
+                            text=_json.dumps(data, default=str, ensure_ascii=False),
+                            content_type="application/json",
+                            charset="utf-8",
+                        )
+                except Exception:
+                    pass
+                return resp
+
+            app.api_stats = _ftc_api_stats
+
+        if hasattr(app, "api_teams"):
+            _orig_api_teams = app.api_teams
+
+            async def _ftc_api_teams(request):
+                import json as _json
+                import aiohttp.web
+                resp = await _orig_api_teams(request)
+                try:
+                    raw = getattr(resp, "text", None)
+                    if raw:
+                        data = _json.loads(raw)
+                        for t in data.get("teams") or []:
+                            bots = t.get("bots_live") or []
+                            for b in bots:
+                                st_u = str(b.get("status") or "").upper()
+                                am = int(b.get("active_matches", 0) or 0)
+                                if st_u in ("OFFLINE", "PAUSED", "ERROR", "IDLE", "CONNECTING"):
+                                    am = 0
+                                elif "IN_MATCH" in st_u and am <= 0:
+                                    am = 1
+                                b["active_matches"] = am
+                            t["active_matches"] = max((int(b.get("active_matches", 0) or 0) for b in bots), default=0)
+                            t["total_bot_live_matches"] = sum(int(b.get("active_matches", 0) or 0) for b in bots)
+                        return aiohttp.web.json_response(data)
+                except Exception:
+                    pass
+                return resp
+
+            app.api_teams = _ftc_api_teams
 
         if hasattr(app, "create_web_app"):
             _orig_create_web_app = app.create_web_app

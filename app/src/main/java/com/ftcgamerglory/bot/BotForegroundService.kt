@@ -139,6 +139,7 @@ class BotForegroundService : Service() {
                         val json = JSONObject(text)
                         val online = json.optInt("total_online", 0)
                         val total = json.optInt("total_accounts", 0)
+                        val activeMatches = json.optInt("total_active_matches", 0)
                         val matches = json.optInt("total_matches", 0)
                         val glory = json.optInt("total_glory", 0)
 
@@ -152,6 +153,7 @@ class BotForegroundService : Service() {
                                         uid = o.optString("uid", ""),
                                         nickname = o.optString("nickname", "Bot"),
                                         status = o.optString("status", "ONLINE"),
+                                        activeMatches = o.optInt("active_matches", 0),
                                         matches = o.optInt("matches", 0),
                                         glory = o.optInt("clan_glory", 0),
                                         isPaused = o.optBoolean("is_paused", false)
@@ -160,7 +162,7 @@ class BotForegroundService : Service() {
                             }
                         }
 
-                        LogStore.updateSnapshot(online, total, matches, glory, workers)
+                        LogStore.updateSnapshot(online, total, activeMatches, matches, glory, workers)
                     }
                     conn.disconnect()
                 } catch (_: Throwable) {

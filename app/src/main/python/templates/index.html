@@ -290,14 +290,15 @@
               <th>Region</th>
               <th>Clan ID</th>
               <th>Status</th>
+              <th>Live Matches</th>
+              <th>Done</th>
               <th>Lv / EXP</th>
-              <th>Matches</th>
               <th>Glory</th>
               <th>Controls</th>
             </tr>
           </thead>
           <tbody id="accountsBody">
-            <tr><td colspan="8" style="color:var(--muted);">Waiting for bot workers...</td></tr>
+            <tr><td colspan="9" style="color:var(--muted);">Waiting for bot workers...</td></tr>
           </tbody>
         </table>
       </div>
@@ -380,17 +381,23 @@
         const accs = d.accounts || [];
         const tb = document.getElementById('accountsBody');
         if (!accs.length) {
-          tb.innerHTML = '<tr><td colspan="8" style="color:var(--muted);">No active bot accounts loaded.</td></tr>';
+          tb.innerHTML = '<tr><td colspan="9" style="color:var(--muted);">No active bot accounts loaded.</td></tr>';
           return;
         }
-        tb.innerHTML = accs.map(a => `
+        tb.innerHTML = accs.map(a => {
+          const am = Number(a.active_matches || 0);
+          const liveCell = am > 0
+            ? `<span style="display:inline-block;padding:2px 8px;border-radius:6px;background:rgba(56,189,248,0.16);color:#38bdf8;border:1px solid rgba(56,189,248,0.4);font-weight:700;">${am} Live</span>`
+            : `<span style="color:var(--muted);">0</span>`;
+          return `
           <tr>
             <td><strong>${esc(a.nickname)}</strong><div class="mono" style="color:var(--muted);">${esc(a.uid)}</div></td>
             <td class="mono">${esc(a.region || 'BD')}</td>
             <td class="mono">${esc(a.clan_id || '-')}</td>
             <td class="mono" style="color:${a.is_paused ? 'var(--gold)' : 'var(--emerald)'};">${esc(a.status || 'ONLINE')}</td>
-            <td class="mono">Lv.${a.level || 1} (+${Number(a.gained_exp || 0)})</td>
+            <td class="mono">${liveCell}</td>
             <td class="mono">${Number(a.matches || 0)}</td>
+            <td class="mono">Lv.${a.level || 1} (+${Number(a.gained_exp || 0)})</td>
             <td class="mono" style="color:var(--gold);">${Number(a.clan_glory || 0).toLocaleString()}</td>
             <td>
               <div style="display:flex;gap:6px;">
@@ -400,7 +407,8 @@
               </div>
             </td>
           </tr>
-        `).join('');
+        `;
+        }).join('');
       } catch (_) {}
     }
 
