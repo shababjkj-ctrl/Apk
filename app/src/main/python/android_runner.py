@@ -164,6 +164,14 @@ def start_bot_server(data_dir: str, log_callback=None):
             if hasattr(br_engine, attr):
                 setattr(br_engine, attr, os.path.join(data_dir, fname))
 
+        try:
+            import guest_generator
+            guest_generator.DEVICES_FILE = os.path.join(data_dir, "devices.json")
+            guest_generator.ACCOUNTS_FILE = os.path.join(data_dir, "accounts.json")
+            guest_generator.Config.ACCOUNTS_FILE = os.path.join(data_dir, "accounts.json")
+        except Exception:
+            pass
+
         # Forward BotState.log entries directly into Android LogStore
         if log_callback is not None and hasattr(app, "bot_state"):
             _orig_bot_log = app.bot_state.log

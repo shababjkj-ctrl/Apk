@@ -1,8 +1,8 @@
 # -*- coding: utf-8 -*-
 """
-JXE BR RANK GLORY — Non-Active & Fast Guest Account Generator
-Integrated from Guest Generator reference for JXE Web System.
-Default: 4 accounts, JXE prefix, Non-Active mode.
+FTC BR RANK GLORY — Non-Active & Fast Guest Account Generator
+মডিউল: গেস্ট অ্যাকাউন্ট তৈরি, লগইন, এবং অ্যাক্টিভেশন (OB55)
+ডিফল্ট: ৪টি অ্যাকাউন্ট, FTC_ প্রিফিক্স, Active/Non-Active মোড সাপোর্ট।
 """
 
 import hmac
@@ -27,6 +27,7 @@ from Crypto.Util.Padding import pad, unpad
 import urllib3
 import socket
 
+# SSL ওয়ার্নিং বন্ধ করা এবং কেবল IPv4 (AF_INET) ব্যবহার নিশ্চিত করা
 urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 try:
     import urllib3.util.connection as _u3_conn
@@ -34,20 +35,27 @@ try:
 except Exception:
     pass
 
-# ==================== CONFIG ====================
+# ==================== ফাইল পাথ ও কনফিগারেশন ====================
 CURRENT_DIR = os.path.dirname(os.path.abspath(__file__))
-ACCOUNTS_FILE = os.path.join(CURRENT_DIR, "accounts.json")
+DATA_DIR = os.environ.get("FTC_DATA_DIR") or CURRENT_DIR
+ACCOUNTS_FILE = os.path.join(DATA_DIR, "accounts.json")
 
 
 class Config:
     ACCOUNTS_FILE = ACCOUNTS_FILE
+
+    # Garena OAuth API HMAC-SHA256 সিগনেচার কী এবং ক্লায়েন্ট সিক্রেট
     API_HEX_KEY = "2ee44819e9b4598845141067b281621874d0d5d7af9d8f7e00c1e54715b7d1e3"
     API_SECRET_KEY = "2ee44819e9b4598845141067b281621874d0d5d7af9d8f7e00c1e54715b7d1e3"
+    CLIENT_SECRET = "2ee44819e9b4598845141067b281621874d0d5d7af9d8f7e00c1e54715b7d1e3"
 
+    # [ডিকোডেড] AES-128-CBC এনক্রিপশন Key ও IV (প্যাকেট এনক্রিপ্ট করার জন্য)
+    # AES_KEY (ASCII) = "Yg&tc%DEuh6%Zc^8"
     AES_KEY = bytes([89, 103, 38, 116, 99, 37, 68, 69, 117, 104, 54, 37, 90, 99, 94, 56])
+    # AES_IV  (ASCII) = "6oyZDr22E3ychjM%"
     AES_IV = bytes([54, 111, 121, 90, 68, 114, 50, 50, 69, 51, 121, 99, 104, 106, 77, 37])
 
-    CLIENT_SECRET = "2ee44819e9b4598845141067b281621874d0d5d7af9d8f7e00c1e54715b7d1e3"
+    # গেম ও অ্যাপ কনফিগারেশন
     APP_ID = 100067
     RELEASE_VER = "OB55"
     GAME_VERSION = "1.132.21"
@@ -55,6 +63,7 @@ class Config:
     GA_SV = "1794926872"
     UNITY_VERSION = "2018.4.12f1"
 
+    # Garena & Free Fire API এন্ডপয়েন্টসমূহ
     URL_GUEST_REGISTER = "https://100067.connect.garena.com/api/v2/oauth/guest:register"
     URL_TOKEN_GRANT = "https://100067.connect.garena.com/api/v2/oauth/guest/token:grant"
     URL_MAJOR_LOGIN = "https://loginbp.ppmainecoonghj.com/MajorLogin"
@@ -62,18 +71,19 @@ class Config:
     URL_NEWBIE_CHOICE = "https://loginbp.ppmainecoonghj.com/ChooseNewbieChoice"
     URL_GETLOGIN_IND = "https://clientbp.freefireind.in/GetLoginData"
 
+    # সার্ভার রিজিয়ন অনুযায়ী ডিফল্ট ভাষা কোড
     REGION_LANG = {
         "BD": "bn", "IND": "hi", "PK": "ur", "SG": "en", "ID": "id",
         "ME": "ar", "CIS": "ru", "TH": "th", "EU": "en", "US": "en",
         "SAC": "es", "LK": "en", "VN": "vi", "BR": "pt", "NA": "en"
     }
 
-    BRAND = "JXE"
-    PASSWORD_PREFIX = "JXE"
-    NICK_PREFIX = "JXE"
+    BRAND = "FTC"
+    PASSWORD_PREFIX = "FTC"
+    NICK_PREFIX = "FTC"
 
 
-# Regional IP pools for authentic MajorLogin registration
+# রিজিয়ন অনুযায়ী র‍্যান্ডম IP পুল (অথেনটিক MajorLogin রিকোয়েস্টের জন্য)
 REGIONAL_IPS = {
     "BD": ["103.145.210.140", "103.191.178.178", "103.191.179.228", "103.205.180.12", "103.108.144.50"],
     "IND": ["103.212.144.10", "49.36.128.45", "106.51.72.18", "117.211.89.20"],
@@ -83,6 +93,7 @@ REGIONAL_IPS = {
     "PK": ["110.37.224.15", "182.185.120.25"],
 }
 
+# রিজিয়ন অনুযায়ী শহর ও স্টেট কোড
 REGIONAL_AREAS = {
     "BD": [("Dhaka", "A"), ("Chittagong", "B"), ("Rajshahi", "C"), ("Sylhet", "E"), ("Khulna", "D")],
     "IND": [("Mumbai", "A"), ("Delhi", "B"), ("Bangalore", "C"), ("Kolkata", "D")],
@@ -92,6 +103,7 @@ REGIONAL_AREAS = {
     "PK": [("Karachi", "A"), ("Lahore", "B"), ("Islamabad", "C")],
 }
 
+# ডামি অ্যান্ড্রয়েড ডিভাইস প্রোফাইলের তালিকা (মডেল, OS, GPU Renderer, OpenGL ভার্সন)
 DEVICES = [
     ("Asus ASUS_AI2501_B", "Android OS 12 / API-31 (SP1A.210812.016.C2)", "Adreno (TM) 640", "OpenGL ES 3.2"),
     ("Redmi Note 12 Pro", "Android OS 13 / API-33 (TP1A.220624.014)", "Adreno (TM) 618", "OpenGL ES 3.2"),
@@ -102,6 +114,7 @@ DEVICES = [
     ("Poco M4 Pro 5G", "Android OS 12 / API-31 (SP1A.210812.016)", "Mali-G57 MC2", "OpenGL ES 3.2"),
 ]
 
+# Garena MSDK User-Agent পুল
 USER_AGENTS = [
     "GarenaMSDK/4.0.44(Redmi Note 12 Pro;Android 13;bn;BD;app 1.132.21 2019121229;)",
     "GarenaMSDK/4.0.44(Samsung SM-M135F;Android 13;bn;BD;app 1.132.21 2019121229;)",
@@ -110,6 +123,8 @@ USER_AGENTS = [
     "GarenaMSDK/4.0.44(OnePlus CPH2411;Android 13;en;BD;app 1.132.21 2019121229;)",
 ]
 
+# [ডিকোডেড] FIELD_22: এর শুরুতে রয়েছে "47475245" (ASCII: "GGRE")।
+# এটি MajorRegister-এ পাঠানো গেম ক্লায়েন্ট/অ্যান্টি-চিট ভেরিফিকেশন বাইনারি ব্লব।
 FIELD_22 = bytes.fromhex(
     "47475245010101006d020000b260ee08e1f86b4c57f9c70f86bba26ed5d1436bcf52e142db3249d905eded757764991ca31a8373cdd26eab"
     "91b80f3f1f6f262f4f10b895d7b6937ddba30a27197453890e9da49373f736c679b8254e2f8e1623e91084a5fdd5374fe478ff99e010834553fddeb"
@@ -124,18 +139,38 @@ FIELD_22 = bytes.fromhex(
     "40aca3fc180926d75d4a004d3dff21eb4ea1e8c86e6c9627248eff953e1d192d5c8efc006a7e512388ef2ebdb72ee3ad42d719f28e8f994e12ebf4c"
     "79f2ffe3abd7408ccd2236a7b89b2606247a732c10c4"
 )
-KEYSTREAM = bytes([0x30,0x30,0x30,0x32,0x30,0x31,0x37,0x30,0x30,0x30,0x30,0x30,0x32,0x30,0x31,0x37,0x30,0x30,0x30,0x30,0x30,0x32,0x30,0x31,0x37,0x30,0x30,0x30,0x30,0x30,0x32,0x30])
 
+# [ডিকোডেড] KEYSTREAM (ASCII) = "00020170000020170000020170000020" (৩২ বাইট)
+# MajorRegister-এর ফিল্ড ১৪ তৈরি করতে open_id-এর প্রতিটি ক্যারেক্টারের সাথে এটি XOR করা হয়।
+KEYSTREAM = bytes([
+    0x30, 0x30, 0x30, 0x32, 0x30, 0x31, 0x37, 0x30,
+    0x30, 0x30, 0x30, 0x30, 0x32, 0x30, 0x31, 0x37,
+    0x30, 0x30, 0x30, 0x30, 0x30, 0x32, 0x30, 0x31,
+    0x37, 0x30, 0x30, 0x30, 0x30, 0x30, 0x32, 0x30
+])
+
+# ভার্সন ও সিগনেচার ক্যাশ
 _VERSION_CONFIG_CACHE: Dict[str, Tuple[str, str, str, str, str]] = {}
 _VERCFG_SIGN_CACHE: Dict[str, str] = {}
 DEFAULT_VERCFG_SIGN = "1.ca0297f5195a4bdf"
 
 
 def now_str() -> str:
+    """বর্তমান লোকাল তারিখ ও সময় স্ট্রিং রিটার্ন করে।"""
     return datetime.now().strftime("%Y-%m-%d %H:%M:%S")
 
 
+def _normalize_ftc_prefix(prefix: Optional[str]) -> str:
+    """যেকোনো JXE বা ফাঁকা প্রিফিক্সকে স্বয়ংক্রিয়ভাবে FTC প্রিফিক্সে রূপান্তর করে।"""
+    clean = (prefix or "FTC").strip().rstrip("_")
+    if not clean or clean.upper() == "JXE":
+        return "FTC"
+    return clean
+
+
+# ==================== PROTOBUF এনকোড ও ডিকোড ফাংশন ====================
 def encode_varint(n: int) -> bytes:
+    """একটি ইন্টিজারকে Protobuf Varint বাইট ফরম্যাটে রূপান্তর করে।"""
     if n < 0:
         return b""
     res = bytearray()
@@ -151,6 +186,7 @@ def encode_varint(n: int) -> bytes:
 
 
 def decode_varint(data: bytes, offset: int) -> Tuple[Optional[int], int]:
+    """বাইট ডেটা থেকে নির্ধারিত offset-এ Protobuf Varint ডিকোড করে।"""
     result = 0
     shift = 0
     while offset < len(data):
@@ -166,6 +202,7 @@ def decode_varint(data: bytes, offset: int) -> Tuple[Optional[int], int]:
 
 
 def decode_protobuf_dict(data: bytes) -> dict:
+    """Protobuf বাইনারি ডেটা পার্স করে ফিল্ড নম্বর অনুযায়ী ডিকশনারি রিটার্ন করে।"""
     result: Dict[str, Any] = {}
     offset = 0
     while offset < len(data):
@@ -174,10 +211,10 @@ def decode_protobuf_dict(data: bytes) -> dict:
             break
         wire_type = tag & 0x07
         field_num = str(tag >> 3)
-        if wire_type == 0:
+        if wire_type == 0:  # Varint (ইন্টিজার)
             val, offset = decode_varint(data, offset)
             result[field_num] = {"type": "int", "data": val}
-        elif wire_type == 2:
+        elif wire_type == 2:  # Length-delimited (স্ট্রিং বা বাইটস)
             length, offset = decode_varint(data, offset)
             if length is None or offset + length > len(data):
                 break
@@ -193,6 +230,7 @@ def decode_protobuf_dict(data: bytes) -> dict:
 
 
 def create_proto(fields: Dict[Any, Any]) -> bytes:
+    """পাইথন dict থেকে সরাসরি Protobuf বাইনারি মেসেজ তৈরি করে।"""
     buf = bytearray()
     for fn in sorted(int(k) for k in fields.keys()):
         value = fields[fn] if fn in fields else fields.get(str(fn))
@@ -220,11 +258,15 @@ def create_proto(fields: Dict[Any, Any]) -> bytes:
             buf.extend(sub)
     return bytes(buf)
 
+
+# লগইন পেলোডের ফিল্ড ১০২-এর প্রি-বিল্ট সাব-মেসেজ
 _FIELD_102_BYTES = create_proto({8: 3602980918476556118})
-DEVICES_FILE = os.path.join(CURRENT_DIR, "devices.json")
+DEVICES_FILE = os.path.join(DATA_DIR, "devices.json")
 _FILE_LOCK = threading.Lock()
 
+
 def _save_device_entry(uid_key: str, device_id: str, client_ip: str, dev_tuple: Optional[Tuple[str, str, str, str]] = None) -> None:
+    """তৈরি করা অ্যাকাউন্টের জন্য ডিভাইস ও IP তথ্য devices.json-এ সংরক্ষণ করে।"""
     model, sys_sw, gpu_r, gpu_v = dev_tuple or random.choice(DEVICES)
     brand = model.split()[0] if model else "Xiaomi"
     with _FILE_LOCK:
@@ -252,18 +294,24 @@ def _save_device_entry(uid_key: str, device_id: str, client_ip: str, dev_tuple: 
             pass
 
 
-def generate_random_name(prefix: str = "JXE") -> str:
-    clean_pfx = (prefix or "JXE").strip().rstrip("_")
+def generate_random_name(prefix: str = "FTC") -> str:
+    """সবসময় FTC_A9K2P ফরম্যাটে র‍্যান্ডম ইন-গেম নাম তৈরি করে।"""
+    clean_pfx = _normalize_ftc_prefix(prefix)
     chars = string.ascii_uppercase + string.digits
     suffix = "".join(random.choices(chars, k=5))
     return f"{clean_pfx}_{suffix}"
 
 
 def generate_password() -> str:
+    """SHA-256 হ্যাশ দিয়ে শক্তিশালী ৬৪-ক্যারেক্টারের পাসওয়ার্ড তৈরি করে।"""
     return hashlib.sha256((str(uuid.uuid4()) + str(time.time())).encode()).hexdigest().upper()
 
 
 def fetch_version_config(region: str = "BD", session: Optional[requests.Session] = None) -> Tuple[str, str, str, str, str]:
+    """
+    Play Store ও Free Fire ভার্সন সার্ভার থেকে লেটেস্ট:
+    (release_version, remote_version, server_url, gop_url, app_version) সংগ্রহ করে।
+    """
     reg = region.upper()
     if reg in _VERSION_CONFIG_CACHE:
         return _VERSION_CONFIG_CACHE[reg]
@@ -271,8 +319,12 @@ def fetch_version_config(region: str = "BD", session: Optional[requests.Session]
     app_version = "1.134.1"
     s = session or requests.Session()
     try:
-        ps = s.get("https://play.google.com/store/apps/details?id=com.dts.freefireth&hl=en&gl=US",
-                   headers={"User-Agent": "Mozilla/5.0"}, timeout=5, verify=False)
+        ps = s.get(
+            "https://play.google.com/store/apps/details?id=com.dts.freefireth&hl=en&gl=US",
+            headers={"User-Agent": "Mozilla/5.0"},
+            timeout=5,
+            verify=False,
+        )
         if ps.status_code == 200:
             matches = re.findall(r'\[\[\["(\d+\.\d+\.\d+)"\]\]', ps.text)
             if matches:
@@ -281,6 +333,7 @@ def fetch_version_config(region: str = "BD", session: Optional[requests.Session]
                     app_version = best
     except Exception:
         pass
+
     lang = Config.REGION_LANG.get(reg, "en")
     url = (
         f"https://version.ggwhitehawk.com/live/ver.php?version={app_version}"
@@ -307,6 +360,7 @@ def fetch_version_config(region: str = "BD", session: Optional[requests.Session]
     return res
 
 
+# ডিফল্ট ক্লায়েন্ট ডিভাইস প্রোফাইল (MajorLogin ও GetLoginData-তে ব্যবহৃত Protobuf ফিল্ডসমূহ)
 _REAL_CLIENT_PROFILE = {
     8:  "Android OS 10 / API-29 (QQ3A.200805.001/135998ea76)",
     9:  "Handheld",
@@ -340,11 +394,16 @@ _REAL_CLIENT_PROFILE = {
     107: DEFAULT_VERCFG_SIGN,
 }
 
+
 def build_login_and_data_payloads(
     access_token: str, open_id: str, platform: Any, game_version: str,
     lang_code: str = "en", region: str = "BD", client_ip: Optional[str] = None,
     device_id: Optional[str] = None, device_profile: Optional[Dict[str, Any]] = None
 ) -> Tuple[bytes, bytes]:
+    """
+    MajorLogin এবং GetLoginData-এর জন্য AES-CBC এনক্রিপ্টেড Protobuf পেলোড তৈরি করে।
+    রিটার্ন: (encrypted_major_login, encrypted_get_login_data)
+    """
     device_id = device_id or f"Google|{uuid.uuid4()}"
     plat_str = str(platform)
     plat_int = int(platform) if str(platform).isdigit() else 4
@@ -360,11 +419,13 @@ def build_login_and_data_payloads(
     major_login[90] = area_city
     major_login[91] = area_state
     major_login[107] = _VERCFG_SIGN_CACHE.get(reg_upper, DEFAULT_VERCFG_SIGN)
+
     if isinstance(device_profile, dict):
         if device_profile.get("system_software"): major_login[8] = str(device_profile["system_software"])
         if device_profile.get("gpu_renderer"): major_login[17] = str(device_profile["gpu_renderer"])
         if device_profile.get("gpu_version"): major_login[18] = str(device_profile["gpu_version"])
         if device_profile.get("model"): major_login[25] = str(device_profile["model"])
+
     major_login.update({
         3:   now_str_val,
         4:   "free fire",
@@ -413,11 +474,13 @@ def build_login_and_data_payloads(
     return enc_ml, enc_ld
 
 
+# ==================== Garena & Free Fire API ক্লায়েন্ট ====================
 class GarenaClient:
     def __init__(self, session: Optional[requests.Session] = None):
         self.session = session or requests.Session()
 
     def register_account(self, password: str, gop_url: str, app_version: str, retries: int = 3) -> Optional[int]:
+        """ধাপ ১: Garena OAuth-এ নতুন গেস্ট অ্যাকাউন্ট (UID) রেজিস্টার করে।"""
         url = Config.URL_GUEST_REGISTER
         headers = {
             "Accept": "application/json",
@@ -449,6 +512,7 @@ class GarenaClient:
         return None
 
     def grant_token(self, uid: int, password: str, gop_url: str, app_version: str, retries: int = 3) -> Optional[Dict[str, Any]]:
+        """ধাপ ২: UID ও Password দিয়ে OAuth open_id এবং access_token নেয়।"""
         url = Config.URL_TOKEN_GRANT
         headers = {
             "Accept": "application/json",
@@ -478,6 +542,7 @@ class GarenaClient:
         return None
 
     def major_register(self, release_v: str, access_token: str, open_id: str, name: str, game_version: str, login_url: str, lang: str = "en") -> bool:
+        """ধাপ ৩: ইন-গেম প্রোফাইল ও নাম (FTC_XXXXX) রেজিস্টার করে।"""
         url = f"{login_url.rstrip('/')}/MajorRegister"
         field14 = bytes(ord(c) ^ KEYSTREAM[i % 32] for i, c in enumerate(open_id))
         fields = {
@@ -520,6 +585,7 @@ class GarenaClient:
         return False
 
     def major_login(self, payload: bytes, login_url: str, release_version: str, retries: int = 3) -> Optional[Dict[str, Any]]:
+        """ধাপ ৪: /MajorLogin-এ রিকোয়েস্ট পাঠিয়ে JWT টোকেন (ফিল্ড 8) ও গেম সার্ভার URL (ফিল্ড 10) নেয়।"""
         url = f"{login_url.rstrip('/')}/MajorLogin"
         hdrs = {
             "Host": "loginbp.ppmainecoonghj.com",
@@ -540,6 +606,7 @@ class GarenaClient:
                     continue
                 if b"Protection Bypass" in resp.content or b"account banned" in resp.content.lower():
                     return None
+
                 best = None
                 best_score = -1
                 best_off = 0
@@ -569,6 +636,7 @@ class GarenaClient:
         return None
 
     def choose_region(self, region: str, jwt_token: str, login_url: str, release_version: str) -> bool:
+        """নতুন অ্যাকাউন্টের জন্য গেম সার্ভার রিজিয়ন (যেমন BD) সিলেক্ট করে।"""
         region_code = region.upper()
         url = f"{login_url.rstrip('/')}/ChooseRegion"
         proto = create_proto({1: region_code})
@@ -592,6 +660,7 @@ class GarenaClient:
             return False
 
     def choose_newbie_choice(self, access_token: str, jwt_token: str, login_url: str, release_version: str) -> bool:
+        """নতুন অ্যাকাউন্টের টিউটোরিয়াল/বিগিনার চয়েস হ্যান্ডশেক সম্পন্ন করে।"""
         auth_token = jwt_token or access_token
         proto = create_proto({1: 1, 2: 1, 3: 1})
         cipher = AES.new(Config.AES_KEY, AES.MODE_CBC, Config.AES_IV)
@@ -615,6 +684,7 @@ class GarenaClient:
             return False
 
     def get_login_data(self, payload: bytes, jwt_token: str, server_url: str, release_version: str) -> Optional[Dict[str, Any]]:
+        """/GetLoginData কল করে অ্যাকাউন্টের লেভেল, EXP, নাম এবং TCP/UDP সার্ভার অ্যাড্রেস নেয়।"""
         base = server_url.rstrip("/")
         url = f"{base}/GetLoginData"
         hdrs = {
@@ -646,6 +716,7 @@ class GarenaClient:
 
 
 def _save_account_record(data: Dict[str, Any], output_filename: Optional[str] = None) -> None:
+    """তৈরি হওয়া অ্যাকাউন্ট রেকর্ড (ডুপ্লিকেট বাদ দিয়ে) accounts.json ফাইলে সেভ করে।"""
     filename = output_filename or Config.ACCOUNTS_FILE
     with _FILE_LOCK:
         existing = []
@@ -657,7 +728,6 @@ def _save_account_record(data: Dict[str, Any], output_filename: Optional[str] = 
                         existing = content
             except Exception:
                 existing = []
-        # Deduplicate by uid
         for acc in existing:
             if str(acc.get("uid")) == str(data.get("uid")):
                 return
@@ -671,22 +741,24 @@ def _save_account_record(data: Dict[str, Any], output_filename: Optional[str] = 
             pass
 
 
+# ==================== অ্যাকাউন্ট জেনারেটর ক্লাস ====================
 class AccountGenerator:
     @classmethod
     def create_one(
         cls,
         region: str = "BD",
-        prefix: str = "JXE",
+        prefix: str = "FTC",
         session: Optional[requests.Session] = None,
         custom_password: Optional[str] = None,
         output_filename: Optional[str] = None,
         active_mode: bool = True,
     ) -> Optional[Dict[str, Any]]:
         """
-        Creates one Free Fire Guest account.
-        Defaults to Active mode (active_mode=True) for full OB55 in-game initialization.
+        একটি সম্পূর্ণ Free Fire Guest অ্যাকাউন্ট তৈরি করে (সবসময় FTC_ প্রিফিক্সসহ)।
+        active_mode=True হলে ইন-গেম অ্যাক্টিভেশন (Level 2, 48 EXP) সম্পন্ন করে।
         """
         api = GarenaClient(session)
+        effective_prefix = _normalize_ftc_prefix(prefix)
 
         def _gd(rj, k):
             if not rj:
@@ -707,12 +779,12 @@ class AccountGenerator:
             try:
                 password = custom_password or generate_password()
 
-                # 1. Guest Registration
+                # ১. গেস্ট রেজিস্ট্রেশন (UID তৈরি)
                 uid = api.register_account(password, gop_url, app_version)
                 if not uid:
                     continue
 
-                # 2. Token Grant
+                # ২. OAuth টোকেন সংগ্রহ (open_id ও access_token)
                 tok = api.grant_token(uid, password, gop_url, app_version)
                 if not tok:
                     continue
@@ -732,17 +804,17 @@ class AccountGenerator:
                 _save_device_entry(uid, device_id, client_ip, dev_tuple=dev_tuple)
                 _save_device_entry(open_id, device_id, client_ip, dev_tuple=dev_tuple)
 
-                # 3. Payloads & MajorRegister
+                # ৩. লগইন পেলোড তৈরি ও MajorRegister (ইন-গেম নাম FTC_XXXXX সেট)
                 major_payload, login_payload = build_login_and_data_payloads(
                     access_token, open_id, platform, game_version, lang, region, client_ip, device_id=device_id, device_profile=dev_prof
                 )
 
-                nick = generate_random_name(prefix)
+                nick = generate_random_name(effective_prefix)
                 mreg_ok = api.major_register(release_v, access_token, open_id, nick, game_version, login_url, lang)
                 if not mreg_ok:
                     continue
 
-                # 4. MajorLogin
+                # ৪. MajorLogin (JWT টোকেন ও সার্ভার URL সংগ্রহ)
                 res_json = None
                 for _login_att in range(3):
                     mp, lp = build_login_and_data_payloads(
@@ -765,7 +837,6 @@ class AccountGenerator:
                 if not jwt_token:
                     continue
 
-                # Region selection if server_url not yet returned
                 if not server_url_raw:
                     api.choose_region(region, jwt_token, login_url, release_v)
                     for _login_att2 in range(3):
@@ -788,6 +859,7 @@ class AccountGenerator:
                 if region.upper() == "IND" and ("client.ind.freefiremobile.com" in str(server_url_raw) or "ppmainecoonghj.com" in str(server_url_raw)):
                     server_url_raw = "https://clientbp.freefireind.in"
 
+                # ৫. সার্ভার টাইম ও সেশন-ভিত্তিক AES Key (ফিল্ড 22) এবং IV (ফিল্ড 23) এক্সট্র্যাক্ট করা
                 server_time = _gd(res_json, 21)
                 aes_ak = _gd(res_json, 22)
                 iv_i = _gd(res_json, 23)
@@ -798,22 +870,30 @@ class AccountGenerator:
                         _rf = {}
                         while _off < len(_raw):
                             _tag, _off = decode_varint(_raw, _off)
-                            if _tag is None: break
+                            if _tag is None:
+                                break
                             _fn, _wt = _tag >> 3, _tag & 7
-                            if _wt == 0: _, _off = decode_varint(_raw, _off)
+                            if _wt == 0:
+                                _, _off = decode_varint(_raw, _off)
                             elif _wt == 2:
                                 _ln, _off = decode_varint(_raw, _off)
-                                if _ln is None or _off + _ln > len(_raw): break
-                                _rf[_fn] = _raw[_off:_off + _ln]; _off += _ln
-                            elif _wt == 1: _off += 8
-                            elif _wt == 5: _off += 4
-                            else: break
+                                if _ln is None or _off + _ln > len(_raw):
+                                    break
+                                _rf[_fn] = _raw[_off:_off + _ln]
+                                _off += _ln
+                            elif _wt == 1:
+                                _off += 8
+                            elif _wt == 5:
+                                _off += 4
+                            else:
+                                break
                         if isinstance(_rf.get(22), (bytes, bytearray)) and len(_rf[22]) == 16:
                             aes_ak = _rf[22]
                         if isinstance(_rf.get(23), (bytes, bytearray)) and len(_rf[23]) == 16:
                             iv_i = _rf[23]
                     except Exception:
                         pass
+
                 ak_hex = (aes_ak.hex() if isinstance(aes_ak, (bytes, bytearray)) else (str(aes_ak).encode("latin1").hex() if isinstance(aes_ak, str) and len(aes_ak) == 16 else (str(aes_ak) if aes_ak else "")))
                 iv_hex = (iv_i.hex() if isinstance(iv_i, (bytes, bytearray)) else (str(iv_i).encode("latin1").hex() if isinstance(iv_i, str) and len(iv_i) == 16 else (str(iv_i) if iv_i else "")))
                 st_val = int(server_time) if (server_time and str(server_time).isdigit()) else int(time.time())
@@ -824,7 +904,7 @@ class AccountGenerator:
                 info_addrs = "" if region.upper() == "IND" else "202.81.106.13:39801"
 
                 if active_mode:
-                    # In-Game Activation Handshake (GetLoginData)
+                    # ৬. ইন-গেম অ্যাক্টিভেশন হ্যান্ডশেক (GetLoginData + ChooseNewbieChoice)
                     try:
                         ld_data = api.get_login_data(login_payload, jwt_token, server_url_raw, release_v)
                         if ld_data:
@@ -833,7 +913,10 @@ class AccountGenerator:
                                 return v if v is not None else d
                             level = int(_gf(6, 2) or 2)
                             exp = int(_gf(7, 48) or 48)
-                            nick = _gf(4, nick) or nick
+                            ld_nick = _gf(4, nick) or nick
+                            if str(ld_nick).upper().startswith("JXE_"):
+                                ld_nick = "FTC_" + str(ld_nick)[4:]
+                            nick = ld_nick
                             func_addrs = _gf(14, func_addrs) or func_addrs
                             info_addrs = _gf(32, info_addrs) or info_addrs
                             acc_id_ld = _gf(1)
@@ -846,7 +929,6 @@ class AccountGenerator:
                         level = 2
                         exp = 48
 
-                    # Newbie Choice Handshake
                     try:
                         api.choose_newbie_choice(access_token, jwt_token, login_url, release_v)
                     except Exception:
@@ -915,15 +997,14 @@ class AccountGenerator:
         cls,
         count: int = 4,
         region: str = "BD",
-        prefix: str = "JXE",
+        prefix: str = "FTC",
         active_mode: bool = True,
         callback=None,
     ) -> List[Dict[str, Any]]:
-        """
-        Generate multiple accounts concurrently (Default: 4 accounts, JXE prefix, Active mode).
-        """
+        """একসাথে একাধিক (ডিফল্ট ৪টি) FTC_ অ্যাকাউন্ট মাল্টি-থ্রেডিংয়ে তৈরি করে।"""
         results: List[Dict[str, Any]] = []
         cb_lock = threading.Lock()
+        effective_prefix = _normalize_ftc_prefix(prefix)
 
         def _emit(msg: str):
             if callback:
@@ -931,16 +1012,16 @@ class AccountGenerator:
                     callback(msg)
 
         mode_label = "Active" if active_mode else "Non-Active"
-        _emit(f"Initializing JXE {mode_label} Guest Generation ({count} accounts, Region: {region})...")
+        _emit(f"Initializing FTC {mode_label} Guest Generation ({count} accounts, Region: {region})...")
 
         def _worker(idx: int) -> Optional[Dict[str, Any]]:
-            _emit(f"[Account {idx}/{count}] Generating guest credentials ({prefix}_)...")
-            acc = cls.create_one(region=region, prefix=prefix, active_mode=active_mode)
+            _emit(f"[Account {idx}/{count}] Generating guest credentials ({effective_prefix}_)...")
+            acc = cls.create_one(region=region, prefix=effective_prefix, active_mode=active_mode)
             if acc:
                 _emit(f"[OK] [Account {idx}/{count}] Created: {acc.get('name')} | UID: {acc.get('uid')} | Status: {acc.get('status')}")
                 return acc
             _emit(f"[WARN] [Account {idx}/{count}] Generation failed, retrying...")
-            retry_acc = cls.create_one(region=region, prefix=prefix, active_mode=active_mode)
+            retry_acc = cls.create_one(region=region, prefix=effective_prefix, active_mode=active_mode)
             if retry_acc:
                 _emit(f"[OK] [Account {idx}/{count}] Created: {retry_acc.get('name')} | UID: {retry_acc.get('uid')}")
                 return retry_acc
@@ -957,17 +1038,17 @@ class AccountGenerator:
                 except Exception:
                     pass
 
-        _emit(f"Generated {len(results)}/{count} JXE accounts successfully.")
+        _emit(f"Generated {len(results)}/{count} FTC accounts successfully.")
         return results
 
 
 if __name__ == "__main__":
     print("=" * 60)
-    print("  JXE BR RANK GLORY — GUEST ACCOUNT GENERATOR")
+    print("  FTC BR RANK GLORY — GUEST ACCOUNT GENERATOR")
     print("=" * 60)
     def _print_cb(msg):
         print(f"[*] {msg}")
-    res = AccountGenerator.generate_batch(count=4, region="BD", prefix="JXE", callback=_print_cb)
+    res = AccountGenerator.generate_batch(count=4, region="BD", prefix="FTC", callback=_print_cb)
     print(f"\nCompleted! Generated {len(res)} accounts.")
     for r in res:
         print(f"UID: {r['uid']} | Password: {r['password']} | Name: {r['name']}")
