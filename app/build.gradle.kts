@@ -1,3 +1,5 @@
+import java.util.Properties
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
@@ -18,7 +20,7 @@ android {
         val firebaseDbUrl = (System.getenv("FTC_FIREBASE_DB_URL") ?: "").trim().ifEmpty {
             "https://ftc-glory-default-rtdb.firebaseio.com"
         }
-        val firebaseProps = java.util.Properties().apply {
+        val firebaseProps = Properties().apply {
             val propsFile = rootProject.file("firebase.properties")
             if (propsFile.exists()) propsFile.inputStream().use { load(it) }
         }
