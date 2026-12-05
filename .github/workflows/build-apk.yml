@@ -21,6 +21,15 @@ jobs:
           distribution: temurin
           java-version: '17'
 
+      - name: Set up Python 3.11 for Chaquopy
+        id: setup-python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Verify build Python
+        run: python --version
+
       - name: Set up Gradle 8.7
         uses: gradle/actions/setup-gradle@v4
         with:
@@ -28,6 +37,7 @@ jobs:
 
       - name: Build debug APK
         env:
+          CHAQUOPY_BUILD_PYTHON: ${{ steps.setup-python.outputs.python-path }}
           FTC_FIREBASE_API_KEY: ${{ secrets.FTC_FIREBASE_API_KEY }}
           FTC_FIREBASE_ADMIN_EMAIL: ${{ vars.FTC_FIREBASE_ADMIN_EMAIL }}
           FTC_FIREBASE_DB_URL: ${{ vars.FTC_FIREBASE_DB_URL }}
