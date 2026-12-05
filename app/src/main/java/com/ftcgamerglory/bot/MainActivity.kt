@@ -249,6 +249,14 @@ class MainActivity : AppCompatActivity() {
                     return false
                 }
             }
+            setDownloadListener { url, _, _, _, _ ->
+                val safeUrl = FirebaseConfigManager.sanitizeExternalUrl(url, allowTelegramScheme = false)
+                if (safeUrl.isNotEmpty()) {
+                    openSafeExternalUrl(safeUrl, allowTelegramScheme = false)
+                } else {
+                    Toast.makeText(this@MainActivity, "Unsupported download link", Toast.LENGTH_SHORT).show()
+                }
+            }
         }
 
         mainColumn.addView(nativeTopBar)
