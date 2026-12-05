@@ -65,6 +65,11 @@ class BotForegroundService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        if (SecurityGuard.evaluateLocalSecurity(this).blocked) {
+            running.set(false)
+            stopSelf()
+            return
+        }
         createNotificationChannel()
         val notif = buildNotification("FTC GAMER GLORY premium bot — Running on port 20000")
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
@@ -76,6 +81,13 @@ class BotForegroundService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (SecurityGuard.evaluateLocalSecurity(this).blocked) {
+            running.set(false)
+            OverlayLogService.hide(this)
+            stopForeground(STOP_FOREGROUND_REMOVE)
+            stopSelf()
+            return START_NOT_STICKY
+        }
         when (intent?.action) {
             ACTION_STOP -> {
                 running.set(false)
@@ -105,6 +117,7 @@ class BotForegroundService : Service() {
     }
 
     private fun startPythonIfNeeded() {
+        if (SecurityGuard.evaluateLocalSecurity(this).blocked) return
         if (!running.compareAndSet(false, true)) return
 
         Thread({

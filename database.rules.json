@@ -2,7 +2,7 @@
   "rules": {
     "appConfig": {
       ".read": true,
-      ".write": false,
+      ".write": "auth != null && auth.token.email === 'smd691802@gmail.com'",
       ".validate": "newData.hasChildren(['enabled', 'title', 'message', 'channelUrl', 'updateUrl'])",
       "enabled": {
         ".validate": "newData.isBoolean()"
@@ -21,6 +21,14 @@
       },
       "$other": {
         ".validate": false
+      }
+    },
+    "blocked_devices": {
+      ".read": "auth != null && auth.token.email === 'YOUR_ADMIN_EMAIL_HERE'",
+      ".write": "auth != null && auth.token.email === 'YOUR_ADMIN_EMAIL_HERE'",
+      "$deviceId": {
+        ".read": true,
+        ".write": false
       }
     },
     "$other": {

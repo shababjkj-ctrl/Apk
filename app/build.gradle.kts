@@ -18,6 +18,14 @@ android {
         val firebaseDbUrl = (System.getenv("FTC_FIREBASE_DB_URL") ?: "").trim().ifEmpty {
             "https://ftc-glory-default-rtdb.firebaseio.com"
         }
+        val firebaseProps = java.util.Properties().apply {
+            val propsFile = rootProject.file("firebase.properties")
+            if (propsFile.exists()) propsFile.inputStream().use { load(it) }
+        }
+        val firebaseApiKey = (System.getenv("FTC_FIREBASE_API_KEY") ?: firebaseProps.getProperty("apiKey", "")).trim()
+        val firebaseAdminEmail = (System.getenv("FTC_FIREBASE_ADMIN_EMAIL") ?: firebaseProps.getProperty("adminEmail", "")).trim()
+        buildConfigField("String", "FIREBASE_API_KEY", "\"${firebaseApiKey.replace("\"", "\\\"")}\"")
+        buildConfigField("String", "FIREBASE_ADMIN_EMAIL", "\"${firebaseAdminEmail.replace("\"", "\\\"")}\"")
         buildConfigField(
             "String",
             "FIREBASE_DB_URL",
@@ -29,6 +37,13 @@ android {
             "String",
             "ADMIN_BACKEND_URL",
             "\"${adminBackendUrl.replace("\"", "\\\"")}\""
+        )
+
+        val expectedSigSha256 = (System.getenv("FTC_EXPECTED_SIG_SHA256") ?: "").trim()
+        buildConfigField(
+            "String",
+            "EXPECTED_SIG_SHA256",
+            "\"${expectedSigSha256.replace("\"", "\\\"")}\""
         )
 
         ndk {
