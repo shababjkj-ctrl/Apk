@@ -411,18 +411,36 @@
           </div>
           <div class="form-row">
             <div class="field">
-              <label for="botCountSelect">Squad Size</label>
+              <label for="botCountSelect">Parallel Squads / Bots</label>
               <select id="botCountSelect">
-                <option value="4" selected>4 Bots (Full Squad)</option>
-                <option value="2">2 Bots</option>
-                <option value="1">1 Bot</option>
+                <option value="4" selected>4 Bots (1 Full Squad)</option>
+                <option value="8">8 Bots (2 Parallel Squads)</option>
+                <option value="12">12 Bots (3 Parallel Squads)</option>
+                <option value="16">16 Bots (4 Parallel Squads)</option>
+                <option value="20">20 Bots (5 Parallel Squads)</option>
+                <option value="2">2 Bots (Duo)</option>
+                <option value="1">1 Bot (Solo)</option>
               </select>
             </div>
             <div class="field" style="display:flex;align-items:flex-end;">
-              <button id="launchBtn" class="btn btn-gold" style="width:100%;height:44px;" type="submit">Deploy Squad Now</button>
+              <button id="launchBtn" class="btn btn-gold" style="width:100%;height:44px;" type="submit">Deploy Parallel Squads</button>
             </div>
           </div>
         </form>
+        <div class="form-row" style="margin-top:12px;margin-bottom:0;padding-top:12px;border-top:1px solid var(--border);">
+          <div class="field">
+            <label for="parallelSpeedSelect">Parallel Matchmaking Engine (4/4 Squad Auto-Heal)</label>
+            <select id="parallelSpeedSelect">
+              <option value="0" selected>Unlimited Parallel · Ultra Fast Matches (15s/16s)</option>
+              <option value="48">Turbo Parallel · 48 Live Matches (15s/18s)</option>
+              <option value="24">High Parallel · 24 Live Matches (16s/20s)</option>
+              <option value="12">Balanced · 12 Live Matches (20s/24s)</option>
+            </select>
+          </div>
+          <div class="field" style="display:flex;align-items:flex-end;">
+            <button class="btn btn-emerald" style="width:100%;height:44px;" type="button" onclick="applyParallelSpeed()">Boost Matchmaking</button>
+          </div>
+        </div>
         <div id="progressBox" class="progress-box"></div>
       </div>
 
@@ -434,7 +452,7 @@
           <div class="form-row">
             <div class="field">
               <label for="couponInput">Coupon Code</label>
-              <input id="couponInput" type="text" placeholder="JXE-XXXX-XXXX" />
+              <input id="couponInput" type="text" placeholder="FTC-XXXX-XXXX" />
             </div>
             <div class="field" style="display:flex;align-items:flex-end;">
               <button class="btn btn-emerald" style="width:100%;height:44px;" type="submit">Redeem Credits</button>
@@ -805,9 +823,48 @@
 
     function closeModal(id) { document.getElementById(id).style.display = 'none'; }
 
+    async function loadParallelSpeed() {
+      try {
+        const res = await fetch('/api/parallel/settings');
+        const d = await res.json();
+        if (d.ok && typeof d.max_concurrent_matches !== 'undefined') {
+          const sel = document.getElementById('parallelSpeedSelect');
+          const val = String(d.max_concurrent_matches);
+          if ([...sel.options].some(o => o.value === val)) {
+            sel.value = val;
+          }
+        }
+      } catch (_) {}
+    }
+
+    async function applyParallelSpeed() {
+      const val = Number(document.getElementById('parallelSpeedSelect').value);
+      const idle = val === 0 || val >= 48 ? 15 : val >= 24 ? 16 : 20;
+      const search = val === 0 ? 16 : val >= 48 ? 18 : val >= 24 ? 20 : 24;
+      try {
+        const res = await fetch('/api/parallel/settings', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            max_concurrent_matches: val,
+            match_idle_timeout: idle,
+            match_search_timeout: search
+          })
+        });
+        const d = await res.json();
+        if (d.ok) {
+          showToast(val === 0 ? 'Ultra-Fast Unlimited Matchmaking + Auto-Heal Active!' : `Parallel Matchmaking boosted (${val} concurrent · ${search}s search)`);
+        } else {
+          showToast(d.error || 'Unable to apply parallel speed');
+        }
+      } catch (err) {
+        showToast('Error: ' + err.message);
+      }
+    }
+
     async function refreshAll() {
       await loadMe();
-      await Promise.all([loadNotices(), loadStatsAndTeams(), loadHistory()]);
+      await Promise.all([loadNotices(), loadStatsAndTeams(), loadHistory(), loadParallelSpeed()]);
     }
 
     refreshAll();
