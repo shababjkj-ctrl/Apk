@@ -60,14 +60,8 @@ class MainActivity : AppCompatActivity() {
     private lateinit var lockJoinBtn: Button
     private lateinit var lockDownloadBtn: Button
 
-    // Un-dismissible Anti-Tamper / Permanent Device ID Ban Screen
-    private lateinit var deviceBanOverlay: LinearLayout
-    private lateinit var deviceBanIdTv: TextView
-    private lateinit var deviceBanReasonTv: TextView
-
     private var activeConfig: FirebaseAppConfig = FirebaseAppConfig()
     private var isAppLocked: Boolean = false
-    private var isDeviceBlocked: Boolean = false
 
     // Discreet In-APK Firebase Admin Panel (in-memory Bearer token only; never stored on disk)
     private lateinit var adminModalOverlay: FrameLayout
@@ -100,7 +94,6 @@ class MainActivity : AppCompatActivity() {
 
     private val firebasePollRunnable = object : Runnable {
         override fun run() {
-            refreshSecurityAsync(manual = false)
             refreshFirebaseConfigAsync(manual = false)
             handler.postDelayed(this, FIREBASE_POLL_INTERVAL_MS)
         }
@@ -505,13 +498,11 @@ class MainActivity : AppCompatActivity() {
         updateLockOverlay.addView(lockCard)
 
         adminModalOverlay = buildFirebaseAdminModal()
-        deviceBanOverlay = buildDeviceBanOverlay()
 
         outerFrame.addView(mainColumn)
         outerFrame.addView(telegramGate)
         outerFrame.addView(updateLockOverlay)
         outerFrame.addView(adminModalOverlay)
-        outerFrame.addView(deviceBanOverlay)
         setContentView(outerFrame)
 
         webView.loadDataWithBaseURL(
@@ -530,25 +521,15 @@ class MainActivity : AppCompatActivity() {
         requestNotificationPermissionIfNeeded()
         updateOverlayButtonLabel()
 
-        // Enforce Anti-Tamper & Device Block synchronously BEFORE any bot startup
-        val localSecurity = SecurityGuard.evaluateLocalSecurity(this)
-        applyDeviceSecurityState(localSecurity)
+        // Apply cached Firebase config immediately
+        val cached = FirebaseConfigManager.getCachedConfig(this)
+        applyFirebaseConfig(cached)
 
-        // Apply cached Firebase config immediately if device is allowed
-        if (!isDeviceBlocked) {
-            val cached = FirebaseConfigManager.getCachedConfig(this)
-            applyFirebaseConfig(cached)
-        }
-
-        // Start polling Firebase Realtime Database & Security Blocklist every 45 seconds
+        // Start polling Firebase Realtime Database every 45 seconds
         handler.post(firebasePollRunnable)
 
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
-                if (isDeviceBlocked || deviceBanOverlay.visibility == View.VISIBLE) {
-                    finishAffinity()
-                    return
-                }
                 if (adminModalOverlay.visibility == View.VISIBLE) {
                     closeFirebaseAdminModal()
                     return
@@ -569,186 +550,8 @@ class MainActivity : AppCompatActivity() {
         })
     }
 
-    private fun buildDeviceBanOverlay(): LinearLayout {
-        val root = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER
-            visibility = View.GONE
-            setBackgroundColor(Color.parseColor("#FC04060B"))
-            setPadding(dp(24), dp(24), dp(24), dp(24))
-            layoutParams = FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.MATCH_PARENT,
-                FrameLayout.LayoutParams.MATCH_PARENT
-            )
-            setOnClickListener { }
-        }
-
-        val card = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER_HORIZONTAL
-            setPadding(dp(22), dp(26), dp(22), dp(22))
-            background = GradientDrawable().apply {
-                setColor(Color.parseColor("#0E131F"))
-                cornerRadius = dp(22).toFloat()
-                setStroke(dp(2), Color.parseColor("#EF4444"))
-            }
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            )
-        }
-
-        val badge = TextView(this).apply {
-            text = "SECURITY ALERT · DEVICE BLOCKED"
-            textSize = 11f
-            typeface = Typeface.DEFAULT_BOLD
-            setTextColor(Color.parseColor("#FCA5A5"))
-            setPadding(dp(14), dp(6), dp(14), dp(6))
-            background = GradientDrawable().apply {
-                setColor(Color.parseColor("#3B1219"))
-                cornerRadius = dp(20).toFloat()
-                setStroke(dp(1), Color.parseColor("#EF4444"))
-            }
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply {
-                bottomMargin = dp(14)
-            }
-        }
-
-        val heading = TextView(this).apply {
-            text = "Device Permanently Blocked"
-            textSize = 19f
-            typeface = Typeface.DEFAULT_BOLD
-            setTextColor(Color.parseColor("#EF4444"))
-            gravity = Gravity.CENTER
-        }
-
-        deviceBanReasonTv = TextView(this).apply {
-            text = "App tampering or unauthorized modification was detected on this device. All bot functions are disabled."
-            textSize = 13f
-            setTextColor(Color.parseColor("#E2E8F0"))
-            gravity = Gravity.CENTER
-            setPadding(0, dp(10), 0, dp(12))
-            setLineSpacing(dp(4).toFloat(), 1f)
-        }
-
-        deviceBanIdTv = TextView(this).apply {
-            text = "DEVICE ID: ..."
-            textSize = 11.5f
-            typeface = Typeface.MONOSPACE
-            setTextColor(Color.parseColor("#F59E0B"))
-            setPadding(dp(12), dp(8), dp(12), dp(8))
-            background = GradientDrawable().apply {
-                setColor(Color.parseColor("#07090F"))
-                cornerRadius = dp(10).toFloat()
-                setStroke(dp(1), Color.parseColor("#1E2840"))
-            }
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply {
-                bottomMargin = dp(16)
-            }
-            gravity = Gravity.CENTER
-        }
-
-        val uninstallBtn = Button(this).apply {
-            text = "Uninstall Blocked APK Now"
-            isAllCaps = false
-            setTextColor(Color.parseColor("#FFFFFF"))
-            typeface = Typeface.DEFAULT_BOLD
-            background = GradientDrawable().apply {
-                setColor(Color.parseColor("#EF4444"))
-                cornerRadius = dp(12).toFloat()
-            }
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                dp(48)
-            ).apply {
-                bottomMargin = dp(10)
-            }
-            setOnClickListener {
-                SecurityGuard.launchSystemUninstallPrompt(this@MainActivity)
-            }
-        }
-
-        val recheckBtn = Button(this).apply {
-            text = "Recheck Device Status"
-            isAllCaps = false
-            setTextColor(Color.parseColor("#CBD5E1"))
-            typeface = Typeface.DEFAULT_BOLD
-            background = GradientDrawable().apply {
-                setColor(Color.parseColor("#141B2D"))
-                cornerRadius = dp(12).toFloat()
-                setStroke(dp(1), Color.parseColor("#1E2840"))
-            }
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                dp(44)
-            )
-            setOnClickListener {
-                Toast.makeText(this@MainActivity, "Checking security status...", Toast.LENGTH_SHORT).show()
-                refreshSecurityAsync(manual = true)
-            }
-        }
-
-        card.addView(badge)
-        card.addView(heading)
-        card.addView(deviceBanReasonTv)
-        card.addView(deviceBanIdTv)
-        card.addView(uninstallBtn)
-        card.addView(recheckBtn)
-        root.addView(card)
-        return root
-    }
-
-    private fun refreshSecurityAsync(manual: Boolean) {
-        Thread {
-            val state = SecurityGuard.checkRemoteDeviceBan(applicationContext)
-            handler.post {
-                applyDeviceSecurityState(state)
-                if (manual && state.blocked) {
-                    Toast.makeText(
-                        this,
-                        "Device ID ${state.deviceId} is blocked (${state.reason})",
-                        Toast.LENGTH_SHORT
-                    ).show()
-                }
-            }
-        }.start()
-    }
-
-    private fun applyDeviceSecurityState(state: DeviceSecurityState) {
-        if (state.blocked) {
-            isDeviceBlocked = true
-            isAppLocked = true
-            deviceBanIdTv.text = "DEVICE ID: ${state.deviceId}"
-            deviceBanReasonTv.text =
-                "Unauthorized modification, hooking, or device ban detected (${state.reason}). Even after re-downloading, this device stays blocked."
-            deviceBanOverlay.visibility = View.VISIBLE
-            updateLockOverlay.visibility = View.GONE
-            telegramGate.visibility = View.GONE
-            adminModalOverlay.visibility = View.GONE
-            webView.onPause()
-            BotForegroundService.stop(this)
-            if (SecurityGuard.shouldAutoPromptUninstallOnce(this)) {
-                handler.postDelayed({
-                    if (!isFinishing && isDeviceBlocked) {
-                        SecurityGuard.launchSystemUninstallPrompt(this)
-                    }
-                }, 450L)
-            }
-        } else if (isDeviceBlocked && !state.activeTamperDetected) {
-            isDeviceBlocked = false
-            deviceBanOverlay.visibility = View.GONE
-            applyFirebaseConfig(activeConfig)
-        }
-    }
-
     private fun beginUnlockedStartupFlow() {
-        if (initialLaunchHandled || isAppLocked || isDeviceBlocked) return
+        if (initialLaunchHandled || isAppLocked) return
         initialLaunchHandled = true
         BotForegroundService.start(this)
         waitForServerAndLoad()
@@ -757,13 +560,10 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun refreshFirebaseConfigAsync(manual: Boolean) {
-        if (isDeviceBlocked) return
         Thread {
             val result = FirebaseConfigManager.fetchAppConfig(applicationContext)
             handler.post {
-                if (!isDeviceBlocked) {
-                    applyFirebaseConfig(result.config)
-                }
+                applyFirebaseConfig(result.config)
                 if (manual) {
                     when {
                         !result.ok -> Toast.makeText(
@@ -788,10 +588,6 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun applyFirebaseConfig(config: FirebaseAppConfig) {
-        if (isDeviceBlocked) {
-            BotForegroundService.stop(this)
-            return
-        }
         activeConfig = config
         gateSubTv.text = "Join our official Telegram channel first to unlock the bot:\n${config.channelUrl}"
 
@@ -856,7 +652,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun unlockTelegramGate() {
-        if (isAppLocked || isDeviceBlocked) return
+        if (isAppLocked) return
         telegramGateDismissed = true
         telegramGate.visibility = View.GONE
     }
@@ -864,11 +660,8 @@ class MainActivity : AppCompatActivity() {
     override fun onResume() {
         super.onResume()
         updateOverlayButtonLabel()
-        val localSecurity = SecurityGuard.evaluateLocalSecurity(this)
-        applyDeviceSecurityState(localSecurity)
-        refreshSecurityAsync(manual = false)
         refreshFirebaseConfigAsync(manual = false)
-        if (!isAppLocked && !isDeviceBlocked && awaitingTelegramReturn) {
+        if (!isAppLocked && awaitingTelegramReturn) {
             awaitingTelegramReturn = false
             unlockTelegramGate()
         }
@@ -1194,7 +987,6 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun openFirebaseAdminModal() {
-        if (isDeviceBlocked) return
         val savedBackend = FirebaseAdminClient.getSavedBackendUrl(this)
         if (adminBackendInput.text.isNullOrBlank() && savedBackend.isNotEmpty()) {
             adminBackendInput.setText(savedBackend)

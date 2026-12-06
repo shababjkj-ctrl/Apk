@@ -23,14 +23,6 @@
         ".validate": false
       }
     },
-    "blocked_devices": {
-      ".read": false,
-      ".write": false,
-      "$deviceId": {
-        ".read": true,
-        ".write": false
-      }
-    },
     "$other": {
       ".read": false,
       ".write": false

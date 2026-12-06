@@ -31,13 +31,6 @@ android {
             "\"${adminBackendUrl.replace("\"", "\\\"")}\""
         )
 
-        val expectedSigSha256 = (System.getenv("FTC_EXPECTED_SIG_SHA256") ?: "").trim()
-        buildConfigField(
-            "String",
-            "EXPECTED_SIG_SHA256",
-            "\"${expectedSigSha256.replace("\"", "\\\"")}\""
-        )
-
         ndk {
             abiFilters += listOf("arm64-v8a", "armeabi-v7a")
         }
