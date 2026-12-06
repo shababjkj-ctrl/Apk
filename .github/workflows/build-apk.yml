@@ -2,24 +2,26 @@ name: Build FTC GAMER GLORY APK
 
 on:
   push:
-    branches: [main, master]
+    branches:
+      - main
+      - master
+  pull_request:
   workflow_dispatch:
 
-permissions:
-  contents: read
-
 jobs:
-  build:
+  build-apk:
+    name: Build Android APK
     runs-on: ubuntu-latest
+
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Set up Java 17
+      - name: Set up JDK 17
         uses: actions/setup-java@v4
         with:
-          distribution: temurin
           java-version: '17'
+          distribution: 'temurin'
 
       - name: Set up Python 3.11 for Chaquopy
         id: setup-python
@@ -27,26 +29,57 @@ jobs:
         with:
           python-version: '3.11'
 
-      - name: Verify build Python
-        run: python --version
+      - name: Set up Android SDK (platform-tools & API 35)
+        shell: bash
+        run: |
+          SDK_DIR="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          if [ ! -d "$SDK_DIR" ]; then
+            SDK_DIR="/usr/local/lib/android/sdk"
+          fi
+          SDK_MANAGER=$(find "$SDK_DIR/cmdline-tools" -name sdkmanager -type f 2>/dev/null | sort -V | tail -n 1)
+          if [ -z "$SDK_MANAGER" ]; then
+            echo "ERROR: sdkmanager not found in $SDK_DIR/cmdline-tools"
+            exit 1
+          fi
+          echo "Using sdkmanager: $SDK_MANAGER"
+          yes | "$SDK_MANAGER" --licenses >/dev/null 2>&1 || true
+          "$SDK_MANAGER" "platform-tools" "platforms;android-35" "build-tools;35.0.0"
+          echo "ANDROID_HOME=$SDK_DIR" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK_DIR" >> "$GITHUB_ENV"
+          echo "$SDK_DIR/platform-tools" >> "$GITHUB_PATH"
 
-      - name: Set up Gradle 8.7
+      - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.7'
 
-      - name: Build debug APK
+      - name: Prepare Signing Fingerprint for Anti-Tamper Check
+        shell: bash
+        run: |
+          KEYSTORE_PATH="$HOME/.android/debug.keystore"
+          mkdir -p "$HOME/.android"
+          if [ ! -f "$KEYSTORE_PATH" ]; then
+            keytool -genkeypair -v -keystore "$KEYSTORE_PATH" -storepass android -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
+          fi
+          SIG_SHA256=$(keytool -list -v -keystore "$KEYSTORE_PATH" -alias androiddebugkey -storepass android 2>/dev/null | sed -n 's/.*SHA256:[[:space:]]*//p' | head -n1 | tr -d ':[:space:]' | tr '[:lower:]' '[:upper:]')
+          echo "FTC_EXPECTED_SIG_SHA256=$SIG_SHA256" >> "$GITHUB_ENV"
+
+      - name: Build Debug APK
         env:
           CHAQUOPY_BUILD_PYTHON: ${{ steps.setup-python.outputs.python-path }}
-          FTC_FIREBASE_API_KEY: ${{ secrets.FTC_FIREBASE_API_KEY }}
-          FTC_FIREBASE_ADMIN_EMAIL: ${{ vars.FTC_FIREBASE_ADMIN_EMAIL }}
-          FTC_FIREBASE_DB_URL: ${{ vars.FTC_FIREBASE_DB_URL }}
-        run: gradle --no-daemon :app:assembleDebug
+          FTC_FIREBASE_DB_URL: ${{ vars.FTC_FIREBASE_DB_URL || 'https://ftc-glory-default-rtdb.firebaseio.com' }}
+          FTC_ADMIN_BACKEND_URL: ${{ vars.FTC_ADMIN_BACKEND_URL || '' }}
+          FTC_EXPECTED_SIG_SHA256: ${{ env.FTC_EXPECTED_SIG_SHA256 }}
+        run: gradle assembleDebug --no-daemon --stacktrace
 
-      - name: Upload APK artifact
+      - name: Prepare named APK artifact
+        run: |
+          mkdir -p dist-apk
+          cp app/build/outputs/apk/debug/app-debug.apk "dist-apk/FTC-GAMER-GLORY-premium-bot.apk"
+
+      - name: Upload APK Artifact
         uses: actions/upload-artifact@v4
         with:
           name: FTC-GAMER-GLORY-premium-bot-apk
-          path: app/build/outputs/apk/debug/app-debug.apk
-          if-no-files-found: error
-          retention-days: 14
+          path: dist-apk/FTC-GAMER-GLORY-premium-bot.apk
+          retention-days: 30

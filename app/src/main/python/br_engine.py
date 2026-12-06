@@ -134,3 +134,32 @@ def I1I1I11III1l111(ll11I11IlllI11l, Il1II1lI1111lIl, IllllIl11ll=I1lIlIIIl1lI, 
             ll11I11IlllI11l.pop(lI11IIl1l1, None)
     IllllIl11ll(IIIIlIll1l1(Il1II1lI1111lIl, ll11I11IlllI11l.get(Il111llIlIlI, IIIIl1I11II), III1lI11111I), ll11I11IlllI11l)
 I1I1I11III1l111(I1IIl11l1l11I(), III1IlIlllI1Il1)
+
+def _sync_build_player_state_sync_2001(key_bytes, mask, msg_key, slot, pos, stick, move_input, vel, physx_state, physx_pose, facing, net_tick, counter_ms, ack_order=None):
+    body = bytearray()
+    # BD capture slot header: (1 << 24) | slot -> 81 80 80 08
+    body += _sync_uleb_encode((1 << 24) | int(slot))
+    for value in (*pos, *stick, *move_input, *vel):
+        body += _sync_zigzag_encode(int(round(value)))
+    body += _sync_uleb_encode(int(physx_state))
+    body += _sync_uleb_encode(int(physx_pose))
+    # 3-axis facing ULEB128 varint + 2x 0x00 bytes (CMD_2001_Data.json)
+    body += _sync_uleb_encode(float_to_u32(facing[0]))
+    body += _sync_uleb_encode(float_to_u32(facing[1]))
+    body += _sync_uleb_encode(float_to_u32(facing[2]))
+    body += b'\x00\x00'
+    body += _sync_uleb_encode(int(net_tick))
+    body += b'\x00\x00\x00'
+    body += _sync_uleb_encode(int(counter_ms))
+    k = key_bytes[0]
+    v80 = (k << 8 | k) & 65535
+    flags = 4 if ack_order is not None else 0
+    nr = _sync_layouts_from_mask(mask)[1]
+    hdr = bytearray([msg_key & 255, 0])
+    hdr += _sync_encode_header(nr, 0, MSG_PLAYER_STATE_SYNC, None, flags, len(body), k, v80)
+    if ack_order is not None:
+        a = (int(ack_order) & 65535 ^ v80) & 65535
+        hdr += bytes([a & 255, a >> 8, k])
+    packet = bytearray(hdr) + body
+    packet[1] = _sync_crc7_buff(0, memoryview(packet)[2:]) & 127
+    return bytes(packet)

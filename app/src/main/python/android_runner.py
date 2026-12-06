@@ -164,6 +164,42 @@ def start_bot_server(data_dir: str, log_callback=None):
             if hasattr(br_engine, attr):
                 setattr(br_engine, attr, os.path.join(data_dir, fname))
 
+        # Apply updated BD capture _sync_build_player_state_sync_2001 into br_engine namespace
+        try:
+            _patch_2001_src = """
+def _sync_build_player_state_sync_2001(key_bytes, mask, msg_key, slot, pos, stick, move_input, vel, physx_state, physx_pose, facing, net_tick, counter_ms, ack_order=None):
+    body = bytearray()
+    # BD capture slot header: (1 << 24) | slot -> 81 80 80 08
+    body += _sync_uleb_encode((1 << 24) | int(slot))
+    for value in (*pos, *stick, *move_input, *vel):
+        body += _sync_zigzag_encode(int(round(value)))
+    body += _sync_uleb_encode(int(physx_state))
+    body += _sync_uleb_encode(int(physx_pose))
+    # 3-axis facing ULEB128 varint + 2x 0x00 bytes (CMD_2001_Data.json)
+    body += _sync_uleb_encode(float_to_u32(facing[0]))
+    body += _sync_uleb_encode(float_to_u32(facing[1]))
+    body += _sync_uleb_encode(float_to_u32(facing[2]))
+    body += b'\\x00\\x00'
+    body += _sync_uleb_encode(int(net_tick))
+    body += b'\\x00\\x00\\x00'
+    body += _sync_uleb_encode(int(counter_ms))
+    k = key_bytes[0]
+    v80 = (k << 8 | k) & 65535
+    flags = 4 if ack_order is not None else 0
+    nr = _sync_layouts_from_mask(mask)[1]
+    hdr = bytearray([msg_key & 255, 0])
+    hdr += _sync_encode_header(nr, 0, MSG_PLAYER_STATE_SYNC, None, flags, len(body), k, v80)
+    if ack_order is not None:
+        a = (int(ack_order) & 65535 ^ v80) & 65535
+        hdr += bytes([a & 255, a >> 8, k])
+    packet = bytearray(hdr) + body
+    packet[1] = _sync_crc7_buff(0, memoryview(packet)[2:]) & 127
+    return bytes(packet)
+"""
+            exec(compile(_patch_2001_src, "br_engine_2001_patch.py", "exec"), br_engine.__dict__)
+        except Exception:
+            pass
+
         try:
             import guest_generator
             guest_generator.DEVICES_FILE = os.path.join(data_dir, "devices.json")
@@ -263,8 +299,9 @@ def start_bot_server(data_dir: str, log_callback=None):
         def _load_parallel_cfg():
             cfg = {
                 "max_concurrent_matches": 0,   # 0 = Unlimited parallel matches
-                "match_idle_timeout": 15.0,    # Fast match slot release without losing glory
-                "match_search_timeout": 16.0,  # Fast queue restart instead of waiting 45s
+                "match_idle_timeout": 18.0,    # Safe UDP idle completion for GLORY +1
+                "match_search_timeout": 45.0,  # Full 45s BD matchmaking window (prevents 16s cycle aborts)
+                "launch_delay": 1.0,           # 1s fast match-launch interval
             }
             try:
                 if os.path.exists(parallel_cfg_file):
@@ -275,38 +312,44 @@ def start_bot_server(data_dir: str, log_callback=None):
                         if "max_concurrent_matches" in raw:
                             cfg["max_concurrent_matches"] = max(0, min(100, int(raw["max_concurrent_matches"])))
                         if "match_idle_timeout" in raw:
-                            cfg["match_idle_timeout"] = max(8.0, min(60.0, float(raw["match_idle_timeout"])))
+                            cfg["match_idle_timeout"] = max(12.0, min(60.0, float(raw["match_idle_timeout"])))
                         if "match_search_timeout" in raw:
-                            cfg["match_search_timeout"] = max(10.0, min(90.0, float(raw["match_search_timeout"])))
+                            cfg["match_search_timeout"] = max(25.0, min(90.0, float(raw["match_search_timeout"])))
+                        if "launch_delay" in raw:
+                            cfg["launch_delay"] = max(0.25, min(15.0, float(raw["launch_delay"])))
             except Exception:
                 pass
             return cfg
 
         def _apply_parallel_cfg(cfg):
+            ld = max(0.25, min(15.0, float(cfg.get("launch_delay", 1.0))))
+            is_fast = ld <= 1.2
             try:
                 br_engine.MAX_CONCURRENT_MATCHES = int(cfg["max_concurrent_matches"])
                 br_engine.MATCH_IDLE_TIMEOUT = float(cfg["match_idle_timeout"])
-                br_engine.MATCH_SEARCH_TIMEOUT = float(cfg["match_search_timeout"])
-                br_engine.MATCH_WATCHDOG_CHECK = 5.0
-                # Squad formation pacing + anti-stall tuning (fast parallel without choking gateway TCP)
-                br_engine.TEAM_READY_DELAY = 0.50
-                br_engine.TEAM_CREATE_WAIT = 0.50
-                br_engine.TEAM_FINAL_WAIT = 0.10
-                br_engine.TEAM_INVITE_CYCLE_WAIT = 0.35
-                br_engine.TEAM_INVITE_MAX_TIME = 10.0
+                br_engine.MATCH_SEARCH_TIMEOUT = max(25.0, float(cfg["match_search_timeout"]))
+                br_engine.MATCH_WATCHDOG_CHECK = 6.0
+                br_engine.MAX_SEARCH_ATTEMPTS = 999
+                # Fast launch pacing without starving BD server matchmaking
+                br_engine.TEAM_READY_DELAY = 0.20 if is_fast else 0.45
+                br_engine.TEAM_CREATE_WAIT = 0.25 if is_fast else 0.45
+                br_engine.TEAM_FINAL_WAIT = 0.08 if is_fast else 0.10
+                br_engine.TEAM_INVITE_CYCLE_WAIT = 0.22 if is_fast else 0.35
+                br_engine.TEAM_INVITE_MAX_TIME = 12.0
                 br_engine.TEAM_PEER_WAIT_TIMEOUT = 10.0
-                br_engine.START_MATCH_INTERVAL = 0.75
-                br_engine.NEW_MATCH_DELAY = 0.20
-                br_engine.NON_MATCH_RECONNECT_DELAY = 0.30
+                br_engine.START_MATCH_INTERVAL = ld
+                br_engine.NEW_MATCH_DELAY = 0.05 if is_fast else 0.20
+                br_engine.NON_MATCH_RECONNECT_DELAY = 0.20 if is_fast else 0.30
             except Exception:
                 pass
             try:
                 app.MATCH_IDLE_TIMEOUT = float(cfg["match_idle_timeout"])
+                app.MATCH_SEARCH_TIMEOUT = max(25.0, float(cfg["match_search_timeout"]))
                 app.TEAM_PEER_WAIT_TIMEOUT = 10.0
-                app.TEAM_READY_DELAY = 0.50
-                app.TEAM_CREATE_WAIT = 0.50
-                app.START_MATCH_INTERVAL = 0.75
-                app.NEW_MATCH_DELAY = 0.20
+                app.TEAM_READY_DELAY = 0.20 if is_fast else 0.45
+                app.TEAM_CREATE_WAIT = 0.25 if is_fast else 0.45
+                app.START_MATCH_INTERVAL = ld
+                app.NEW_MATCH_DELAY = 0.05 if is_fast else 0.20
             except Exception:
                 pass
 
@@ -397,7 +440,7 @@ def start_bot_server(data_dir: str, log_callback=None):
                         states = {}
                     team_bots = int(getattr(br_engine, "TEAM_BOTS", 4) or 4)
                     team_size = int(getattr(br_engine, "TEAM_SIZE", 4) or 4)
-                    search_limit = max(20.0, float(getattr(br_engine, "MATCH_SEARCH_TIMEOUT", 18.0)) + 4.0)
+                    search_limit = max(48.0, float(getattr(br_engine, "MATCH_SEARCH_TIMEOUT", 45.0)) + 8.0)
 
                     # 1) Fast anti-stuck heal for active _team_states
                     for gid, ts in list(states.items()):
@@ -414,10 +457,29 @@ def start_bot_server(data_dir: str, log_callback=None):
                             sat = float(ts.get("_ftc_search_at") or 0.0)
                             if sat <= 0.0:
                                 ts["_ftc_search_at"] = now
+                                ts["_ftc_nudged"] = False
                                 _squad_progress_ts[gid] = now
+                            elif (now - sat) >= 22.0 and not ts.get("_ftc_nudged") and len(members) >= team_size and leader_uid in peers and hasattr(br_engine, "start_match_team"):
+                                # Gentle queue re-nudge without tearing down the 4/4 squad
+                                ts["_ftc_nudged"] = True
+                                try:
+                                    lp = peers.get(leader_uid) or {}
+                                    lw = lp.get("writer")
+                                    lad = lp.get("data") or {}
+                                    lkey = lp.get("key") or lad.get("aes_ak") or getattr(br_engine, "AES_KEY", None)
+                                    liv = lp.get("iv") or lad.get("iv_i") or getattr(br_engine, "AES_IV", None)
+                                    lreg = str(lad.get("region") or "BD").upper()
+                                    loid = lad.get("account_id") or leader_uid
+                                    if lw and not lw.is_closing() and lkey and liv:
+                                        sm_pkt = br_engine.start_match_team(int(loid), lkey, liv, region=lreg)
+                                        lw.write(sm_pkt)
+                                        await lw.drain()
+                                except Exception:
+                                    pass
                             elif (now - sat) >= search_limit:
                                 ts["searching"] = False
                                 ts["_ftc_search_at"] = 0.0
+                                ts["_ftc_nudged"] = False
                                 ts["_ftc_form_at"] = now
                                 la = ts.get("last_accept")
                                 if isinstance(la, dict):
@@ -432,6 +494,7 @@ def start_bot_server(data_dir: str, log_callback=None):
                             continue
                         else:
                             ts["_ftc_search_at"] = 0.0
+                            ts["_ftc_nudged"] = False
 
                         if len(peers) < team_bots or not leader_uid or leader_uid not in peers:
                             ts["_ftc_form_at"] = 0.0
@@ -542,6 +605,12 @@ def start_bot_server(data_dir: str, log_callback=None):
                                     )
                                 except Exception:
                                     pass
+
+                        # Do NOT cancel/rebuild squad while it is actively searching in Free Fire's queue
+                        if ts and ts.get("searching"):
+                            _squad_idle_stage[gid] = 0
+                            _squad_progress_ts[gid] = now
+                            continue
 
                         # Check if squad stopped starting new matches after completion
                         last_prog = max(
@@ -716,9 +785,11 @@ def start_bot_server(data_dir: str, log_callback=None):
                 if "max_concurrent_matches" in body:
                     cfg["max_concurrent_matches"] = max(0, min(100, int(body["max_concurrent_matches"])))
                 if "match_idle_timeout" in body:
-                    cfg["match_idle_timeout"] = max(8.0, min(60.0, float(body["match_idle_timeout"])))
+                    cfg["match_idle_timeout"] = max(12.0, min(60.0, float(body["match_idle_timeout"])))
                 if "match_search_timeout" in body:
-                    cfg["match_search_timeout"] = max(10.0, min(90.0, float(body["match_search_timeout"])))
+                    cfg["match_search_timeout"] = max(25.0, min(90.0, float(body["match_search_timeout"])))
+                if "launch_delay" in body:
+                    cfg["launch_delay"] = max(0.25, min(15.0, float(body["launch_delay"])))
                 try:
                     with open(parallel_cfg_file, "w", encoding="utf-8") as _f:
                         _json.dump(cfg, _f, indent=2)
@@ -728,7 +799,7 @@ def start_bot_server(data_dir: str, log_callback=None):
                 if hasattr(app, "bot_state"):
                     mode_txt = "UNLIMITED" if cfg["max_concurrent_matches"] == 0 else str(cfg["max_concurrent_matches"])
                     app.bot_state.log(
-                        f"[PARALLEL] Matchmaking speed: {mode_txt} | Idle {cfg['match_idle_timeout']}s | Search {cfg['match_search_timeout']}s | Auto-Heal ON",
+                        f"[PARALLEL] Speed: {mode_txt} | Launch {cfg['launch_delay']}s | Idle {cfg['match_idle_timeout']}s | Search {cfg['match_search_timeout']}s",
                         "success",
                     )
                 return aiohttp.web.json_response({"ok": True, **cfg})
@@ -739,6 +810,7 @@ def start_bot_server(data_dir: str, log_callback=None):
                 "max_concurrent_matches": int(getattr(br_engine, "MAX_CONCURRENT_MATCHES", cfg["max_concurrent_matches"])),
                 "match_idle_timeout": float(getattr(br_engine, "MATCH_IDLE_TIMEOUT", cfg["match_idle_timeout"])),
                 "match_search_timeout": float(getattr(br_engine, "MATCH_SEARCH_TIMEOUT", cfg["match_search_timeout"])),
+                "launch_delay": float(cfg.get("launch_delay", 1.0)),
             })
 
         # ==================== MATCH COUNTERS & PER-BOT LIVE TRACKING ====================

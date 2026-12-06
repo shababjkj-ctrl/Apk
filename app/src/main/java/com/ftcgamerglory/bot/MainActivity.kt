@@ -86,9 +86,6 @@ class MainActivity : AppCompatActivity() {
     private lateinit var adminSaveBtn: Button
     private lateinit var adminSaveStatusTv: TextView
     private lateinit var adminLockSessionBtn: Button
-    private lateinit var adminBlockedListBox: LinearLayout
-    private lateinit var adminDeviceIdInput: EditText
-    private lateinit var adminBlockedStatusTv: TextView
 
     private var adminSessionToken: String? = null
     private var adminBackendConfigured: Boolean? = null
@@ -798,8 +795,7 @@ class MainActivity : AppCompatActivity() {
         activeConfig = config
         gateSubTv.text = "Join our official Telegram channel first to unlock the bot:\n${config.channelUrl}"
 
-        val isAdminDevice = getSharedPreferences("ftc_firebase_admin_prefs", MODE_PRIVATE).getBoolean("admin_device", false)
-        val locked = !config.enabled && !isAdminDevice
+        val locked = !config.enabled
         isAppLocked = locked
 
         if (locked) {
@@ -976,7 +972,7 @@ class MainActivity : AppCompatActivity() {
             setTextColor(Color.parseColor("#F59E0B"))
         })
         headerTextCol.addView(TextView(this).apply {
-            text = "Firebase Authentication -> Realtime Database (/appConfig)"
+            text = "Trusted Backend -> Firebase RTDB (/appConfig)"
             textSize = 11f
             setTextColor(Color.parseColor("#94A3B8"))
         })
@@ -1029,16 +1025,36 @@ class MainActivity : AppCompatActivity() {
             orientation = LinearLayout.VERTICAL
         }
 
-        adminAuthBox.addView(makeAdminLabel("Firebase Admin Email"))
-        adminBackendInput = makeAdminInput("your-admin-email@example.com")
+        adminAuthBox.addView(makeAdminLabel("Trusted Backend URL (HTTPS)"))
+        adminBackendInput = makeAdminInput("https://your-studio-or-backend.run.app")
         adminAuthBox.addView(adminBackendInput)
 
-        adminAuthBox.addView(makeAdminLabel("Firebase Admin Password"))
-        adminPassInput = makeAdminInput("Firebase Authentication password", isPassword = true)
+        val checkBtn = Button(this).apply {
+            text = "Check Backend Status"
+            isAllCaps = false
+            textSize = 12f
+            setTextColor(Color.parseColor("#93C5FD"))
+            background = GradientDrawable().apply {
+                setColor(Color.parseColor("#141B2D"))
+                cornerRadius = dp(10).toFloat()
+                setStroke(dp(1), Color.parseColor("#1E3A8A"))
+            }
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                dp(40)
+            ).apply {
+                topMargin = dp(8)
+            }
+            setOnClickListener { checkBackendStatusAsync() }
+        }
+        adminAuthBox.addView(checkBtn)
+
+        adminAuthBox.addView(makeAdminLabel("Admin Passcode"))
+        adminPassInput = makeAdminInput("Enter admin passcode", isPassword = true)
         adminAuthBox.addView(adminPassInput)
 
         adminAuthSubmitBtn = Button(this).apply {
-            text = "Sign In to Firebase Admin"
+            text = "Unlock Admin Panel"
             isAllCaps = false
             typeface = Typeface.DEFAULT_BOLD
             setTextColor(Color.parseColor("#07090F"))
@@ -1057,7 +1073,7 @@ class MainActivity : AppCompatActivity() {
         adminAuthBox.addView(adminAuthSubmitBtn)
 
         adminAuthStatusTv = TextView(this).apply {
-            text = "Sign in with the admin user created in Firebase Authentication."
+            text = "Enter your Trusted Backend URL and Admin passcode."
             textSize = 11.5f
             setTextColor(Color.parseColor("#94A3B8"))
             setPadding(0, dp(8), 0, dp(4))
@@ -1170,41 +1186,6 @@ class MainActivity : AppCompatActivity() {
         }
         adminControlBox.addView(adminSaveStatusTv)
 
-        adminControlBox.addView(makeAdminLabel("Blocked Devices"))
-        val blockedHeader = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-        }
-        adminBlockedStatusTv = TextView(this).apply {
-            text = "Sign in to view blocked devices."
-            textSize = 11f
-            setTextColor(Color.parseColor("#94A3B8"))
-            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-        }
-        val refreshBlockedBtn = Button(this).apply {
-            text = "Refresh"
-            isAllCaps = false
-            textSize = 11f
-            setOnClickListener { refreshBlockedDevicesAsync() }
-        }
-        blockedHeader.addView(adminBlockedStatusTv)
-        blockedHeader.addView(refreshBlockedBtn)
-        adminControlBox.addView(blockedHeader)
-        adminDeviceIdInput = makeAdminInput("Enter 24-character Device ID")
-        adminControlBox.addView(adminDeviceIdInput)
-        val manualBlockBtn = Button(this).apply {
-            text = "Block Device ID"
-            isAllCaps = false
-            textSize = 11f
-            setOnClickListener { blockDeviceFromAdminAsync() }
-        }
-        adminControlBox.addView(manualBlockBtn)
-        adminBlockedListBox = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(0, dp(4), 0, dp(4))
-        }
-        adminControlBox.addView(adminBlockedListBox)
-
         card.addView(adminAuthBox)
         card.addView(adminControlBox)
         scroll.addView(card)
@@ -1214,9 +1195,16 @@ class MainActivity : AppCompatActivity() {
 
     private fun openFirebaseAdminModal() {
         if (isDeviceBlocked) return
+        val savedBackend = FirebaseAdminClient.getSavedBackendUrl(this)
+        if (adminBackendInput.text.isNullOrBlank() && savedBackend.isNotEmpty()) {
+            adminBackendInput.setText(savedBackend)
+        }
         syncAdminFormFromActiveConfig()
         renderAdminModalState()
         adminModalOverlay.visibility = View.VISIBLE
+        if (savedBackend.isNotEmpty() && adminSessionToken == null) {
+            checkBackendStatusAsync()
+        }
     }
 
     private fun closeFirebaseAdminModal() {
@@ -1263,17 +1251,22 @@ class MainActivity : AppCompatActivity() {
         }
         if (authed) {
             adminSessionBannerTv.text = if (adminFirebaseWriteReady) {
-                "Authenticated · Firebase RTDB Admin Ready"
+                "Authenticated · Live Firebase RTDB Sync Ready"
             } else {
-                "Signed in, but this email is not the configured admin email."
+                "Authenticated · Backend Local Sync (Add Firebase Service Account on server for RTDB push)"
             }
         }
     }
 
     private fun lockAdminSession() {
+        val backendUrl = FirebaseAdminClient.sanitizeBackendUrl(adminBackendInput.text?.toString())
+        val token = adminSessionToken
         adminSessionToken = null
         adminPassInput.setText("")
         adminSaveStatusTv.text = ""
+        if (backendUrl.isNotEmpty() && !token.isNullOrBlank()) {
+            FirebaseAdminClient.logout(backendUrl, token)
+        }
         renderAdminModalState()
     }
 
@@ -1292,7 +1285,7 @@ class MainActivity : AppCompatActivity() {
             handler.post {
                 if (status.ok) {
                     adminBackendConfigured = status.configured
-                    adminFirebaseWriteReady = true
+                    adminFirebaseWriteReady = status.firebaseWriteConfigured
                     adminAuthStatusTv.setTextColor(Color.parseColor("#6EE7B7"))
                     adminAuthStatusTv.text = if (status.configured) {
                         "Backend online. Enter your Admin passcode to unlock."
@@ -1309,36 +1302,49 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun submitAdminPasscodeAsync() {
-        val email = adminBackendInput.text?.toString()?.trim().orEmpty()
-        val password = adminPassInput.text?.toString().orEmpty()
-        if (!android.util.Patterns.EMAIL_ADDRESS.matcher(email).matches() || password.length < 6) {
+        val rawUrl = adminBackendInput.text?.toString().orEmpty()
+        val cleanUrl = FirebaseAdminClient.saveBackendUrl(this, rawUrl)
+        if (cleanUrl.isEmpty()) {
             adminAuthStatusTv.setTextColor(Color.parseColor("#FCA5A5"))
-            adminAuthStatusTv.text = "Enter a valid Firebase admin email and password."
+            adminAuthStatusTv.text = "Enter a valid public https:// backend URL first."
+            return
+        }
+        val passcode = adminPassInput.text?.toString()?.trim().orEmpty()
+        if (passcode.length < 6) {
+            adminAuthStatusTv.setTextColor(Color.parseColor("#FCA5A5"))
+            adminAuthStatusTv.text = "Passcode must be at least 6 characters."
             return
         }
         adminAuthSubmitBtn.isEnabled = false
         adminAuthStatusTv.setTextColor(Color.parseColor("#FCD34D"))
-        adminAuthStatusTv.text = "Signing in to Firebase..."
+        adminAuthStatusTv.text = "Verifying passcode with server..."
+
         Thread {
-            val authRes = FirebaseDirectAdminClient.signIn(email, password)
+            val status = FirebaseAdminClient.fetchAdminStatus(cleanUrl, null)
+            if (!status.ok) {
+                handler.post {
+                    adminAuthSubmitBtn.isEnabled = true
+                    adminAuthStatusTv.setTextColor(Color.parseColor("#FCA5A5"))
+                    adminAuthStatusTv.text = status.error ?: "Trusted Backend unreachable."
+                }
+                return@Thread
+            }
+            val mode = if (status.configured) "login" else "claim"
+            val authRes = FirebaseAdminClient.authenticate(cleanUrl, mode, passcode)
             handler.post {
                 adminAuthSubmitBtn.isEnabled = true
-                if (authRes.ok && authRes.token.isNotBlank()) {
+                adminBackendConfigured = true
+                adminFirebaseWriteReady = status.firebaseWriteConfigured
+                if (authRes.ok && authRes.token.isNotEmpty()) {
                     adminSessionToken = authRes.token
-                    val configuredAdmin = BuildConfig.FIREBASE_ADMIN_EMAIL.trim().equals(email, ignoreCase = true)
-                    if (configuredAdmin) {
-                        getSharedPreferences("ftc_firebase_admin_prefs", MODE_PRIVATE).edit().putBoolean("admin_device", true).apply()
-                    }
-                    adminFirebaseWriteReady = configuredAdmin
                     adminPassInput.setText("")
                     adminAuthStatusTv.text = ""
-                    adminSaveStatusTv.text = "Firebase admin authenticated."
+                    adminSaveStatusTv.text = ""
                     syncAdminFormFromActiveConfig()
                     renderAdminModalState()
-                    refreshBlockedDevicesAsync()
                 } else {
                     adminAuthStatusTv.setTextColor(Color.parseColor("#FCA5A5"))
-                    adminAuthStatusTv.text = authRes.error ?: "Firebase sign-in failed."
+                    adminAuthStatusTv.text = authRes.error ?: "Incorrect passcode."
                 }
             }
         }.start()
@@ -1346,7 +1352,8 @@ class MainActivity : AppCompatActivity() {
 
     private fun pushAdminConfigAsync() {
         val token = adminSessionToken.orEmpty()
-        if (token.isEmpty()) {
+        val backendUrl = FirebaseAdminClient.saveBackendUrl(this, adminBackendInput.text?.toString().orEmpty())
+        if (backendUrl.isEmpty() || token.isEmpty()) {
             lockAdminSession()
             return
         }
@@ -1364,7 +1371,7 @@ class MainActivity : AppCompatActivity() {
         adminSaveStatusTv.text = "Pushing update to Firebase RTDB..."
 
         Thread {
-            val pushRes = FirebaseDirectAdminClient.saveConfig(token, draft)
+            val pushRes = FirebaseAdminClient.pushRemoteConfig(backendUrl, token, draft)
             handler.post {
                 adminSaveBtn.isEnabled = true
                 if (pushRes.unauthorized) {
@@ -1384,120 +1391,6 @@ class MainActivity : AppCompatActivity() {
                 } else {
                     adminSaveStatusTv.setTextColor(Color.parseColor("#FCA5A5"))
                     adminSaveStatusTv.text = pushRes.error ?: "Failed to save remote config."
-                }
-            }
-        }.start()
-    }
-
-    private fun refreshBlockedDevicesAsync() {
-        val token = adminSessionToken.orEmpty()
-        if (token.isBlank() || !adminFirebaseWriteReady) return
-        adminBlockedStatusTv.text = "Loading blocked devices..."
-        Thread {
-            val result = FirebaseDirectAdminClient.fetchBlockedDevices(token)
-            handler.post {
-                adminBlockedListBox.removeAllViews()
-                if (!result.ok) {
-                    adminBlockedStatusTv.text = result.error ?: "Could not load devices."
-                    if (result.unauthorized) lockAdminSession()
-                    return@post
-                }
-                adminBlockedStatusTv.text = "${result.devices.size} blocked device(s)"
-                if (result.devices.isEmpty()) {
-                    adminBlockedListBox.addView(TextView(this).apply {
-                        text = "No blocked devices found."
-                        textSize = 12f
-                        setTextColor(Color.parseColor("#94A3B8"))
-                        setPadding(0, dp(8), 0, dp(8))
-                    })
-                    return@post
-                }
-                result.devices.forEach { device ->
-                    val row = LinearLayout(this).apply {
-                        orientation = LinearLayout.VERTICAL
-                        setPadding(dp(10), dp(8), dp(10), dp(8))
-                        background = GradientDrawable().apply {
-                            setColor(Color.parseColor("#141B2D"))
-                            cornerRadius = dp(9).toFloat()
-                        }
-                        val params = LinearLayout.LayoutParams(
-                            LinearLayout.LayoutParams.MATCH_PARENT,
-                            LinearLayout.LayoutParams.WRAP_CONTENT
-                        )
-                        params.bottomMargin = dp(7)
-                        layoutParams = params
-                    }
-                    row.addView(TextView(this).apply {
-                        text = "Device ID: ${device.deviceId}"
-                        textSize = 11.5f
-                        typeface = Typeface.MONOSPACE
-                        setTextColor(Color.parseColor("#F8FAFC"))
-                    })
-                    row.addView(TextView(this).apply {
-                        text = "Reason: ${device.reason}" + if (device.blockedAt.isNotBlank()) "\\nBlocked: ${device.blockedAt}" else ""
-                        textSize = 10.5f
-                        setTextColor(Color.parseColor("#FCA5A5"))
-                        setPadding(0, dp(3), 0, dp(5))
-                    })
-                    val unblock = Button(this).apply {
-                        text = "Unblock Device"
-                        isAllCaps = false
-                        textSize = 11f
-                        setOnClickListener { unblockDeviceAsync(device.deviceId, this) }
-                    }
-                    row.addView(unblock)
-                    adminBlockedListBox.addView(row)
-                }
-            }
-        }.start()
-    }
-
-    private fun blockDeviceFromAdminAsync() {
-        val deviceId = adminDeviceIdInput.text?.toString()?.trim().orEmpty()
-        val token = adminSessionToken.orEmpty()
-        if (token.isBlank()) {
-            lockAdminSession()
-            return
-        }
-        if (!deviceId.matches(Regex("^[A-Fa-f0-9]{24}$"))) {
-            adminBlockedStatusTv.text = "Device ID must be 24 hexadecimal characters."
-            return
-        }
-        adminBlockedStatusTv.text = "Blocking device..."
-        Thread {
-            val result = FirebaseDirectAdminClient.blockDevice(token, deviceId)
-            handler.post {
-                if (result.ok) {
-                    adminDeviceIdInput.setText("")
-                    Toast.makeText(this, "Device blocked: $deviceId", Toast.LENGTH_SHORT).show()
-                    refreshBlockedDevicesAsync()
-                } else {
-                    adminBlockedStatusTv.text = result.error ?: "Block failed."
-                    if (result.unauthorized) lockAdminSession()
-                }
-            }
-        }.start()
-    }
-
-    private fun unblockDeviceAsync(deviceId: String, button: Button) {
-        val token = adminSessionToken.orEmpty()
-        if (token.isBlank()) {
-            lockAdminSession()
-            return
-        }
-        button.isEnabled = false
-        button.text = "Unblocking..."
-        Thread {
-            val result = FirebaseDirectAdminClient.unblockDevice(token, deviceId)
-            handler.post {
-                if (result.ok) {
-                    Toast.makeText(this, "Device unblocked: $deviceId", Toast.LENGTH_SHORT).show()
-                    refreshBlockedDevicesAsync()
-                } else {
-                    button.isEnabled = true
-                    button.text = "Unblock Device"
-                    adminBlockedStatusTv.text = result.error ?: "Unblock failed."
-                    if (result.unauthorized) lockAdminSession()
                 }
             }
         }.start()

@@ -431,18 +431,28 @@
             </div>
           </div>
         </form>
-        <div class="form-row" style="margin-top:12px;margin-bottom:0;padding-top:12px;border-top:1px solid var(--border);">
+        <div class="form-row" style="margin-top:12px;margin-bottom:8px;padding-top:12px;border-top:1px solid var(--border);">
           <div class="field">
             <label for="parallelSpeedSelect">Parallel Matchmaking Engine (4/4 Squad Auto-Heal)</label>
-            <select id="parallelSpeedSelect">
-              <option value="0" selected>Unlimited Parallel · Ultra Fast Matches (15s/16s)</option>
-              <option value="48">Turbo Parallel · 48 Live Matches (15s/18s)</option>
-              <option value="24">High Parallel · 24 Live Matches (16s/20s)</option>
-              <option value="12">Balanced · 12 Live Matches (20s/24s)</option>
+            <select id="parallelSpeedSelect" onchange="syncParallelPresetInputs()">
+              <option value="0_1" selected>Unlimited Parallel · 1s Fast Launch (1s / 45s Queue)</option>
+              <option value="32">Turbo Parallel · 32 Live Cap (1s / 45s Queue)</option>
+              <option value="24">High Parallel · 24 Live Cap (1s / 45s Queue)</option>
+              <option value="12">Balanced · 12 Live Cap (2s / 45s Queue)</option>
             </select>
           </div>
           <div class="field" style="display:flex;align-items:flex-end;">
             <button class="btn btn-emerald" style="width:100%;height:44px;" type="button" onclick="applyParallelSpeed()">Boost Matchmaking</button>
+          </div>
+        </div>
+        <div class="form-row" style="margin-bottom:0;">
+          <div class="field">
+            <label for="parallelIdleInput">Next Match Delay (sec · min 1s)</label>
+            <input id="parallelIdleInput" type="number" min="1" max="15" value="1" />
+          </div>
+          <div class="field">
+            <label for="parallelSearchInput">Search Queue Timeout (sec · rec 45s)</label>
+            <input id="parallelSearchInput" type="number" min="25" max="90" value="45" />
           </div>
         </div>
         <div id="progressBox" class="progress-box"></div>
@@ -810,14 +820,35 @@
 
     function closeModal(id) { document.getElementById(id).style.display = 'none'; }
 
+    function syncParallelPresetInputs() {
+      const selVal = document.getElementById('parallelSpeedSelect').value;
+      const launchEl = document.getElementById('parallelIdleInput');
+      const searchEl = document.getElementById('parallelSearchInput');
+      if (selVal === '0_1' || selVal === '32' || selVal === '24') {
+        launchEl.value = '1';
+        searchEl.value = '45';
+      } else {
+        launchEl.value = '2';
+        searchEl.value = '45';
+      }
+    }
+
     async function loadParallelSpeed() {
       try {
         const res = await fetch('/api/parallel/settings');
         const d = await res.json();
         if (d.ok && typeof d.max_concurrent_matches !== 'undefined') {
           const sel = document.getElementById('parallelSpeedSelect');
+          const launchEl = document.getElementById('parallelIdleInput');
+          const searchEl = document.getElementById('parallelSearchInput');
+          const launchVal = Number(d.launch_delay ?? 1);
+          const searchVal = Math.max(25, Number(d.match_search_timeout ?? 45));
+          if (launchEl) launchEl.value = String(launchVal);
+          if (searchEl) searchEl.value = String(searchVal);
           const val = String(d.max_concurrent_matches);
-          if ([...sel.options].some(o => o.value === val)) {
+          if (val === '0') {
+            sel.value = '0_1';
+          } else if ([...sel.options].some(o => o.value === val)) {
             sel.value = val;
           }
         }
@@ -825,22 +856,26 @@
     }
 
     async function applyParallelSpeed() {
-      const val = Number(document.getElementById('parallelSpeedSelect').value);
-      const idle = val === 0 || val >= 48 ? 15 : val >= 24 ? 16 : 20;
-      const search = val === 0 ? 16 : val >= 48 ? 18 : val >= 24 ? 20 : 24;
+      const rawSel = document.getElementById('parallelSpeedSelect').value;
+      const val = rawSel === '0_1' ? 0 : Number(rawSel);
+      const launchInput = Number(document.getElementById('parallelIdleInput')?.value || 1);
+      const searchInput = Number(document.getElementById('parallelSearchInput')?.value || 45);
+      const launchDelay = Math.max(1, Math.min(15, Number.isFinite(launchInput) ? launchInput : 1));
+      const search = Math.max(25, Math.min(90, Number.isFinite(searchInput) ? searchInput : 45));
       try {
         const res = await fetch('/api/parallel/settings', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             max_concurrent_matches: val,
-            match_idle_timeout: idle,
+            launch_delay: launchDelay,
+            match_idle_timeout: 18,
             match_search_timeout: search
           })
         });
         const d = await res.json();
         if (d.ok) {
-          showToast(val === 0 ? 'Ultra-Fast Unlimited Matchmaking + Auto-Heal Active!' : `Parallel Matchmaking boosted (${val} concurrent · ${search}s search)`);
+          showToast(val === 0 ? `Unlimited Matchmaking (${launchDelay}s Launch / ${search}s Queue)` : `Parallel (${val} cap · ${launchDelay}s Launch / ${search}s Queue)`);
         } else {
           showToast(d.error || 'Unable to apply parallel speed');
         }
