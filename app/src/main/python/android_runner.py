@@ -202,6 +202,7 @@ def _sync_build_player_state_sync_2001(key_bytes, mask, msg_key, slot, pos, stic
 
         try:
             import guest_generator
+            guest_generator.DATA_DIR = data_dir
             guest_generator.DEVICES_FILE = os.path.join(data_dir, "devices.json")
             guest_generator.ACCOUNTS_FILE = os.path.join(data_dir, "accounts.json")
             guest_generator.Config.ACCOUNTS_FILE = os.path.join(data_dir, "accounts.json")
