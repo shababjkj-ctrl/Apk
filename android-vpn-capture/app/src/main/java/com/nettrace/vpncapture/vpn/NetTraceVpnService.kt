@@ -1,14 +1,19 @@
 package com.nettrace.vpncapture.vpn
 
+import android.app.AppOpsManager
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
+import android.app.usage.UsageEvents
+import android.app.usage.UsageStatsManager
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.VpnService
 import android.os.Build
 import android.os.ParcelFileDescriptor
+import android.os.Process
 import androidx.core.app.NotificationCompat
 import com.nettrace.vpncapture.MainActivity
 import com.nettrace.vpncapture.R
@@ -96,24 +101,34 @@ class NetTraceVpnService : VpnService() {
     @Volatile
     private var running = false
 
+    @Volatile
+    private var lastTrafficMs = 0L
+
+    @Volatile
+    private var sawAnyGameTraffic = false
+
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_STOP) {
             stopVpn()
             return START_NOT_STICKY
         }
-        val freeFireOnly = intent?.getBooleanExtra(EXTRA_FREEFIRE_ONLY, true) ?: true
         if (!running) {
-            startVpn(freeFireOnly)
+            startVpn()
         }
-        return START_STICKY
+        return START_NOT_STICKY
     }
 
-    private fun startVpn(freeFireOnly: Boolean) {
+    override fun onRevoke() {
+        stopVpn()
+        super.onRevoke()
+    }
+
+    private fun startVpn() {
         createNotificationChannel()
         startForeground(NOTIF_ID, buildNotification())
 
         val builder = Builder()
-            .setSession("NetTrace Low-Latency Capture")
+            .setSession("NetTrace Free Fire Capture")
             .setMtu(VPN_MTU)
             .addAddress(VPN_ADDR, 32)
             .addRoute("0.0.0.0", 0)
@@ -145,6 +160,8 @@ class NetTraceVpnService : VpnService() {
         tunOutput = FileOutputStream(tunInterface!!.fileDescriptor)
         selector = Selector.open()
         running = true
+        lastTrafficMs = System.currentTimeMillis()
+        sawAnyGameTraffic = false
         CaptureStore.isVpnRunning = true
         CaptureStore.startSession(applicationContext)
 
@@ -168,11 +185,37 @@ class NetTraceVpnService : VpnService() {
             runTunReaderLoop()
         }
 
-        // 4. Periodic idle NAT cleanup
+        // 4. Periodic idle NAT cleanup & auto-stop when user exits Free Fire
         scope.launch {
+            var sawGameForeground = false
+            var leftGameAtMs = 0L
+
             while (running) {
-                delay(15_000)
+                delay(1500)
+                val now = System.currentTimeMillis()
                 cleanupIdleSessions()
+
+                if (hasUsageStatsPermission()) {
+                    val fgPkg = queryForegroundPackage()
+                    if (fgPkg != null) {
+                        if (fgPkg in TARGET_PACKAGES) {
+                            sawGameForeground = true
+                            leftGameAtMs = 0L
+                        } else if (sawGameForeground) {
+                            if (leftGameAtMs == 0L) {
+                                leftGameAtMs = now
+                            } else if (now - leftGameAtMs >= 2500L) {
+                                // User exited/left Free Fire -> auto-stop capture immediately
+                                stopVpn()
+                                break
+                            }
+                        }
+                    }
+                } else if (sawAnyGameTraffic && (now - lastTrafficMs >= 25_000L)) {
+                    // Fallback idle auto-stop when Usage Access is not granted
+                    stopVpn()
+                    break
+                }
             }
         }
     }
@@ -250,6 +293,8 @@ class NetTraceVpnService : VpnService() {
 
         // Async capture snapshot
         if (payload.isNotEmpty()) {
+            lastTrafficMs = System.currentTimeMillis()
+            sawAnyGameTraffic = true
             captureQueue.trySend(
                 RawPacketEvent(
                     timestampMs = System.currentTimeMillis(),
@@ -339,6 +384,8 @@ class NetTraceVpnService : VpnService() {
                     )
                 )
 
+                lastTrafficMs = System.currentTimeMillis()
+                sawAnyGameTraffic = true
                 captureQueue.trySend(
                     RawPacketEvent(
                         timestampMs = System.currentTimeMillis(),
@@ -656,19 +703,41 @@ class NetTraceVpnService : VpnService() {
         super.onDestroy()
     }
 
-    private fun isPackageInstalled(pkg: String): Boolean {
-        return try {
-            packageManager.getPackageInfo(pkg, PackageManager.PackageInfoFlags.of(0))
-            true
-        } catch (_: Exception) {
-            try {
-                @Suppress("DEPRECATION")
-                packageManager.getPackageInfo(pkg, 0)
-                true
-            } catch (_: Exception) {
-                false
+    private fun hasUsageStatsPermission(): Boolean {
+        val appOps = getSystemService(Context.APP_OPS_SERVICE) as? AppOpsManager ?: return false
+        val mode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            appOps.unsafeCheckOpNoThrow(
+                AppOpsManager.OPSTR_GET_USAGE_STATS,
+                Process.myUid(),
+                packageName
+            )
+        } else {
+            @Suppress("DEPRECATION")
+            appOps.checkOpNoThrow(
+                AppOpsManager.OPSTR_GET_USAGE_STATS,
+                Process.myUid(),
+                packageName
+            )
+        }
+        return mode == AppOpsManager.MODE_ALLOWED
+    }
+
+    private fun queryForegroundPackage(): String? {
+        val usm = getSystemService(Context.USAGE_STATS_SERVICE) as? UsageStatsManager ?: return null
+        val end = System.currentTimeMillis()
+        val events = usm.queryEvents(end - 10_000L, end) ?: return null
+        val ev = UsageEvents.Event()
+        var lastPkg: String? = null
+        while (events.hasNextEvent()) {
+            events.getNextEvent(ev)
+            @Suppress("DEPRECATION")
+            val isForeground = ev.eventType == UsageEvents.Event.ACTIVITY_RESUMED ||
+                ev.eventType == UsageEvents.Event.MOVE_TO_FOREGROUND
+            if (isForeground && !ev.packageName.isNullOrBlank()) {
+                lastPkg = ev.packageName
             }
         }
+        return lastPkg
     }
 
     private fun createNotificationChannel() {

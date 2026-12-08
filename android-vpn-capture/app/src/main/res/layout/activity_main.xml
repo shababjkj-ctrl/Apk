@@ -4,44 +4,46 @@
     xmlns:app="http://schemas.android.com/apk/res-auto"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
-    android:background="#020617"
+    android:background="#060A13"
     android:padding="16dp">
 
+    <!-- Top Header -->
     <TextView
         android:id="@+id/tvTitle"
         android:layout_width="0dp"
         android:layout_height="wrap_content"
-        android:text="NetTrace VPN Capture"
+        android:text="NetTrace VPN"
         android:textColor="#F8FAFC"
-        android:textSize="20sp"
+        android:textSize="22sp"
         android:textStyle="bold"
-        app:layout_constraintStart_toStartOf="parent"
         app:layout_constraintEnd_toStartOf="@id/btnSavedFiles"
+        app:layout_constraintStart_toStartOf="parent"
         app:layout_constraintTop_toTopOf="parent" />
 
     <TextView
-        android:id="@+id/tvStats"
+        android:id="@+id/tvSubtitle"
         android:layout_width="0dp"
         android:layout_height="wrap_content"
-        android:layout_marginTop="4dp"
+        android:layout_marginTop="2dp"
         android:fontFamily="monospace"
-        android:text="TCP 0 · UDP 0 · Decoded 0 · 0.0 KB"
-        android:textColor="#94A3B8"
-        android:textSize="12sp"
-        app:layout_constraintStart_toStartOf="parent"
+        android:text="Free Fire · Zero-Lag Capture"
+        android:textColor="#64748B"
+        android:textSize="11sp"
         app:layout_constraintEnd_toStartOf="@id/btnSavedFiles"
+        app:layout_constraintStart_toStartOf="parent"
         app:layout_constraintTop_toBottomOf="@id/tvTitle" />
 
     <com.google.android.material.button.MaterialButton
         android:id="@+id/btnSavedFiles"
         style="@style/Widget.Material3.Button.OutlinedButton"
         android:layout_width="wrap_content"
-        android:layout_height="40dp"
+        android:layout_height="38dp"
         android:layout_marginEnd="6dp"
         android:text="Files"
         android:textColor="#34D399"
         android:textSize="12sp"
-        app:strokeColor="#334155"
+        app:cornerRadius="10dp"
+        app:strokeColor="#1E293B"
         app:layout_constraintEnd_toStartOf="@id/btnKeys"
         app:layout_constraintTop_toTopOf="parent" />
 
@@ -49,98 +51,240 @@
         android:id="@+id/btnKeys"
         style="@style/Widget.Material3.Button.OutlinedButton"
         android:layout_width="wrap_content"
-        android:layout_height="40dp"
+        android:layout_height="38dp"
         android:text="Keys"
         android:textColor="#E2E8F0"
         android:textSize="12sp"
-        app:strokeColor="#334155"
+        app:cornerRadius="10dp"
+        app:strokeColor="#1E293B"
         app:layout_constraintEnd_toEndOf="parent"
         app:layout_constraintTop_toTopOf="parent" />
 
+    <!-- Dashboard Control Card -->
     <LinearLayout
-        android:id="@+id/rowTarget"
+        android:id="@+id/cardControl"
         android:layout_width="0dp"
         android:layout_height="wrap_content"
-        android:layout_marginTop="12dp"
-        android:gravity="center_vertical"
-        android:orientation="horizontal"
+        android:layout_marginTop="14dp"
+        android:background="@drawable/bg_card"
+        android:orientation="vertical"
+        android:padding="14dp"
         app:layout_constraintEnd_toEndOf="parent"
         app:layout_constraintStart_toStartOf="parent"
-        app:layout_constraintTop_toBottomOf="@id/tvStats">
+        app:layout_constraintTop_toBottomOf="@id/tvSubtitle">
 
-        <TextView
-            android:id="@+id/tvTargetApp"
-            android:layout_width="0dp"
+        <!-- Status Header Row -->
+        <LinearLayout
+            android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_weight="1"
-            android:fontFamily="monospace"
-            android:text="Target: Free Fire Only (com.dts.freefireth / max)"
-            android:textColor="#34D399"
-            android:textSize="12sp" />
-    </LinearLayout>
+            android:gravity="center_vertical"
+            android:orientation="horizontal">
 
-    <LinearLayout
-        android:id="@+id/rowActions"
-        android:layout_width="0dp"
-        android:layout_height="wrap_content"
-        android:layout_marginTop="10dp"
-        android:orientation="horizontal"
-        app:layout_constraintEnd_toEndOf="parent"
-        app:layout_constraintStart_toStartOf="parent"
-        app:layout_constraintTop_toBottomOf="@id/rowTarget">
+            <View
+                android:id="@+id/viewStatusDot"
+                android:layout_width="9dp"
+                android:layout_height="9dp"
+                android:background="@drawable/dot_idle" />
 
+            <TextView
+                android:id="@+id/tvStatusLabel"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="8dp"
+                android:layout_weight="1"
+                android:text="Standby · Free Fire Ready"
+                android:textColor="#CBD5E1"
+                android:textSize="13sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:id="@+id/btnAutoStop"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:fontFamily="monospace"
+                android:paddingStart="8dp"
+                android:paddingTop="4dp"
+                android:paddingEnd="8dp"
+                android:paddingBottom="4dp"
+                android:text="Auto-Stop"
+                android:textColor="#FBBF24"
+                android:textSize="11sp" />
+        </LinearLayout>
+
+        <!-- 4-Column Metric Strip -->
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="12dp"
+            android:layout_marginBottom="12dp"
+            android:orientation="horizontal">
+
+            <LinearLayout
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:orientation="vertical">
+
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:fontFamily="monospace"
+                    android:text="UDP"
+                    android:textColor="#64748B"
+                    android:textSize="10sp" />
+
+                <TextView
+                    android:id="@+id/tvStatUdp"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:fontFamily="monospace"
+                    android:text="0"
+                    android:textColor="#34D399"
+                    android:textSize="16sp"
+                    android:textStyle="bold" />
+            </LinearLayout>
+
+            <LinearLayout
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:orientation="vertical">
+
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:fontFamily="monospace"
+                    android:text="TCP"
+                    android:textColor="#64748B"
+                    android:textSize="10sp" />
+
+                <TextView
+                    android:id="@+id/tvStatTcp"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:fontFamily="monospace"
+                    android:text="0"
+                    android:textColor="#38BDF8"
+                    android:textSize="16sp"
+                    android:textStyle="bold" />
+            </LinearLayout>
+
+            <LinearLayout
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:orientation="vertical">
+
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:fontFamily="monospace"
+                    android:text="DECODED"
+                    android:textColor="#64748B"
+                    android:textSize="10sp" />
+
+                <TextView
+                    android:id="@+id/tvStatDecoded"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:fontFamily="monospace"
+                    android:text="0"
+                    android:textColor="#FBBF24"
+                    android:textSize="16sp"
+                    android:textStyle="bold" />
+            </LinearLayout>
+
+            <LinearLayout
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:orientation="vertical">
+
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:fontFamily="monospace"
+                    android:text="DATA"
+                    android:textColor="#64748B"
+                    android:textSize="10sp" />
+
+                <TextView
+                    android:id="@+id/tvStatBytes"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:fontFamily="monospace"
+                    android:text="0 KB"
+                    android:textColor="#E2E8F0"
+                    android:textSize="16sp"
+                    android:textStyle="bold" />
+            </LinearLayout>
+        </LinearLayout>
+
+        <!-- Primary VPN CTA -->
         <com.google.android.material.button.MaterialButton
             android:id="@+id/btnToggleVpn"
-            android:layout_width="0dp"
-            android:layout_height="44dp"
-            android:layout_weight="1.5"
+            android:layout_width="match_parent"
+            android:layout_height="48dp"
             android:backgroundTint="#10B981"
             android:text="@string/start_capture"
             android:textColor="#022C22"
-            android:textStyle="bold" />
+            android:textSize="14sp"
+            android:textStyle="bold"
+            app:cornerRadius="12dp" />
 
-        <Space
-            android:layout_width="8dp"
-            android:layout_height="1dp" />
+        <!-- Secondary Actions Row -->
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:orientation="horizontal">
 
-        <com.google.android.material.button.MaterialButton
-            android:id="@+id/btnExportPcap"
-            style="@style/Widget.Material3.Button.OutlinedButton"
-            android:layout_width="0dp"
-            android:layout_height="44dp"
-            android:layout_weight="1"
-            android:text="PCAP"
-            android:textColor="#E2E8F0"
-            app:strokeColor="#334155" />
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/btnOverlay"
+                style="@style/Widget.Material3.Button.OutlinedButton"
+                android:layout_width="0dp"
+                android:layout_height="40dp"
+                android:layout_weight="1.3"
+                android:text="Overlay Button"
+                android:textColor="#E2E8F0"
+                android:textSize="12sp"
+                app:cornerRadius="10dp"
+                app:strokeColor="#334155" />
 
-        <Space
-            android:layout_width="8dp"
-            android:layout_height="1dp" />
+            <Space
+                android:layout_width="8dp"
+                android:layout_height="1dp" />
 
-        <com.google.android.material.button.MaterialButton
-            android:id="@+id/btnExportJson"
-            style="@style/Widget.Material3.Button.OutlinedButton"
-            android:layout_width="0dp"
-            android:layout_height="44dp"
-            android:layout_weight="1"
-            android:text="JSON"
-            android:textColor="#E2E8F0"
-            app:strokeColor="#334155" />
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/btnDownloadAll"
+                style="@style/Widget.Material3.Button.OutlinedButton"
+                android:layout_width="0dp"
+                android:layout_height="40dp"
+                android:layout_weight="1"
+                android:text="Files (6)"
+                android:textColor="#34D399"
+                android:textSize="12sp"
+                app:cornerRadius="10dp"
+                app:strokeColor="#334155" />
 
-        <Space
-            android:layout_width="8dp"
-            android:layout_height="1dp" />
+            <Space
+                android:layout_width="8dp"
+                android:layout_height="1dp" />
 
-        <com.google.android.material.button.MaterialButton
-            android:id="@+id/btnClear"
-            style="@style/Widget.Material3.Button.OutlinedButton"
-            android:layout_width="wrap_content"
-            android:layout_height="44dp"
-            android:text="Clear"
-            android:textColor="#FCA5A5"
-            app:strokeColor="#475569" />
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/btnClear"
+                style="@style/Widget.Material3.Button.OutlinedButton"
+                android:layout_width="wrap_content"
+                android:layout_height="40dp"
+                android:text="Clear"
+                android:textColor="#FCA5A5"
+                android:textSize="12sp"
+                app:cornerRadius="10dp"
+                app:strokeColor="#334155" />
+        </LinearLayout>
     </LinearLayout>
 
+    <!-- Filter Chips -->
     <com.google.android.material.chip.ChipGroup
         android:id="@+id/filterGroup"
         android:layout_width="0dp"
@@ -150,7 +294,7 @@
         app:singleSelection="true"
         app:layout_constraintEnd_toEndOf="parent"
         app:layout_constraintStart_toStartOf="parent"
-        app:layout_constraintTop_toBottomOf="@id/rowActions">
+        app:layout_constraintTop_toBottomOf="@id/cardControl">
 
         <com.google.android.material.chip.Chip
             android:id="@+id/chipAll"
@@ -182,11 +326,27 @@
             android:text="Decoded" />
     </com.google.android.material.chip.ChipGroup>
 
+    <!-- Empty State -->
+    <TextView
+        android:id="@+id/tvEmptyState"
+        android:layout_width="0dp"
+        android:layout_height="wrap_content"
+        android:gravity="center"
+        android:lineSpacingExtra="4dp"
+        android:padding="24dp"
+        android:text="No Free Fire packets captured yet.\nTap Start Capture or turn on the Overlay Button to toggle VPN directly inside Free Fire."
+        android:textColor="#64748B"
+        android:textSize="13sp"
+        app:layout_constraintBottom_toBottomOf="parent"
+        app:layout_constraintEnd_toEndOf="parent"
+        app:layout_constraintStart_toStartOf="parent"
+        app:layout_constraintTop_toBottomOf="@id/filterGroup" />
+
     <androidx.recyclerview.widget.RecyclerView
         android:id="@+id/rvPackets"
         android:layout_width="0dp"
         android:layout_height="0dp"
-        android:layout_marginTop="8dp"
+        android:layout_marginTop="6dp"
         android:clipToPadding="false"
         app:layout_constraintBottom_toBottomOf="parent"
         app:layout_constraintEnd_toEndOf="parent"

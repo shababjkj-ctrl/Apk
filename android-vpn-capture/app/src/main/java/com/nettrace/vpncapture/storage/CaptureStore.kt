@@ -2,6 +2,7 @@ package com.nettrace.vpncapture.storage
 
 import android.content.ContentValues
 import android.content.Context
+import android.net.Uri
 import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
@@ -13,11 +14,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import org.json.JSONArray
 import org.json.JSONObject
-import java.io.BufferedOutputStream
 import java.io.File
-import java.io.FileOutputStream
-import java.nio.ByteBuffer
-import java.nio.ByteOrder
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -28,14 +25,13 @@ object CaptureStore {
     private val seqGen = AtomicLong(0)
     private val lock = Any()
     private val packets = ArrayDeque<DecodedPacket>(MAX_MEMORY_PACKETS)
-    private val pendingPcapQueue = ArrayDeque<DecodedPacket>()
 
-    private val tcpRawList = mutableListOf<DecodedPacket>()
-    private val tcpDecodedList = mutableListOf<DecodedPacket>()
-    private val udpRawList = mutableListOf<DecodedPacket>()
-    private val udpDecodedList = mutableListOf<DecodedPacket>()
-    private val udpKeysList = mutableListOf<JSONObject>()
-    private val sessionKeysList = mutableListOf<JSONObject>()
+    private val tcpRawJson = JSONArray()
+    private val tcpDecodedJson = JSONArray()
+    private val udpRawJson = JSONArray()
+    private val udpDecodedJson = JSONArray()
+    private val udpKeysJson = JSONArray()
+    private val sessionKeysJson = JSONArray()
 
     private val _packetFeed = MutableStateFlow<List<DecodedPacket>>(emptyList())
     val packetFeed: StateFlow<List<DecodedPacket>> = _packetFeed
@@ -43,19 +39,17 @@ object CaptureStore {
     private val _stats = MutableStateFlow(CaptureStats())
     val stats: StateFlow<CaptureStats> = _stats
 
-    private val _activeSessionName = MutableStateFlow<String?>(null)
-    val activeSessionName: StateFlow<String?> = _activeSessionName
-
     val lastError = MutableStateFlow<String?>(null)
+    val isOverlayRunning = MutableStateFlow(false)
 
     @Volatile
     var isVpnRunning: Boolean = false
 
     private var appContext: Context? = null
-    private var sessionDir: File? = null
-    private var pcapOut: BufferedOutputStream? = null
+    private var captureDir: File? = null
     private var ioScope: CoroutineScope? = null
     private var dirty = false
+    private var initialized = false
 
     data class CaptureStats(
         val tcpCount: Long = 0,
@@ -66,54 +60,47 @@ object CaptureStore {
 
     data class CaptureFileEntry(
         val label: String,
+        val fileName: String,
         val file: File,
-        val count: Int
-    )
-
-    data class SavedSessionInfo(
-        val name: String,
-        val dir: File,
-        val filesCount: Int,
-        val totalBytes: Long,
-        val lastModifiedMs: Long
+        val itemCount: Int
     )
 
     fun init(context: Context) {
-        if (appContext == null) {
-            appContext = context.applicationContext
+        val ctx = context.applicationContext
+        synchronized(lock) {
+            if (initialized) return
+            appContext = ctx
+            val dir = File(ctx.filesDir, "captures/freefire").apply { mkdirs() }
+            captureDir = dir
+
+            // Load existing single-file captures (append mode, zero duplicate folders)
+            loadArrayInto(File(dir, "Udp_PaCkets.json"), udpRawJson)
+            loadArrayInto(File(dir, "Tcp_PaCket.json"), tcpRawJson)
+            loadArrayInto(File(dir, "Udp_DeCoded_DaTa.json"), udpDecodedJson)
+            loadArrayInto(File(dir, "Tcp_DeCoded_DaTa.json"), tcpDecodedJson)
+            loadArrayInto(File(dir, "UdpxKey.json"), udpKeysJson)
+            loadArrayInto(File(dir, "session_keys.json"), sessionKeysJson)
+
+            // Ensure all 6 files exist on disk from the start
+            ensureFileExists(File(dir, "Udp_PaCkets.json"), udpRawJson)
+            ensureFileExists(File(dir, "Tcp_PaCket.json"), tcpRawJson)
+            ensureFileExists(File(dir, "Udp_DeCoded_DaTa.json"), udpDecodedJson)
+            ensureFileExists(File(dir, "Tcp_DeCoded_DaTa.json"), tcpDecodedJson)
+            ensureFileExists(File(dir, "UdpxKey.json"), udpKeysJson)
+            ensureFileExists(File(dir, "session_keys.json"), sessionKeysJson)
+
+            _stats.value = CaptureStats(
+                tcpCount = tcpRawJson.length().toLong(),
+                udpCount = udpRawJson.length().toLong(),
+                decodedCount = (tcpDecodedJson.length() + udpDecodedJson.length()).toLong(),
+                totalBytes = 0L
+            )
+            initialized = true
         }
     }
 
     fun startSession(context: Context) {
         init(context)
-        val ctx = context.applicationContext
-        val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
-        val name = "FreeFire_$stamp"
-        val dir = File(File(ctx.filesDir, "captures"), name).apply { mkdirs() }
-
-        synchronized(lock) {
-            closePcapLocked()
-            sessionDir = dir
-            _activeSessionName.value = name
-            dirty = true
-
-            val pcapFile = File(dir, "capture.pcap")
-            val fos = FileOutputStream(pcapFile)
-            val bos = BufferedOutputStream(fos, 32768)
-            val globalHeader = ByteBuffer.allocate(24).order(ByteOrder.LITTLE_ENDIAN)
-                .putInt(0xA1B2C3D4.toInt())
-                .putShort(2)
-                .putShort(4)
-                .putInt(0)
-                .putInt(0)
-                .putInt(65535)
-                .putInt(101)
-                .array()
-            bos.write(globalHeader)
-            bos.flush()
-            pcapOut = bos
-        }
-
         ioScope?.cancel()
         ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO).apply {
             launch {
@@ -127,9 +114,6 @@ object CaptureStore {
 
     fun stopSession() {
         flushToDisk()
-        synchronized(lock) {
-            closePcapLocked()
-        }
         ioScope?.cancel()
         ioScope = null
     }
@@ -144,13 +128,12 @@ object CaptureStore {
             put("mask", mask)
         }
         synchronized(lock) {
-            val exists = udpKeysList.any {
-                it.optString("key_hex") == keyHex && it.optString("mask") == mask
+            for (i in 0 until udpKeysJson.length()) {
+                val item = udpKeysJson.optJSONObject(i) ?: continue
+                if (item.optString("key_hex") == keyHex && item.optString("mask") == mask) return
             }
-            if (!exists) {
-                udpKeysList.add(obj)
-                dirty = true
-            }
+            udpKeysJson.put(obj)
+            dirty = true
         }
     }
 
@@ -162,17 +145,19 @@ object CaptureStore {
             put("iv_hex", ivHex)
         }
         synchronized(lock) {
-            val exists = sessionKeysList.any {
-                it.optString("key_hex") == keyHex && it.optString("iv_hex") == ivHex
+            for (i in 0 until sessionKeysJson.length()) {
+                val item = sessionKeysJson.optJSONObject(i) ?: continue
+                if (item.optString("key_hex") == keyHex && item.optString("iv_hex") == ivHex) return
             }
-            if (!exists) {
-                sessionKeysList.add(obj)
-                dirty = true
-            }
+            sessionKeysJson.put(obj)
+            dirty = true
         }
     }
 
     fun addPacket(pkt: DecodedPacket) {
+        val rawObj = packetToJson(pkt, includeDecoded = false)
+        val decObj = if (pkt.decoded) packetToJson(pkt, includeDecoded = true) else null
+
         synchronized(lock) {
             if (packets.size >= MAX_MEMORY_PACKETS) {
                 packets.removeLast()
@@ -180,26 +165,19 @@ object CaptureStore {
             packets.addFirst(pkt)
 
             if (pkt.protocol == ProtocolType.TCP) {
-                tcpRawList.add(pkt)
-                if (pkt.decoded) {
-                    tcpDecodedList.add(pkt)
-                }
+                tcpRawJson.put(rawObj)
+                if (decObj != null) tcpDecodedJson.put(decObj)
             } else {
-                udpRawList.add(pkt)
-                if (pkt.decoded) {
-                    udpDecodedList.add(pkt)
-                }
-            }
-            if (pkt.ipPacket.isNotEmpty()) {
-                pendingPcapQueue.addLast(pkt)
+                udpRawJson.put(rawObj)
+                if (decObj != null) udpDecodedJson.put(decObj)
             }
             dirty = true
 
             val prev = _stats.value
             _stats.value = CaptureStats(
-                tcpCount = prev.tcpCount + if (pkt.protocol == ProtocolType.TCP) 1 else 0,
-                udpCount = prev.udpCount + if (pkt.protocol == ProtocolType.UDP) 1 else 0,
-                decodedCount = prev.decodedCount + if (pkt.decoded) 1 else 0,
+                tcpCount = tcpRawJson.length().toLong(),
+                udpCount = udpRawJson.length().toLong(),
+                decodedCount = (tcpDecodedJson.length() + udpDecodedJson.length()).toLong(),
                 totalBytes = prev.totalBytes + pkt.payloadLength
             )
             _packetFeed.value = packets.toList()
@@ -209,132 +187,90 @@ object CaptureStore {
     fun clear() {
         synchronized(lock) {
             packets.clear()
-            tcpRawList.clear()
-            tcpDecodedList.clear()
-            udpRawList.clear()
-            udpDecodedList.clear()
-            udpKeysList.clear()
-            sessionKeysList.clear()
-            pendingPcapQueue.clear()
+            clearJsonArray(tcpRawJson)
+            clearJsonArray(tcpDecodedJson)
+            clearJsonArray(udpRawJson)
+            clearJsonArray(udpDecodedJson)
+            clearJsonArray(udpKeysJson)
+            clearJsonArray(sessionKeysJson)
             seqGen.set(0)
             _stats.value = CaptureStats()
             _packetFeed.value = emptyList()
             dirty = true
         }
+        flushToDisk()
     }
 
     fun flushToDisk() {
         val dir: File
-        val pcapBatch: List<DecodedPacket>
-        val tcpRawSnap: List<DecodedPacket>
-        val tcpDecSnap: List<DecodedPacket>
-        val udpRawSnap: List<DecodedPacket>
-        val udpDecSnap: List<DecodedPacket>
-        val udpKeysSnap: JSONArray
-        val sessKeysSnap: JSONArray
-        val shouldWriteJson: Boolean
+        val udpRawText: String
+        val tcpRawText: String
+        val udpDecText: String
+        val tcpDecText: String
+        val udpKeyText: String
+        val sessKeyText: String
 
         synchronized(lock) {
-            dir = sessionDir ?: return
-            pcapBatch = pendingPcapQueue.toList()
-            pendingPcapQueue.clear()
-            shouldWriteJson = dirty
+            dir = captureDir ?: return
+            if (!dirty) return
             dirty = false
-            tcpRawSnap = if (shouldWriteJson) tcpRawList.toList() else emptyList()
-            tcpDecSnap = if (shouldWriteJson) tcpDecodedList.toList() else emptyList()
-            udpRawSnap = if (shouldWriteJson) udpRawList.toList() else emptyList()
-            udpDecSnap = if (shouldWriteJson) udpDecodedList.toList() else emptyList()
-            udpKeysSnap = JSONArray().apply {
-                if (shouldWriteJson) udpKeysList.forEach { put(it) }
-            }
-            sessKeysSnap = JSONArray().apply {
-                if (shouldWriteJson) sessionKeysList.forEach { put(it) }
-            }
+            udpRawText = udpRawJson.toString(2)
+            tcpRawText = tcpRawJson.toString(2)
+            udpDecText = udpDecodedJson.toString(2)
+            tcpDecText = tcpDecodedJson.toString(2)
+            udpKeyText = udpKeysJson.toString(2)
+            sessKeyText = sessionKeysJson.toString(2)
         }
 
-        if (pcapBatch.isNotEmpty()) {
-            synchronized(lock) {
-                val bos = pcapOut
-                if (bos != null) {
-                    for (pkt in pcapBatch) {
-                        val raw = pkt.ipPacket
-                        val sec = (pkt.timestampMs / 1000L).toInt()
-                        val usec = ((pkt.timestampMs % 1000L) * 1000L).toInt()
-                        val recHeader = ByteBuffer.allocate(16).order(ByteOrder.LITTLE_ENDIAN)
-                            .putInt(sec)
-                            .putInt(usec)
-                            .putInt(raw.size)
-                            .putInt(raw.size)
-                            .array()
-                        bos.write(recHeader)
-                        bos.write(raw)
-                    }
-                    bos.flush()
-                }
-            }
-        }
+        writeAtomicText(File(dir, "Udp_PaCkets.json"), udpRawText)
+        writeAtomicText(File(dir, "Tcp_PaCket.json"), tcpRawText)
+        writeAtomicText(File(dir, "Udp_DeCoded_DaTa.json"), udpDecText)
+        writeAtomicText(File(dir, "Tcp_DeCoded_DaTa.json"), tcpDecText)
+        writeAtomicText(File(dir, "UdpxKey.json"), udpKeyText)
+        writeAtomicText(File(dir, "session_keys.json"), sessKeyText)
+    }
 
-        if (shouldWriteJson) {
-            writeAtomicJson(File(dir, "Udp_PaCkets.json"), packetsToJsonArray(udpRawSnap, includeDecoded = false))
-            writeAtomicJson(File(dir, "Tcp_PaCket.json"), packetsToJsonArray(tcpRawSnap, includeDecoded = false))
-            writeAtomicJson(File(dir, "Udp_DeCoded_DaTa.json"), packetsToJsonArray(udpDecSnap, includeDecoded = true))
-            writeAtomicJson(File(dir, "Tcp_DeCoded_DaTa.json"), packetsToJsonArray(tcpDecSnap, includeDecoded = true))
-            writeAtomicJson(File(dir, "UdpxKey.json"), udpKeysSnap)
-            writeAtomicJson(File(dir, "session_keys.json"), sessKeysSnap)
+    fun getCaptureFiles(context: Context): List<CaptureFileEntry> {
+        init(context)
+        flushToDisk()
+        val dir = synchronized(lock) { captureDir } ?: return emptyList()
+        return synchronized(lock) {
+            listOf(
+                CaptureFileEntry("UDP Raw", "Udp_PaCkets.json", File(dir, "Udp_PaCkets.json"), udpRawJson.length()),
+                CaptureFileEntry("TCP Raw", "Tcp_PaCket.json", File(dir, "Tcp_PaCket.json"), tcpRawJson.length()),
+                CaptureFileEntry("UDP Decoded", "Udp_DeCoded_DaTa.json", File(dir, "Udp_DeCoded_DaTa.json"), udpDecodedJson.length()),
+                CaptureFileEntry("TCP Decoded", "Tcp_DeCoded_DaTa.json", File(dir, "Tcp_DeCoded_DaTa.json"), tcpDecodedJson.length()),
+                CaptureFileEntry("UDP Keys", "UdpxKey.json", File(dir, "UdpxKey.json"), udpKeysJson.length()),
+                CaptureFileEntry("Session Keys", "session_keys.json", File(dir, "session_keys.json"), sessionKeysJson.length())
+            )
         }
     }
 
-    fun getSessionFileEntries(dir: File): List<CaptureFileEntry> {
-        val defs = listOf(
-            "UDP Raw (Udp_PaCkets.json)" to "Udp_PaCkets.json",
-            "TCP Raw (Tcp_PaCket.json)" to "Tcp_PaCket.json",
-            "UDP Decoded (Udp_DeCoded_DaTa.json)" to "Udp_DeCoded_DaTa.json",
-            "TCP Decoded (Tcp_DeCoded_DaTa.json)" to "Tcp_DeCoded_DaTa.json",
-            "UDP Keys (UdpxKey.json)" to "UdpxKey.json",
-            "Session Keys (session_keys.json)" to "session_keys.json",
-            "Wireshark PCAP (capture.pcap)" to "capture.pcap"
-        )
-        return defs.mapNotNull { (label, fileName) ->
-            val f = File(dir, fileName)
-            if (f.exists()) {
-                CaptureFileEntry(label = label, file = f, count = 0)
-            } else {
-                null
-            }
-        }
-    }
-
-    fun listSavedSessions(context: Context): List<SavedSessionInfo> {
-        val root = File(context.filesDir, "captures")
-        if (!root.exists()) return emptyList()
-        return (root.listFiles() ?: emptyArray())
-            .filter { it.isDirectory }
-            .map { dir ->
-                val files = dir.listFiles()?.filter { it.isFile } ?: emptyList()
-                SavedSessionInfo(
-                    name = dir.name,
-                    dir = dir,
-                    filesCount = files.size,
-                    totalBytes = files.sumOf { it.length() },
-                    lastModifiedMs = dir.lastModified()
-                )
-            }
-            .sortedByDescending { it.lastModifiedMs }
-    }
-
-    fun saveSingleFileToDownloads(context: Context, sessionName: String, file: File): String? {
+    fun saveSingleFileToDownloads(context: Context, file: File): String? {
         flushToDisk()
         if (!file.exists()) return null
-        val subFolder = "NetTraceVPN/$sessionName"
-        val mime = if (file.name.endsWith(".pcap")) "application/vnd.tcpdump.pcap" else "application/json"
+        val subFolder = "NetTraceVPN"
 
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val resolver = context.contentResolver
+            // Delete any existing duplicate with the same name so Android never creates (1), (2), (3)
+            val existingUri = findExistingDownloadUri(context, file.name, subFolder)
+            if (existingUri != null) {
+                try {
+                    resolver.openOutputStream(existingUri, "wt")?.use { out ->
+                        file.inputStream().use { inp -> inp.copyTo(out) }
+                    }
+                    return "${Environment.DIRECTORY_DOWNLOADS}/$subFolder/${file.name}"
+                } catch (_: Exception) {
+                    try { resolver.delete(existingUri, null, null) } catch (_: Exception) {}
+                }
+            }
+
             val values = ContentValues().apply {
                 put(MediaStore.Downloads.DISPLAY_NAME, file.name)
-                put(MediaStore.Downloads.MIME_TYPE, mime)
+                put(MediaStore.Downloads.MIME_TYPE, "application/json")
                 put(MediaStore.Downloads.RELATIVE_PATH, "${Environment.DIRECTORY_DOWNLOADS}/$subFolder")
             }
-            val resolver = context.contentResolver
             val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values) ?: return null
             resolver.openOutputStream(uri)?.use { out ->
                 file.inputStream().use { inp -> inp.copyTo(out) }
@@ -352,86 +288,65 @@ object CaptureStore {
         }
     }
 
-    fun saveSessionToDownloads(context: Context, session: SavedSessionInfo? = null): List<String> {
-        flushToDisk()
-        val sourceDir = session?.dir ?: synchronized(lock) { sessionDir }
-            ?: return emptyList()
-        val files = sourceDir.listFiles()?.filter { it.isFile && it.length() > 0 } ?: return emptyList()
-        val savedNames = mutableListOf<String>()
-        for (file in files) {
-            saveSingleFileToDownloads(context, sourceDir.name, file)?.let { savedNames.add(it) }
+    fun saveAllFilesToDownloads(context: Context): List<String> {
+        val entries = getCaptureFiles(context)
+        val saved = mutableListOf<String>()
+        for (entry in entries) {
+            saveSingleFileToDownloads(context, entry.file)?.let { saved.add(it) }
         }
-        return savedNames
+        return saved
     }
 
-    fun exportPcap(context: Context): File {
-        flushToDisk()
-        synchronized(lock) {
-            val activeFile = sessionDir?.let { File(it, "capture.pcap") }
-            if (activeFile != null && activeFile.exists() && activeFile.length() > 24) {
-                val copyDir = File(context.cacheDir, "exports").apply { mkdirs() }
-                val dest = File(copyDir, "${sessionDir?.name ?: "nettrace"}.pcap")
-                activeFile.copyTo(dest, overwrite = true)
-                return dest
+    private fun findExistingDownloadUri(context: Context, displayName: String, subFolder: String): Uri? {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return null
+        val projection = arrayOf(MediaStore.Downloads._ID)
+        val selection = "${MediaStore.Downloads.DISPLAY_NAME} = ? AND ${MediaStore.Downloads.RELATIVE_PATH} LIKE ?"
+        val args = arrayOf(displayName, "%$subFolder%")
+        return try {
+            context.contentResolver.query(
+                MediaStore.Downloads.EXTERNAL_CONTENT_URI,
+                projection,
+                selection,
+                args,
+                null
+            )?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    val id = cursor.getLong(cursor.getColumnIndexOrThrow(MediaStore.Downloads._ID))
+                    Uri.withAppendedPath(MediaStore.Downloads.EXTERNAL_CONTENT_URI, id.toString())
+                } else null
             }
+        } catch (_: Exception) {
+            null
         }
-
-        val dir = File(context.cacheDir, "exports").apply { mkdirs() }
-        val file = File(dir, "nettrace_${System.currentTimeMillis()}.pcap")
-        val snapshot = synchronized(lock) { packets.reversed() }
-
-        FileOutputStream(file).use { fos ->
-            val globalHeader = ByteBuffer.allocate(24).order(ByteOrder.LITTLE_ENDIAN)
-                .putInt(0xA1B2C3D4.toInt())
-                .putShort(2)
-                .putShort(4)
-                .putInt(0)
-                .putInt(0)
-                .putInt(65535)
-                .putInt(101)
-                .array()
-            fos.write(globalHeader)
-
-            for (pkt in snapshot) {
-                val raw = pkt.ipPacket
-                if (raw.isEmpty()) continue
-                val sec = (pkt.timestampMs / 1000L).toInt()
-                val usec = ((pkt.timestampMs % 1000L) * 1000L).toInt()
-                val recHeader = ByteBuffer.allocate(16).order(ByteOrder.LITTLE_ENDIAN)
-                    .putInt(sec)
-                    .putInt(usec)
-                    .putInt(raw.size)
-                    .putInt(raw.size)
-                    .array()
-                fos.write(recHeader)
-                fos.write(raw)
-            }
-        }
-        return file
     }
 
-    fun exportJson(context: Context): File {
-        flushToDisk()
-        val dir = File(context.cacheDir, "exports").apply { mkdirs() }
-        val file = File(dir, "nettrace_decoded_${System.currentTimeMillis()}.json")
-        val snapshot = synchronized(lock) { packets.reversed() }
-        file.writeText(packetsToJsonArray(snapshot, includeDecoded = true).toString(2))
-        return file
-    }
-
-    private fun closePcapLocked() {
+    private fun loadArrayInto(file: File, target: JSONArray) {
+        if (!file.exists()) return
         try {
-            pcapOut?.flush()
-            pcapOut?.close()
+            val arr = JSONArray(file.readText())
+            for (i in 0 until arr.length()) {
+                target.put(arr.get(i))
+            }
         } catch (_: Exception) {
         }
-        pcapOut = null
     }
 
-    private fun writeAtomicJson(target: File, arr: JSONArray) {
+    private fun ensureFileExists(file: File, arr: JSONArray) {
+        if (!file.exists()) {
+            writeAtomicText(file, arr.toString(2))
+        }
+    }
+
+    private fun clearJsonArray(arr: JSONArray) {
+        while (arr.length() > 0) {
+            arr.remove(arr.length() - 1)
+        }
+    }
+
+    private fun writeAtomicText(target: File, text: String) {
         try {
             val tmp = File(target.parentFile, "${target.name}.tmp")
-            tmp.writeText(arr.toString(2))
+            tmp.writeText(text)
             if (!tmp.renameTo(target)) {
                 tmp.copyTo(target, overwrite = true)
                 tmp.delete()
@@ -440,39 +355,35 @@ object CaptureStore {
         }
     }
 
-    private fun packetsToJsonArray(list: List<DecodedPacket>, includeDecoded: Boolean): JSONArray {
-        val arr = JSONArray()
-        for (pkt in list) {
-            val obj = JSONObject()
-            obj.put("seq", pkt.seq)
-            obj.put("timestampMs", pkt.timestampMs)
-            obj.put("protocol", pkt.protocol.name)
-            obj.put("direction", pkt.direction.name)
-            obj.put("src", "${pkt.srcIp}:${pkt.srcPort}")
-            obj.put("dst", "${pkt.dstIp}:${pkt.dstPort}")
-            obj.put("length", pkt.payloadLength)
-            obj.put("packet_hex", pkt.payloadHex)
-            if (includeDecoded) {
-                obj.put("decoded", pkt.decoded)
-                obj.put("method", pkt.decodeMethod)
-                obj.put("summary", pkt.summary)
-                pkt.plainHex?.let { obj.put("plain_hex", it) }
-                pkt.udpHeader?.let { hdr ->
-                    val hObj = JSONObject()
-                    hObj.put("cmd", hdr.cmd)
-                    hObj.put("cmd_name", hdr.cmdName)
-                    hObj.put("send_option", hdr.sendOption)
-                    hObj.put("order_id", hdr.orderId)
-                    hObj.put("flags", hdr.flags)
-                    hObj.put("layout", hdr.layout)
-                    hObj.put("crc7_ok", hdr.crc7Ok)
-                    obj.put("udp_header", hObj)
-                }
-                pkt.protobufTree?.let { obj.put("protobuf", protoToJson(it)) }
+    private fun packetToJson(pkt: DecodedPacket, includeDecoded: Boolean): JSONObject {
+        val obj = JSONObject()
+        obj.put("seq", pkt.seq)
+        obj.put("timestampMs", pkt.timestampMs)
+        obj.put("protocol", pkt.protocol.name)
+        obj.put("direction", pkt.direction.name)
+        obj.put("src", "${pkt.srcIp}:${pkt.srcPort}")
+        obj.put("dst", "${pkt.dstIp}:${pkt.dstPort}")
+        obj.put("length", pkt.payloadLength)
+        obj.put("packet_hex", pkt.payloadHex)
+        if (includeDecoded) {
+            obj.put("decoded", pkt.decoded)
+            obj.put("method", pkt.decodeMethod)
+            obj.put("summary", pkt.summary)
+            pkt.plainHex?.let { obj.put("plain_hex", it) }
+            pkt.udpHeader?.let { hdr ->
+                val hObj = JSONObject()
+                hObj.put("cmd", hdr.cmd)
+                hObj.put("cmd_name", hdr.cmdName)
+                hObj.put("send_option", hdr.sendOption)
+                hObj.put("order_id", hdr.orderId)
+                hObj.put("flags", hdr.flags)
+                hObj.put("layout", hdr.layout)
+                hObj.put("crc7_ok", hdr.crc7Ok)
+                obj.put("udp_header", hObj)
             }
-            arr.put(obj)
+            pkt.protobufTree?.let { obj.put("protobuf", protoToJson(it)) }
         }
-        return arr
+        return obj
     }
 
     private fun protoToJson(fields: List<ProtoField>): JSONArray {

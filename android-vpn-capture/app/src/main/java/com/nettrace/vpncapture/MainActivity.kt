@@ -1,13 +1,19 @@
 package com.nettrace.vpncapture
 
 import android.Manifest
+import android.app.AppOpsManager
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Color
+import android.net.Uri
 import android.net.VpnService
 import android.os.Build
 import android.os.Bundle
+import android.os.Process
+import android.provider.Settings
 import android.view.LayoutInflater
+import android.view.View
 import android.view.ViewGroup
 import android.widget.EditText
 import android.widget.Toast
@@ -27,6 +33,7 @@ import com.nettrace.vpncapture.model.DecodedPacket
 import com.nettrace.vpncapture.model.DecoderConfig
 import com.nettrace.vpncapture.model.ProtoField
 import com.nettrace.vpncapture.model.ProtocolType
+import com.nettrace.vpncapture.overlay.OverlayControlService
 import com.nettrace.vpncapture.storage.CaptureStore
 import com.nettrace.vpncapture.vpn.NetTraceVpnService
 import kotlinx.coroutines.Dispatchers
@@ -40,6 +47,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var binding: ActivityMainBinding
     private val adapter = PacketAdapter { showPacketDetails(it) }
     private var currentFilter = FilterMode.ALL
+    private var pendingDownloadFile: File? = null
 
     private enum class FilterMode { ALL, UDP, TCP, DECODED }
 
@@ -53,7 +61,15 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private var pendingSaveSession: CaptureStore.SavedSessionInfo? = null
+    private val overlayPermissionLauncher = registerForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) {
+        if (Settings.canDrawOverlays(this)) {
+            startOverlayService()
+        } else {
+            Toast.makeText(this, "Overlay permission is needed for floating button", Toast.LENGTH_SHORT).show()
+        }
+    }
 
     private val notifPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
@@ -63,11 +79,16 @@ class MainActivity : AppCompatActivity() {
         ActivityResultContracts.RequestPermission()
     ) { granted ->
         if (granted) {
-            performSaveToDownloads(pendingSaveSession)
+            val single = pendingDownloadFile
+            if (single != null) {
+                downloadSingleFile(single)
+            } else {
+                downloadAllFiles()
+            }
         } else {
             Toast.makeText(this, "Storage permission needed to save to Downloads", Toast.LENGTH_SHORT).show()
         }
-        pendingSaveSession = null
+        pendingDownloadFile = null
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -94,14 +115,16 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
-        binding.btnSavedFiles.setOnClickListener { showSavedFilesDialog() }
+        binding.btnOverlay.setOnClickListener { toggleOverlayButton() }
+        binding.btnSavedFiles.setOnClickListener { showCaptureFilesDialog() }
+        binding.btnDownloadAll.setOnClickListener { showCaptureFilesDialog() }
+        binding.btnAutoStop.setOnClickListener { handleAutoStopSetup() }
         binding.btnKeys.setOnClickListener { showKeysDialog() }
         binding.btnClear.setOnClickListener {
             CaptureStore.clear()
             ProtocolDecoder.resetSessionHints()
+            Toast.makeText(this, "Cleared all capture files", Toast.LENGTH_SHORT).show()
         }
-        binding.btnExportPcap.setOnClickListener { exportAndShare(isPcap = true) }
-        binding.btnExportJson.setOnClickListener { exportAndShare(isPcap = false) }
 
         binding.filterGroup.setOnCheckedStateChangeListener { _, checkedIds ->
             currentFilter = when (checkedIds.firstOrNull()) {
@@ -122,9 +145,17 @@ class MainActivity : AppCompatActivity() {
 
         lifecycleScope.launch {
             CaptureStore.stats.collectLatest { s ->
-                val kb = s.totalBytes / 1024.0
-                binding.tvStats.text = "TCP ${s.tcpCount} · UDP ${s.udpCount} · Decoded ${s.decodedCount} · %.1f KB".format(kb)
+                binding.tvStatUdp.text = s.udpCount.toString()
+                binding.tvStatTcp.text = s.tcpCount.toString()
+                binding.tvStatDecoded.text = s.decodedCount.toString()
+                binding.tvStatBytes.text = "%.1f KB".format(s.totalBytes / 1024.0)
                 updateToggleUi()
+            }
+        }
+
+        lifecycleScope.launch {
+            CaptureStore.isOverlayRunning.collectLatest {
+                updateOverlayButtonUi()
             }
         }
 
@@ -137,6 +168,26 @@ class MainActivity : AppCompatActivity() {
         }
 
         updateToggleUi()
+        updateAutoStopUi()
+        updateOverlayButtonUi()
+
+        if (intent?.getBooleanExtra(OverlayControlService.EXTRA_AUTO_START_VPN, false) == true) {
+            requestAndStartVpn()
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        if (intent.getBooleanExtra(OverlayControlService.EXTRA_AUTO_START_VPN, false) && !CaptureStore.isVpnRunning) {
+            requestAndStartVpn()
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        updateToggleUi()
+        updateAutoStopUi()
+        updateOverlayButtonUi()
     }
 
     private fun applyFilter(list: List<DecodedPacket>) {
@@ -146,7 +197,43 @@ class MainActivity : AppCompatActivity() {
             FilterMode.TCP -> list.filter { it.protocol == ProtocolType.TCP }
             FilterMode.DECODED -> list.filter { it.decoded }
         }
+        binding.tvEmptyState.visibility = if (filtered.isEmpty()) View.VISIBLE else View.GONE
         adapter.submit(filtered)
+    }
+
+    private fun toggleOverlayButton() {
+        if (CaptureStore.isOverlayRunning.value) {
+            stopService(Intent(this, OverlayControlService::class.java).apply {
+                action = OverlayControlService.ACTION_HIDE
+            })
+            return
+        }
+        if (!Settings.canDrawOverlays(this)) {
+            val intent = Intent(
+                Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                Uri.parse("package:$packageName")
+            )
+            overlayPermissionLauncher.launch(intent)
+        } else {
+            startOverlayService()
+        }
+    }
+
+    private fun startOverlayService() {
+        val intent = Intent(this, OverlayControlService::class.java).apply {
+            action = OverlayControlService.ACTION_SHOW
+        }
+        ContextCompat.startForegroundService(this, intent)
+    }
+
+    private fun updateOverlayButtonUi() {
+        if (CaptureStore.isOverlayRunning.value) {
+            binding.btnOverlay.text = "Overlay ON"
+            binding.btnOverlay.setTextColor(Color.parseColor("#34D399"))
+        } else {
+            binding.btnOverlay.text = "Overlay Button"
+            binding.btnOverlay.setTextColor(Color.parseColor("#E2E8F0"))
+        }
     }
 
     private fun requestAndStartVpn() {
@@ -180,11 +267,57 @@ class MainActivity : AppCompatActivity() {
             binding.btnToggleVpn.text = getString(R.string.stop_capture)
             binding.btnToggleVpn.setBackgroundColor(Color.parseColor("#EF4444"))
             binding.btnToggleVpn.setTextColor(Color.WHITE)
+            binding.viewStatusDot.setBackgroundResource(R.drawable.dot_active)
+            binding.tvStatusLabel.text = "Capturing Free Fire Traffic"
+            binding.tvStatusLabel.setTextColor(Color.parseColor("#34D399"))
         } else {
             binding.btnToggleVpn.text = getString(R.string.start_capture)
             binding.btnToggleVpn.setBackgroundColor(Color.parseColor("#10B981"))
             binding.btnToggleVpn.setTextColor(Color.parseColor("#022C22"))
+            binding.viewStatusDot.setBackgroundResource(R.drawable.dot_idle)
+            binding.tvStatusLabel.text = "Standby · Free Fire Ready"
+            binding.tvStatusLabel.setTextColor(Color.parseColor("#CBD5E1"))
         }
+    }
+
+    private fun hasUsageAccess(): Boolean {
+        val appOps = getSystemService(Context.APP_OPS_SERVICE) as? AppOpsManager ?: return false
+        val mode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            appOps.unsafeCheckOpNoThrow(AppOpsManager.OPSTR_GET_USAGE_STATS, Process.myUid(), packageName)
+        } else {
+            @Suppress("DEPRECATION")
+            appOps.checkOpNoThrow(AppOpsManager.OPSTR_GET_USAGE_STATS, Process.myUid(), packageName)
+        }
+        return mode == AppOpsManager.MODE_ALLOWED
+    }
+
+    private fun updateAutoStopUi() {
+        if (hasUsageAccess()) {
+            binding.btnAutoStop.text = "Auto-Stop: ON"
+            binding.btnAutoStop.setTextColor(Color.parseColor("#34D399"))
+        } else {
+            binding.btnAutoStop.text = "Auto-Stop: Setup"
+            binding.btnAutoStop.setTextColor(Color.parseColor("#FBBF24"))
+        }
+    }
+
+    private fun handleAutoStopSetup() {
+        if (hasUsageAccess()) {
+            Toast.makeText(
+                this,
+                "Auto-Stop active: VPN stops automatically when you exit Free Fire.",
+                Toast.LENGTH_LONG
+            ).show()
+            return
+        }
+        AlertDialog.Builder(this)
+            .setTitle("Auto-Stop When Leaving Free Fire")
+            .setMessage("Grant Usage Access to NetTrace VPN so capture stops immediately when you exit Free Fire.")
+            .setPositiveButton("Open Settings") { _, _ ->
+                startActivity(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS))
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
     }
 
     private fun showKeysDialog() {
@@ -219,6 +352,100 @@ class MainActivity : AppCompatActivity() {
             }
             .setNegativeButton("Cancel", null)
             .show()
+    }
+
+    private fun showCaptureFilesDialog() {
+        lifecycleScope.launch {
+            val entries = withContext(Dispatchers.IO) {
+                CaptureStore.getCaptureFiles(this@MainActivity)
+            }
+            val labels = entries.map { e ->
+                val kb = e.file.length() / 1024.0
+                "${e.label} (${e.fileName}) · ${e.itemCount} items · %.1f KB".format(kb)
+            }.toTypedArray()
+
+            AlertDialog.Builder(this@MainActivity)
+                .setTitle("Captured Files (Tap to Download)")
+                .setItems(labels) { _, idx ->
+                    val chosen = entries[idx]
+                    showSingleFileActionDialog(chosen)
+                }
+                .setPositiveButton("Download All (6)") { _, _ ->
+                    requestDownloadAll()
+                }
+                .setNegativeButton("Close", null)
+                .show()
+        }
+    }
+
+    private fun showSingleFileActionDialog(entry: CaptureStore.CaptureFileEntry) {
+        AlertDialog.Builder(this)
+            .setTitle(entry.fileName)
+            .setMessage("${entry.label}\nEntries: ${entry.itemCount}\nSize: ${entry.file.length()} bytes")
+            .setPositiveButton("Download") { _, _ ->
+                requestDownloadSingle(entry.file)
+            }
+            .setNeutralButton("Share") { _, _ ->
+                val uri = FileProvider.getUriForFile(this, "${packageName}.fileprovider", entry.file)
+                val i = Intent(Intent.ACTION_SEND).apply {
+                    type = "application/json"
+                    putExtra(Intent.EXTRA_STREAM, uri)
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }
+                startActivity(Intent.createChooser(i, "Share ${entry.fileName}"))
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    private fun requestDownloadSingle(file: File) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q &&
+            ContextCompat.checkSelfPermission(this, Manifest.permission.WRITE_EXTERNAL_STORAGE)
+            != PackageManager.PERMISSION_GRANTED
+        ) {
+            pendingDownloadFile = file
+            legacyStorageLauncher.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE)
+            return
+        }
+        downloadSingleFile(file)
+    }
+
+    private fun requestDownloadAll() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q &&
+            ContextCompat.checkSelfPermission(this, Manifest.permission.WRITE_EXTERNAL_STORAGE)
+            != PackageManager.PERMISSION_GRANTED
+        ) {
+            pendingDownloadFile = null
+            legacyStorageLauncher.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE)
+            return
+        }
+        downloadAllFiles()
+    }
+
+    private fun downloadSingleFile(file: File) {
+        lifecycleScope.launch {
+            val savedPath = withContext(Dispatchers.IO) {
+                CaptureStore.saveSingleFileToDownloads(this@MainActivity, file)
+            }
+            Toast.makeText(
+                this@MainActivity,
+                if (savedPath != null) "Saved to $savedPath" else "Save failed",
+                Toast.LENGTH_LONG
+            ).show()
+        }
+    }
+
+    private fun downloadAllFiles() {
+        lifecycleScope.launch {
+            val saved = withContext(Dispatchers.IO) {
+                CaptureStore.saveAllFilesToDownloads(this@MainActivity)
+            }
+            Toast.makeText(
+                this@MainActivity,
+                if (saved.isNotEmpty()) "Saved ${saved.size} files to Downloads/NetTraceVPN/" else "No files to save",
+                Toast.LENGTH_LONG
+            ).show()
+        }
     }
 
     private fun showPacketDetails(pkt: DecodedPacket) {
@@ -258,152 +485,6 @@ class MainActivity : AppCompatActivity() {
             } else {
                 out.appendLine("${indent}field ${f.fieldNumber} ${f.wireType}: ${f.value}")
             }
-        }
-    }
-
-    private fun exportAndShare(isPcap: Boolean) {
-        lifecycleScope.launch {
-            val file: File = withContext(Dispatchers.IO) {
-                if (isPcap) CaptureStore.exportPcap(this@MainActivity)
-                else CaptureStore.exportJson(this@MainActivity)
-            }
-            val uri = FileProvider.getUriForFile(
-                this@MainActivity,
-                "${packageName}.fileprovider",
-                file
-            )
-            val shareIntent = Intent(Intent.ACTION_SEND).apply {
-                type = if (isPcap) "application/vnd.tcpdump.pcap" else "application/json"
-                putExtra(Intent.EXTRA_STREAM, uri)
-                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            }
-            startActivity(Intent.createChooser(shareIntent, "Share ${file.name}"))
-        }
-    }
-
-    private fun showSavedFilesDialog() {
-        lifecycleScope.launch {
-            val sessions = withContext(Dispatchers.IO) {
-                CaptureStore.flushToDisk()
-                CaptureStore.listSavedSessions(this@MainActivity)
-            }
-            if (sessions.isEmpty()) {
-                Toast.makeText(
-                    this@MainActivity,
-                    "No saved sessions yet. Start VPN capture first.",
-                    Toast.LENGTH_SHORT
-                ).show()
-                return@launch
-            }
-
-            val labels = sessions.map { s ->
-                val kb = s.totalBytes / 1024.0
-                "${s.name} · ${s.filesCount} files · %.1f KB".format(kb)
-            }.toTypedArray()
-
-            AlertDialog.Builder(this@MainActivity)
-                .setTitle("Saved Capture Sessions")
-                .setItems(labels) { _, idx ->
-                    showSessionActionsDialog(sessions[idx])
-                }
-                .setNegativeButton("Close", null)
-                .show()
-        }
-    }
-
-    private fun showSessionActionsDialog(session: CaptureStore.SavedSessionInfo) {
-        val entries = CaptureStore.getSessionFileEntries(session.dir)
-        if (entries.isEmpty()) {
-            Toast.makeText(this, "Session folder is empty.", Toast.LENGTH_SHORT).show()
-            return
-        }
-
-        val itemLabels = entries.map { entry ->
-            val kb = entry.file.length() / 1024.0
-            "${entry.label} · %.1f KB".format(kb)
-        }.toTypedArray()
-
-        AlertDialog.Builder(this)
-            .setTitle("${session.name} (Tap file to Download)")
-            .setItems(itemLabels) { _, idx ->
-                val chosen = entries[idx]
-                showSingleFileActionDialog(session.name, chosen.label, chosen.file)
-            }
-            .setPositiveButton("Download All") { _, _ ->
-                saveWithPermissionCheck(session)
-            }
-            .setNegativeButton("Delete Session") { _, _ ->
-                lifecycleScope.launch(Dispatchers.IO) {
-                    session.dir.deleteRecursively()
-                    withContext(Dispatchers.Main) {
-                        Toast.makeText(this@MainActivity, "Deleted ${session.name}", Toast.LENGTH_SHORT).show()
-                    }
-                }
-            }
-            .setNeutralButton("Close", null)
-            .show()
-    }
-
-    private fun showSingleFileActionDialog(sessionName: String, label: String, file: File) {
-        AlertDialog.Builder(this)
-            .setTitle(file.name)
-            .setMessage("$label\nSize: ${file.length()} bytes")
-            .setPositiveButton("Download to Phone") { _, _ ->
-                if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q &&
-                    ContextCompat.checkSelfPermission(this, Manifest.permission.WRITE_EXTERNAL_STORAGE)
-                    != PackageManager.PERMISSION_GRANTED
-                ) {
-                    pendingSaveSession = null
-                    legacyStorageLauncher.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE)
-                } else {
-                    lifecycleScope.launch {
-                        val path = withContext(Dispatchers.IO) {
-                            CaptureStore.saveSingleFileToDownloads(this@MainActivity, sessionName, file)
-                        }
-                        Toast.makeText(
-                            this@MainActivity,
-                            if (path != null) "Saved to $path" else "Failed to save file",
-                            Toast.LENGTH_LONG
-                        ).show()
-                    }
-                }
-            }
-            .setNeutralButton("Share") { _, _ ->
-                val uri = FileProvider.getUriForFile(this, "${packageName}.fileprovider", file)
-                val i = Intent(Intent.ACTION_SEND).apply {
-                    type = if (file.name.endsWith(".pcap")) "application/vnd.tcpdump.pcap" else "application/json"
-                    putExtra(Intent.EXTRA_STREAM, uri)
-                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                }
-                startActivity(Intent.createChooser(i, "Share ${file.name}"))
-            }
-            .setNegativeButton("Cancel", null)
-            .show()
-    }
-
-    private fun saveWithPermissionCheck(session: CaptureStore.SavedSessionInfo?) {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q &&
-            ContextCompat.checkSelfPermission(this, Manifest.permission.WRITE_EXTERNAL_STORAGE)
-            != PackageManager.PERMISSION_GRANTED
-        ) {
-            pendingSaveSession = session
-            legacyStorageLauncher.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE)
-            return
-        }
-        performSaveToDownloads(session)
-    }
-
-    private fun performSaveToDownloads(session: CaptureStore.SavedSessionInfo?) {
-        lifecycleScope.launch {
-            val saved = withContext(Dispatchers.IO) {
-                CaptureStore.saveSessionToDownloads(this@MainActivity, session)
-            }
-            val msg = if (saved.isNotEmpty()) {
-                "Saved ${saved.size} files to Downloads/NetTraceVPN/"
-            } else {
-                "No captured packets to save yet."
-            }
-            Toast.makeText(this@MainActivity, msg, Toast.LENGTH_LONG).show()
         }
     }
 
