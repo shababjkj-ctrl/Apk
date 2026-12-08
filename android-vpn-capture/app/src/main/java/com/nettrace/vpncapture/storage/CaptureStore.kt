@@ -30,10 +30,12 @@ object CaptureStore {
     private val packets = ArrayDeque<DecodedPacket>(MAX_MEMORY_PACKETS)
     private val pendingPcapQueue = ArrayDeque<DecodedPacket>()
 
-    private val tcpList = mutableListOf<DecodedPacket>()
+    private val tcpRawList = mutableListOf<DecodedPacket>()
+    private val tcpDecodedList = mutableListOf<DecodedPacket>()
     private val udpRawList = mutableListOf<DecodedPacket>()
     private val udpDecodedList = mutableListOf<DecodedPacket>()
     private val udpKeysList = mutableListOf<JSONObject>()
+    private val sessionKeysList = mutableListOf<JSONObject>()
 
     private val _packetFeed = MutableStateFlow<List<DecodedPacket>>(emptyList())
     val packetFeed: StateFlow<List<DecodedPacket>> = _packetFeed
@@ -43,6 +45,8 @@ object CaptureStore {
 
     private val _activeSessionName = MutableStateFlow<String?>(null)
     val activeSessionName: StateFlow<String?> = _activeSessionName
+
+    val lastError = MutableStateFlow<String?>(null)
 
     @Volatile
     var isVpnRunning: Boolean = false
@@ -58,6 +62,12 @@ object CaptureStore {
         val udpCount: Long = 0,
         val decodedCount: Long = 0,
         val totalBytes: Long = 0
+    )
+
+    data class CaptureFileEntry(
+        val label: String,
+        val file: File,
+        val count: Int
     )
 
     data class SavedSessionInfo(
@@ -78,7 +88,7 @@ object CaptureStore {
         init(context)
         val ctx = context.applicationContext
         val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
-        val name = "session_$stamp"
+        val name = "FreeFire_$stamp"
         val dir = File(File(ctx.filesDir, "captures"), name).apply { mkdirs() }
 
         synchronized(lock) {
@@ -87,7 +97,6 @@ object CaptureStore {
             _activeSessionName.value = name
             dirty = true
 
-            // Initialize streaming PCAP file immediately
             val pcapFile = File(dir, "capture.pcap")
             val fos = FileOutputStream(pcapFile)
             val bos = BufferedOutputStream(fos, 32768)
@@ -109,7 +118,7 @@ object CaptureStore {
         ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO).apply {
             launch {
                 while (isActive) {
-                    delay(1500)
+                    delay(1200)
                     flushToDisk()
                 }
             }
@@ -145,6 +154,24 @@ object CaptureStore {
         }
     }
 
+    fun recordSessionKey(keyHex: String, ivHex: String, source: String) {
+        val obj = JSONObject().apply {
+            put("timestamp", SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss", Locale.US).format(Date()))
+            put("source", source)
+            put("key_hex", keyHex)
+            put("iv_hex", ivHex)
+        }
+        synchronized(lock) {
+            val exists = sessionKeysList.any {
+                it.optString("key_hex") == keyHex && it.optString("iv_hex") == ivHex
+            }
+            if (!exists) {
+                sessionKeysList.add(obj)
+                dirty = true
+            }
+        }
+    }
+
     fun addPacket(pkt: DecodedPacket) {
         synchronized(lock) {
             if (packets.size >= MAX_MEMORY_PACKETS) {
@@ -153,7 +180,10 @@ object CaptureStore {
             packets.addFirst(pkt)
 
             if (pkt.protocol == ProtocolType.TCP) {
-                tcpList.add(pkt)
+                tcpRawList.add(pkt)
+                if (pkt.decoded) {
+                    tcpDecodedList.add(pkt)
+                }
             } else {
                 udpRawList.add(pkt)
                 if (pkt.decoded) {
@@ -179,10 +209,12 @@ object CaptureStore {
     fun clear() {
         synchronized(lock) {
             packets.clear()
-            tcpList.clear()
+            tcpRawList.clear()
+            tcpDecodedList.clear()
             udpRawList.clear()
             udpDecodedList.clear()
             udpKeysList.clear()
+            sessionKeysList.clear()
             pendingPcapQueue.clear()
             seqGen.set(0)
             _stats.value = CaptureStats()
@@ -194,10 +226,12 @@ object CaptureStore {
     fun flushToDisk() {
         val dir: File
         val pcapBatch: List<DecodedPacket>
-        val tcpSnap: List<DecodedPacket>
+        val tcpRawSnap: List<DecodedPacket>
+        val tcpDecSnap: List<DecodedPacket>
         val udpRawSnap: List<DecodedPacket>
         val udpDecSnap: List<DecodedPacket>
-        val keysSnap: JSONArray
+        val udpKeysSnap: JSONArray
+        val sessKeysSnap: JSONArray
         val shouldWriteJson: Boolean
 
         synchronized(lock) {
@@ -206,11 +240,15 @@ object CaptureStore {
             pendingPcapQueue.clear()
             shouldWriteJson = dirty
             dirty = false
-            tcpSnap = if (shouldWriteJson) tcpList.toList() else emptyList()
+            tcpRawSnap = if (shouldWriteJson) tcpRawList.toList() else emptyList()
+            tcpDecSnap = if (shouldWriteJson) tcpDecodedList.toList() else emptyList()
             udpRawSnap = if (shouldWriteJson) udpRawList.toList() else emptyList()
             udpDecSnap = if (shouldWriteJson) udpDecodedList.toList() else emptyList()
-            keysSnap = JSONArray().apply {
+            udpKeysSnap = JSONArray().apply {
                 if (shouldWriteJson) udpKeysList.forEach { put(it) }
+            }
+            sessKeysSnap = JSONArray().apply {
+                if (shouldWriteJson) sessionKeysList.forEach { put(it) }
             }
         }
 
@@ -237,10 +275,32 @@ object CaptureStore {
         }
 
         if (shouldWriteJson) {
-            writeAtomicJson(File(dir, "Tcp_PaCket.json"), packetsToJsonArray(tcpSnap, includeDecoded = true))
             writeAtomicJson(File(dir, "Udp_PaCkets.json"), packetsToJsonArray(udpRawSnap, includeDecoded = false))
+            writeAtomicJson(File(dir, "Tcp_PaCket.json"), packetsToJsonArray(tcpRawSnap, includeDecoded = false))
             writeAtomicJson(File(dir, "Udp_DeCoded_DaTa.json"), packetsToJsonArray(udpDecSnap, includeDecoded = true))
-            writeAtomicJson(File(dir, "UdpxKey.json"), keysSnap)
+            writeAtomicJson(File(dir, "Tcp_DeCoded_DaTa.json"), packetsToJsonArray(tcpDecSnap, includeDecoded = true))
+            writeAtomicJson(File(dir, "UdpxKey.json"), udpKeysSnap)
+            writeAtomicJson(File(dir, "session_keys.json"), sessKeysSnap)
+        }
+    }
+
+    fun getSessionFileEntries(dir: File): List<CaptureFileEntry> {
+        val defs = listOf(
+            "UDP Raw (Udp_PaCkets.json)" to "Udp_PaCkets.json",
+            "TCP Raw (Tcp_PaCket.json)" to "Tcp_PaCket.json",
+            "UDP Decoded (Udp_DeCoded_DaTa.json)" to "Udp_DeCoded_DaTa.json",
+            "TCP Decoded (Tcp_DeCoded_DaTa.json)" to "Tcp_DeCoded_DaTa.json",
+            "UDP Keys (UdpxKey.json)" to "UdpxKey.json",
+            "Session Keys (session_keys.json)" to "session_keys.json",
+            "Wireshark PCAP (capture.pcap)" to "capture.pcap"
+        )
+        return defs.mapNotNull { (label, fileName) ->
+            val f = File(dir, fileName)
+            if (f.exists()) {
+                CaptureFileEntry(label = label, file = f, count = 0)
+            } else {
+                null
+            }
         }
     }
 
@@ -262,40 +322,44 @@ object CaptureStore {
             .sortedByDescending { it.lastModifiedMs }
     }
 
+    fun saveSingleFileToDownloads(context: Context, sessionName: String, file: File): String? {
+        flushToDisk()
+        if (!file.exists()) return null
+        val subFolder = "NetTraceVPN/$sessionName"
+        val mime = if (file.name.endsWith(".pcap")) "application/vnd.tcpdump.pcap" else "application/json"
+
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val values = ContentValues().apply {
+                put(MediaStore.Downloads.DISPLAY_NAME, file.name)
+                put(MediaStore.Downloads.MIME_TYPE, mime)
+                put(MediaStore.Downloads.RELATIVE_PATH, "${Environment.DIRECTORY_DOWNLOADS}/$subFolder")
+            }
+            val resolver = context.contentResolver
+            val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values) ?: return null
+            resolver.openOutputStream(uri)?.use { out ->
+                file.inputStream().use { inp -> inp.copyTo(out) }
+            }
+            "${Environment.DIRECTORY_DOWNLOADS}/$subFolder/${file.name}"
+        } else {
+            @Suppress("DEPRECATION")
+            val dlDir = File(
+                Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
+                subFolder
+            ).apply { mkdirs() }
+            val dest = File(dlDir, file.name)
+            file.copyTo(dest, overwrite = true)
+            dest.absolutePath
+        }
+    }
+
     fun saveSessionToDownloads(context: Context, session: SavedSessionInfo? = null): List<String> {
         flushToDisk()
         val sourceDir = session?.dir ?: synchronized(lock) { sessionDir }
             ?: return emptyList()
         val files = sourceDir.listFiles()?.filter { it.isFile && it.length() > 0 } ?: return emptyList()
         val savedNames = mutableListOf<String>()
-        val subFolder = "NetTraceVPN/${sourceDir.name}"
-
         for (file in files) {
-            val mime = if (file.name.endsWith(".pcap")) "application/vnd.tcpdump.pcap" else "application/json"
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                val values = ContentValues().apply {
-                    put(MediaStore.Downloads.DISPLAY_NAME, file.name)
-                    put(MediaStore.Downloads.MIME_TYPE, mime)
-                    put(MediaStore.Downloads.RELATIVE_PATH, "${Environment.DIRECTORY_DOWNLOADS}/$subFolder")
-                }
-                val resolver = context.contentResolver
-                val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
-                if (uri != null) {
-                    resolver.openOutputStream(uri)?.use { out ->
-                        file.inputStream().use { inp -> inp.copyTo(out) }
-                    }
-                    savedNames.add("${Environment.DIRECTORY_DOWNLOADS}/$subFolder/${file.name}")
-                }
-            } else {
-                @Suppress("DEPRECATION")
-                val dlDir = File(
-                    Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
-                    subFolder
-                ).apply { mkdirs() }
-                val dest = File(dlDir, file.name)
-                file.copyTo(dest, overwrite = true)
-                savedNames.add(dest.absolutePath)
-            }
+            saveSingleFileToDownloads(context, sourceDir.name, file)?.let { savedNames.add(it) }
         }
         return savedNames
     }

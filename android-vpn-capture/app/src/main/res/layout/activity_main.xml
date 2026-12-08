@@ -68,15 +68,15 @@
         app:layout_constraintStart_toStartOf="parent"
         app:layout_constraintTop_toBottomOf="@id/tvStats">
 
-        <com.google.android.material.switchmaterial.SwitchMaterial
-            android:id="@+id/switchFreeFireOnly"
+        <TextView
+            android:id="@+id/tvTargetApp"
             android:layout_width="0dp"
             android:layout_height="wrap_content"
             android:layout_weight="1"
-            android:checked="true"
-            android:text="Free Fire Only (Zero-Disturb Isolation)"
-            android:textColor="#CBD5E1"
-            android:textSize="13sp" />
+            android:fontFamily="monospace"
+            android:text="Target: Free Fire Only (com.dts.freefireth / max)"
+            android:textColor="#34D399"
+            android:textSize="12sp" />
     </LinearLayout>
 
     <LinearLayout

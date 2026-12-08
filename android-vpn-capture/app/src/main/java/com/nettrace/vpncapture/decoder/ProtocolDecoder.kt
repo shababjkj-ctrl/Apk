@@ -68,6 +68,20 @@ object ProtocolDecoder {
 
     fun updateConfig(newConfig: DecoderConfig) {
         config = newConfig
+        if (newConfig.teaKeyHex.isNotBlank()) {
+            com.nettrace.vpncapture.storage.CaptureStore.recordUdpKey(
+                keyHex = newConfig.teaKeyHex,
+                mask = newConfig.udpMask.ifBlank { "auto" },
+                source = "user_config"
+            )
+        }
+        if (newConfig.aesKeyHex.isNotBlank() || newConfig.aesIvHex.isNotBlank()) {
+            com.nettrace.vpncapture.storage.CaptureStore.recordSessionKey(
+                keyHex = newConfig.aesKeyHex,
+                ivHex = newConfig.aesIvHex,
+                source = "user_config"
+            )
+        }
     }
 
     fun getConfig(): DecoderConfig = config
@@ -538,6 +552,11 @@ object ProtocolDecoder {
                 bruteVotes[voteKey] = count
                 if (count >= 3 && confirmedBruteKey == null) {
                     confirmedBruteKey = voteKey
+                    com.nettrace.vpncapture.storage.CaptureStore.recordUdpKey(
+                        keyHex = "XOR_0x%02X".format(voteKey.first),
+                        mask = voteKey.second,
+                        source = "rudp_xor_confirmed"
+                    )
                 }
             }
         }

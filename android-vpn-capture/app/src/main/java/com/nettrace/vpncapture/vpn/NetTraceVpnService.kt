@@ -121,24 +121,21 @@ class NetTraceVpnService : VpnService() {
             .addDnsServer("8.8.8.8")
             .setBlocking(true)
 
-        if (freeFireOnly) {
-            var added = 0
-            for (pkg in TARGET_PACKAGES) {
-                if (isPackageInstalled(pkg)) {
-                    try {
-                        builder.addAllowedApplication(pkg)
-                        added++
-                    } catch (_: Exception) {
-                    }
-                }
+        var added = 0
+        for (pkg in TARGET_PACKAGES) {
+            try {
+                builder.addAllowedApplication(pkg)
+                added++
+            } catch (_: Exception) {
             }
-            if (added == 0) {
-                // Fallback: disallow only self so user can capture even before installing FF
-                try { builder.addDisallowedApplication(packageName) } catch (_: Exception) {}
-            }
-        } else {
-            try { builder.addDisallowedApplication(packageName) } catch (_: Exception) {}
         }
+        if (added == 0) {
+            CaptureStore.lastError.value = "Free Fire (com.dts.freefireth / com.dts.freefiremax) is not installed on this device."
+            stopForeground(STOP_FOREGROUND_REMOVE)
+            stopSelf()
+            return
+        }
+        CaptureStore.lastError.value = null
 
         tunInterface = builder.establish() ?: run {
             stopSelf()

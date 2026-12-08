@@ -128,6 +128,14 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
+        lifecycleScope.launch {
+            CaptureStore.lastError.collectLatest { err ->
+                if (!err.isNullOrBlank()) {
+                    Toast.makeText(this@MainActivity, err, Toast.LENGTH_LONG).show()
+                }
+            }
+        }
+
         updateToggleUi()
     }
 
@@ -153,7 +161,7 @@ class MainActivity : AppCompatActivity() {
     private fun startVpnService() {
         val intent = Intent(this, NetTraceVpnService::class.java).apply {
             action = NetTraceVpnService.ACTION_START
-            putExtra(NetTraceVpnService.EXTRA_FREEFIRE_ONLY, binding.switchFreeFireOnly.isChecked)
+            putExtra(NetTraceVpnService.EXTRA_FREEFIRE_ONLY, true)
         }
         ContextCompat.startForegroundService(this, intent)
         binding.btnToggleVpn.postDelayed({ updateToggleUi() }, 250)
@@ -304,33 +312,27 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun showSessionActionsDialog(session: CaptureStore.SavedSessionInfo) {
-        val fileNames = session.dir.listFiles()
-            ?.filter { it.isFile }
-            ?.sortedBy { it.name }
-            ?.joinToString("\n") { "• ${it.name} (${it.length() / 1024} KB)" }
-            ?: "Empty"
+        val entries = CaptureStore.getSessionFileEntries(session.dir)
+        if (entries.isEmpty()) {
+            Toast.makeText(this, "Session folder is empty.", Toast.LENGTH_SHORT).show()
+            return
+        }
+
+        val itemLabels = entries.map { entry ->
+            val kb = entry.file.length() / 1024.0
+            "${entry.label} · %.1f KB".format(kb)
+        }.toTypedArray()
 
         AlertDialog.Builder(this)
-            .setTitle(session.name)
-            .setMessage("Saved files:\n$fileNames")
-            .setPositiveButton("Save to Downloads") { _, _ ->
+            .setTitle("${session.name} (Tap file to Download)")
+            .setItems(itemLabels) { _, idx ->
+                val chosen = entries[idx]
+                showSingleFileActionDialog(session.name, chosen.label, chosen.file)
+            }
+            .setPositiveButton("Download All") { _, _ ->
                 saveWithPermissionCheck(session)
             }
-            .setNeutralButton("Share PCAP") { _, _ ->
-                val pcap = File(session.dir, "capture.pcap")
-                if (pcap.exists()) {
-                    val uri = FileProvider.getUriForFile(this, "${packageName}.fileprovider", pcap)
-                    val i = Intent(Intent.ACTION_SEND).apply {
-                        type = "application/vnd.tcpdump.pcap"
-                        putExtra(Intent.EXTRA_STREAM, uri)
-                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                    }
-                    startActivity(Intent.createChooser(i, "Share ${pcap.name}"))
-                } else {
-                    Toast.makeText(this, "PCAP file not found", Toast.LENGTH_SHORT).show()
-                }
-            }
-            .setNegativeButton("Delete") { _, _ ->
+            .setNegativeButton("Delete Session") { _, _ ->
                 lifecycleScope.launch(Dispatchers.IO) {
                     session.dir.deleteRecursively()
                     withContext(Dispatchers.Main) {
@@ -338,6 +340,44 @@ class MainActivity : AppCompatActivity() {
                     }
                 }
             }
+            .setNeutralButton("Close", null)
+            .show()
+    }
+
+    private fun showSingleFileActionDialog(sessionName: String, label: String, file: File) {
+        AlertDialog.Builder(this)
+            .setTitle(file.name)
+            .setMessage("$label\nSize: ${file.length()} bytes")
+            .setPositiveButton("Download to Phone") { _, _ ->
+                if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q &&
+                    ContextCompat.checkSelfPermission(this, Manifest.permission.WRITE_EXTERNAL_STORAGE)
+                    != PackageManager.PERMISSION_GRANTED
+                ) {
+                    pendingSaveSession = null
+                    legacyStorageLauncher.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE)
+                } else {
+                    lifecycleScope.launch {
+                        val path = withContext(Dispatchers.IO) {
+                            CaptureStore.saveSingleFileToDownloads(this@MainActivity, sessionName, file)
+                        }
+                        Toast.makeText(
+                            this@MainActivity,
+                            if (path != null) "Saved to $path" else "Failed to save file",
+                            Toast.LENGTH_LONG
+                        ).show()
+                    }
+                }
+            }
+            .setNeutralButton("Share") { _, _ ->
+                val uri = FileProvider.getUriForFile(this, "${packageName}.fileprovider", file)
+                val i = Intent(Intent.ACTION_SEND).apply {
+                    type = if (file.name.endsWith(".pcap")) "application/vnd.tcpdump.pcap" else "application/json"
+                    putExtra(Intent.EXTRA_STREAM, uri)
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }
+                startActivity(Intent.createChooser(i, "Share ${file.name}"))
+            }
+            .setNegativeButton("Cancel", null)
             .show()
     }
 
