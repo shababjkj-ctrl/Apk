@@ -1,0 +1,452 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>FTC GAMER GLORY premium bot — Live Console</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&family=Outfit:wght@600;700;800&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <style>
+    :root {
+      --bg: #07090f;
+      --surface: #0e131f;
+      --surface-2: #141b2d;
+      --border: #1e2840;
+      --text: #f8fafc;
+      --muted: #94a3b8;
+      --gold: #f59e0b;
+      --emerald: #10b981;
+      --crimson: #ef4444;
+      --sky: #38bdf8;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      background: var(--bg);
+      color: var(--text);
+      font-family: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, sans-serif;
+      min-height: 100vh;
+      padding-bottom: 32px;
+    }
+    .topbar {
+      position: sticky;
+      top: 0;
+      z-index: 30;
+      background: rgba(7, 9, 15, 0.94);
+      backdrop-filter: blur(12px);
+      border-bottom: 1px solid var(--border);
+      padding: 12px 16px;
+    }
+    .topbar-inner {
+      max-width: 1280px;
+      margin: 0 auto;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+    .brand { display: flex; align-items: center; gap: 10px; }
+    .brand-mark {
+      width: 40px;
+      height: 40px;
+      border-radius: 9999px;
+      background: #07090f;
+      border: 2px solid #f59e0b;
+      color: #f59e0b;
+      display: grid;
+      place-items: center;
+      font-family: 'Outfit', sans-serif;
+      font-weight: 800;
+      font-size: 13px;
+      overflow: hidden;
+      flex-shrink: 0;
+    }
+    .brand-mark img {
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      display: block;
+    }
+    .brand-name { font-family: 'Outfit', sans-serif; font-weight: 800; font-size: 16px; }
+    .brand-sub { font-size: 12px; color: var(--muted); }
+    .top-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+    .btn {
+      height: 36px;
+      padding: 0 12px;
+      border-radius: 9px;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      color: var(--text);
+      font-family: inherit;
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+      text-decoration: none;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      white-space: nowrap;
+    }
+    .btn:hover { border-color: var(--gold); }
+    .btn-gold { background: linear-gradient(135deg, #f59e0b 0%, #d97706 100%); color: #090d16; border: none; font-weight: 700; }
+    .btn-emerald { background: rgba(16, 185, 129, 0.15); border-color: rgba(16, 185, 129, 0.4); color: #6ee7b7; }
+    .btn-danger { background: rgba(239, 68, 68, 0.12); border-color: rgba(239, 68, 68, 0.35); color: #fca5a5; }
+    .wrap {
+      max-width: 1280px;
+      margin: 0 auto;
+      padding: 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 16px;
+    }
+    .kpi-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+      gap: 10px;
+    }
+    .kpi {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 12px 14px;
+    }
+    .kpi-label { font-size: 11px; color: var(--muted); font-weight: 600; }
+    .kpi-val {
+      font-family: 'JetBrains Mono', monospace;
+      font-variant-numeric: tabular-nums;
+      font-size: 21px;
+      font-weight: 700;
+      margin-top: 4px;
+    }
+    .panel {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      padding: 16px;
+    }
+    .panel-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      flex-wrap: wrap;
+      margin-bottom: 12px;
+    }
+    .panel-title { font-family: 'Outfit', sans-serif; font-size: 15px; font-weight: 700; }
+    .quick-form {
+      display: grid;
+      grid-template-columns: 1fr 140px 110px auto;
+      gap: 10px;
+      align-items: end;
+    }
+    @media (max-width: 720px) {
+      .quick-form { grid-template-columns: 1fr 1fr; }
+    }
+    .field label { display: block; font-size: 11px; color: var(--muted); font-weight: 600; margin-bottom: 4px; }
+    .field input, .field select {
+      width: 100%;
+      height: 40px;
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 9px;
+      padding: 0 11px;
+      color: var(--text);
+      font-size: 13px;
+      outline: none;
+    }
+    .log-controls {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    .log-terminal {
+      background: #04060b;
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 12px;
+      height: 340px;
+      overflow-y: auto;
+      font-family: 'JetBrains Mono', monospace;
+      font-size: 12px;
+      line-height: 1.55;
+    }
+    .log-row { display: flex; gap: 10px; padding: 2px 0; border-bottom: 1px solid rgba(30, 40, 64, 0.25); }
+    .log-t { color: #64748b; flex-shrink: 0; font-variant-numeric: tabular-nums; }
+    .log-lvl { width: 64px; flex-shrink: 0; font-weight: 600; }
+    .lvl-info { color: var(--sky); }
+    .lvl-success, .lvl-ok { color: var(--emerald); }
+    .lvl-warn, .lvl-warning { color: var(--gold); }
+    .lvl-error { color: var(--crimson); }
+    .table-wrap { overflow-x: auto; }
+    table { width: 100%; border-collapse: collapse; font-size: 13px; }
+    th {
+      text-align: left;
+      padding: 8px 10px;
+      font-size: 11px;
+      text-transform: uppercase;
+      color: var(--muted);
+      border-bottom: 1px solid var(--border);
+    }
+    td { padding: 8px 10px; border-bottom: 1px solid rgba(30, 40, 64, 0.55); font-variant-numeric: tabular-nums; }
+    .mono { font-family: 'JetBrains Mono', monospace; font-size: 12px; }
+  </style>
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="brand">
+        <div class="brand-mark"><img src="/assets/logo.png" alt="FTC" onerror="this.style.display='none';this.parentNode.textContent='FTC';" /></div>
+        <div>
+          <div class="brand-name">FTC GAMER GLORY premium bot</div>
+          <div class="brand-sub">Live Telemetry &amp; Execution Console</div>
+        </div>
+      </div>
+      <div class="top-actions">
+        <button id="overlayBtn" class="btn btn-emerald" type="button" onclick="openOverlay()">Float Log Overlay</button>
+        <a class="btn" href="/dashboard">Dashboard</a>
+        <button class="btn" type="button" onclick="pauseAll()">Pause / Resume All</button>
+      </div>
+    </div>
+  </header>
+
+  <main class="wrap">
+    <section class="kpi-grid">
+      <div class="kpi"><div class="kpi-label">Online Bots</div><div id="mOnline" class="kpi-val" style="color:var(--emerald);">0 / 0</div></div>
+      <div class="kpi"><div class="kpi-label">Active Matches</div><div id="mActive" class="kpi-val" style="color:var(--sky);">0</div></div>
+      <div class="kpi"><div class="kpi-label">Matches Finished</div><div id="mDone" class="kpi-val">0</div></div>
+      <div class="kpi"><div class="kpi-label">Weekly Glory</div><div id="mGlory" class="kpi-val" style="color:var(--gold);">0</div></div>
+      <div class="kpi"><div class="kpi-label">EXP / Hour</div><div id="mExpHr" class="kpi-val">0</div></div>
+      <div class="kpi"><div class="kpi-label">Uptime</div><div id="mUptime" class="kpi-val">0s</div></div>
+    </section>
+
+    <section class="panel">
+      <div class="panel-head">
+        <div class="panel-title">Quick Squad Deploy</div>
+        <span id="createStatus" class="mono" style="color:var(--muted);">Idle</span>
+      </div>
+      <form class="quick-form" onsubmit="quickCreateTeam(event)">
+        <div class="field">
+          <label for="qClan">Clan / Guild ID</label>
+          <input id="qClan" type="text" placeholder="3101807266" required />
+        </div>
+        <div class="field">
+          <label for="qRegion">Region</label>
+          <select id="qRegion">
+            <option value="BD">BD</option>
+            <option value="IND">IND</option>
+            <option value="ID">ID</option>
+            <option value="SG">SG</option>
+            <option value="PK">PK</option>
+            <option value="VN">VN</option>
+            <option value="TH">TH</option>
+            <option value="BR">BR</option>
+          </select>
+        </div>
+        <div class="field">
+          <label for="qCount">Bots (Parallel Squads)</label>
+          <select id="qCount">
+            <option value="4" selected>4 (1 Squad)</option>
+            <option value="8">8 (2 Squads)</option>
+            <option value="12">12 (3 Squads)</option>
+            <option value="16">16 (4 Squads)</option>
+            <option value="20">20 (5 Squads)</option>
+            <option value="2">2</option>
+            <option value="1">1</option>
+          </select>
+        </div>
+        <button class="btn btn-gold" style="height:40px;padding:0 18px;" type="submit">Start Parallel Squads</button>
+      </form>
+    </section>
+
+    <section class="panel">
+      <div class="panel-head">
+        <div class="panel-title">Live System Logs</div>
+        <div class="log-controls">
+          <select id="lvlFilter" onchange="renderLogs()" style="height:34px;background:var(--bg);border:1px solid var(--border);border-radius:8px;color:var(--text);padding:0 10px;font-size:12px;">
+            <option value="ALL">All Levels</option>
+            <option value="INFO">INFO</option>
+            <option value="SUCCESS">SUCCESS</option>
+            <option value="WARN">WARN</option>
+            <option value="ERROR">ERROR</option>
+          </select>
+          <input id="logSearch" type="text" placeholder="Filter logs..." oninput="renderLogs()" style="height:34px;background:var(--bg);border:1px solid var(--border);border-radius:8px;color:var(--text);padding:0 10px;font-size:12px;" />
+          <button class="btn btn-danger" type="button" onclick="clearLogs()">Clear Logs</button>
+        </div>
+      </div>
+      <div id="logTerminal" class="log-terminal"></div>
+    </section>
+
+    <section class="panel">
+      <div class="panel-head">
+        <div class="panel-title">Active Bot Workers</div>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Nickname / UID</th>
+              <th>Region</th>
+              <th>Clan ID</th>
+              <th>Status</th>
+              <th>Live Matches</th>
+              <th>Done</th>
+              <th>Lv / EXP</th>
+              <th>Glory</th>
+              <th>Controls</th>
+            </tr>
+          </thead>
+          <tbody id="accountsBody">
+            <tr><td colspan="9" style="color:var(--muted);">Waiting for bot workers...</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+  </main>
+
+  <div id="webOverlayDrawer" style="display:none;position:fixed;right:16px;bottom:16px;z-index:80;width:min(420px,calc(100vw - 32px));background:#07090f;border:1px solid #f59e0b;border-radius:16px;box-shadow:0 22px 50px rgba(0,0,0,0.75);overflow:hidden;">
+    <div style="display:flex;align-items:center;justify-content:space-between;padding:10px 14px;background:#0e131f;border-bottom:1px solid #1e2840;">
+      <strong style="font-size:13px;color:#f59e0b;">FTC GAMER GLORY — Live Overlay Logs</strong>
+      <button class="btn" style="height:28px;padding:0 10px;" type="button" onclick="document.getElementById('webOverlayDrawer').style.display='none'">Close</button>
+    </div>
+    <div id="webOverlayLogs" class="mono" style="height:220px;overflow-y:auto;padding:12px;font-size:11px;line-height:1.55;color:#cbd5e1;"></div>
+  </div>
+
+  <script>
+    function openOverlay() {
+      if (window.AndroidOverlay && typeof window.AndroidOverlay.showOverlayAndMinimize === 'function') {
+        window.AndroidOverlay.showOverlayAndMinimize();
+        return;
+      }
+      const drawer = document.getElementById('webOverlayDrawer');
+      drawer.style.display = drawer.style.display === 'none' ? 'block' : 'none';
+      if (drawer.style.display === 'block') {
+        const box = document.getElementById('webOverlayLogs');
+        box.innerHTML = latestLogs.length ? latestLogs.map(l => `<div><span style="color:#64748b;">[${esc(l.time || '--:--')}]</span> <span style="color:#10b981;">[${esc((l.level || 'info').toUpperCase())}]</span> ${esc(l.message || '')}</div>`).join('') : 'No logs yet.';
+        box.scrollTop = box.scrollHeight;
+      }
+    }
+
+    let latestLogs = [];
+    function esc(s) {
+      return String(s ?? '').replace(/[&<>"']/g, m => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[m]));
+    }
+
+    function fmtUptime(sec) {
+      const s = Number(sec || 0);
+      const h = Math.floor(s / 3600);
+      const m = Math.floor((s % 3600) / 60);
+      const r = s % 60;
+      return h ? `${h}h ${m}m` : (m ? `${m}m ${r}s` : `${r}s`);
+    }
+
+    function renderLogs() {
+      const filter = document.getElementById('lvlFilter').value;
+      const q = document.getElementById('logSearch').value.trim().toLowerCase();
+      const box = document.getElementById('logTerminal');
+      const nearBottom = (box.scrollHeight - box.scrollTop - box.clientHeight) < 60;
+
+      const filtered = latestLogs.filter(l => {
+        const lvl = String(l.level || 'info').toUpperCase();
+        if (filter !== 'ALL' && !lvl.includes(filter)) return false;
+        if (q && !String(l.message || '').toLowerCase().includes(q)) return false;
+        return true;
+      });
+
+      box.innerHTML = filtered.length ? filtered.map(l => {
+        const lvl = String(l.level || 'info').toLowerCase();
+        const cls = lvl === 'success' || lvl === 'ok' ? 'lvl-success' : (lvl === 'error' ? 'lvl-error' : (lvl.includes('warn') ? 'lvl-warn' : 'lvl-info'));
+        return `<div class="log-row"><span class="log-t">${esc(l.time || '--:--:--')}</span><span class="log-lvl ${cls}">[${esc(lvl.toUpperCase())}]</span><span>${esc(l.message || '')}</span></div>`;
+      }).join('') : '<div style="color:var(--muted);">No matching log entries yet.</div>';
+
+      if (nearBottom) box.scrollTop = box.scrollHeight;
+    }
+
+    async function fetchStats() {
+      try {
+        const res = await fetch('/api/stats');
+        const d = await res.json();
+        document.getElementById('mOnline').textContent = `${d.total_online || 0} / ${d.total_accounts || 0}`;
+        document.getElementById('mActive').textContent = Number(d.total_active_matches || 0);
+        document.getElementById('mDone').textContent = Number(d.total_matches || 0);
+        document.getElementById('mGlory').textContent = Number(d.total_glory || 0).toLocaleString();
+        document.getElementById('mExpHr').textContent = Number(d.exp_per_hour || 0).toLocaleString();
+        document.getElementById('mUptime').textContent = fmtUptime(d.uptime);
+        document.getElementById('createStatus').textContent = d.creating ? (d.create_meta?.stage_text || 'Creating...') : 'Idle';
+
+        latestLogs = d.logs || [];
+        renderLogs();
+
+        const accs = d.accounts || [];
+        const tb = document.getElementById('accountsBody');
+        if (!accs.length) {
+          tb.innerHTML = '<tr><td colspan="9" style="color:var(--muted);">No active bot accounts loaded.</td></tr>';
+          return;
+        }
+        tb.innerHTML = accs.map(a => {
+          const am = Number(a.active_matches || 0);
+          const liveCell = am > 0
+            ? `<span style="display:inline-block;padding:2px 8px;border-radius:6px;background:rgba(56,189,248,0.16);color:#38bdf8;border:1px solid rgba(56,189,248,0.4);font-weight:700;">${am} Live</span>`
+            : `<span style="color:var(--muted);">0</span>`;
+          return `
+          <tr>
+            <td><strong>${esc(a.nickname)}</strong><div class="mono" style="color:var(--muted);">${esc(a.uid)}</div></td>
+            <td class="mono">${esc(a.region || 'BD')}</td>
+            <td class="mono">${esc(a.clan_id || '-')}</td>
+            <td class="mono" style="color:${a.is_paused ? 'var(--gold)' : 'var(--emerald)'};">${esc(a.status || 'ONLINE')}</td>
+            <td class="mono">${liveCell}</td>
+            <td class="mono">${Number(a.matches || 0)}</td>
+            <td class="mono">Lv.${a.level || 1} (+${Number(a.gained_exp || 0)})</td>
+            <td class="mono" style="color:var(--gold);">${Number(a.clan_glory || 0).toLocaleString()}</td>
+            <td>
+              <div style="display:flex;gap:6px;">
+                <button class="btn" type="button" onclick="accAction('/api/account/pause','${esc(a.uid)}')">${a.is_paused ? 'Resume' : 'Pause'}</button>
+                <button class="btn" type="button" onclick="accAction('/api/account/restart','${esc(a.uid)}')">Restart</button>
+                <button class="btn btn-danger" type="button" onclick="accDelete('${esc(a.uid)}','${esc(a.auth_uid || '')}')">Del</button>
+              </div>
+            </td>
+          </tr>
+        `;
+        }).join('');
+      } catch (_) {}
+    }
+
+    async function quickCreateTeam(e) {
+      e.preventDefault();
+      const clan_id = document.getElementById('qClan').value.trim();
+      const region = document.getElementById('qRegion').value;
+      const count = Number(document.getElementById('qCount').value);
+      await fetch('/api/create_team', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ clan_id, region, count })
+      });
+      fetchStats();
+    }
+
+    async function pauseAll() {
+      await fetch('/api/account/pause_all', { method: 'POST' });
+      fetchStats();
+    }
+
+    async function clearLogs() {
+      await fetch('/api/logs/clear', { method: 'POST' });
+      fetchStats();
+    }
+
+    async function accAction(url, uid) {
+      await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ uid }) });
+      fetchStats();
+    }
+
+    async function accDelete(uid, auth_uid) {
+      await fetch('/api/account/delete', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ uid, auth_uid }) });
+      fetchStats();
+    }
+
+    fetchStats();
+    setInterval(fetchStats, 2000);
+  </script>
+</body>
+</html>
