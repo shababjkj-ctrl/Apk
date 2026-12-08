@@ -545,13 +545,17 @@ def _sync_build_player_state_sync_2001(key_bytes, mask, msg_key, slot, pos, stic
                             now_f = _time.time()
                             if cmd == 2000:
                                 # CMD_2000: plain_hex F8 2D 01 -> zone active (~every 4s)
-                                if not content or b"\xf8\x2d\x01" in content or len(content) >= 3:
+                                if content and b"\xf8\x2d\x01" in content:
                                     self.zone_active = True
                                     self.zone_active_at = now_f
                                     if not getattr(self, "_zb_logged_active", False) and hasattr(app, "bot_state"):
                                         self._zb_logged_active = True
                                         uid_lbl = getattr(self, "owner_uid", None) or getattr(self, "slot", "?")
-                                        app.bot_state.log(f"[ZONE] Bot {uid_lbl} zone active detected (CMD_2000)", "info")
+                                        app.bot_state.log(f"[ZONE] Bot {uid_lbl} zone active detected (CMD_2000 F82D01)", "info")
+                                elif content and not getattr(self, "_zb_logged_2000_sample", False) and hasattr(app, "bot_state"):
+                                    self._zb_logged_2000_sample = True
+                                    uid_lbl = getattr(self, "owner_uid", None) or getattr(self, "slot", "?")
+                                    app.bot_state.log(f"[ZONE-PKT] Bot {uid_lbl} cmd=2000 len={len(content)} hex={content[:24].hex()}", "info")
                             elif cmd in (117, 230, 330) and content:
                                 pkt_logs = getattr(self, "_zb_pkt_logs", None)
                                 if pkt_logs is None:
