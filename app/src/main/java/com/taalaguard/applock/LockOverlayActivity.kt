@@ -49,6 +49,13 @@ class LockOverlayActivity : AppCompatActivity() {
         }
 
         when (mode) {
+            LockMode.SILENT_BLOCK -> {
+                // Should not normally reach here (service handles SILENT_BLOCK itself),
+                // but keep exhaustive for the compiler.
+                navigateHomeAndFinish()
+                return
+            }
+
             LockMode.STRICT_BLOCK -> {
                 pinContainer.visibility = View.GONE
                 titleView.text = "$appLabel is Locked"
