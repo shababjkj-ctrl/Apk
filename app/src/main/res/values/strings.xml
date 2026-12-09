@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">TaalaGuard</string>
+    <string name="accessibility_service_label">TaalaGuard Blocker</string>
+    <string name="accessibility_service_desc">Detects when a locked app like Telegram is opened and blocks it immediately.</string>
+</resources>
