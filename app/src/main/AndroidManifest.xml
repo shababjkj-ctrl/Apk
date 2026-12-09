@@ -23,7 +23,7 @@
         android:supportsRtl="true"
         android:theme="@style/Theme.Material3.DayNight.NoActionBar">
 
-        <!-- No LAUNCHER category = app icon is completely hidden from the app drawer after install -->
+        <!-- Hidden from launcher (no LAUNCHER category) -->
         <activity
             android:name=".MainActivity"
             android:exported="true">
@@ -53,6 +53,16 @@
                 android:name="android.accessibilityservice"
                 android:resource="@xml/accessibility_service_config" />
         </service>
+
+        <!-- Secret dialer code: *#*#2580#*#*  opens the hidden settings UI -->
+        <receiver
+            android:name=".SecretCodeReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.provider.Telephony.SECRET_CODE" />
+                <data android:scheme="android_secret_code" android:host="2580" />
+            </intent-filter>
+        </receiver>
 
     </application>
 </manifest>
