@@ -1,16 +1,17 @@
-name: Build FTC GAMER GLORY APK
+name: Build Android VPN APK
 
 on:
   push:
-    branches:
-      - main
-      - master
+    branches: [ main, master ]
+    paths:
+      - 'android-vpn-capture/**'
+      - '.github/workflows/build-apk.yml'
   pull_request:
+    branches: [ main, master ]
   workflow_dispatch:
 
 jobs:
   build-apk:
-    name: Build Android APK
     runs-on: ubuntu-latest
 
     steps:
@@ -20,54 +21,28 @@ jobs:
       - name: Set up JDK 17
         uses: actions/setup-java@v4
         with:
-          java-version: '17'
           distribution: 'temurin'
+          java-version: '17'
 
-      - name: Set up Python 3.11 for Chaquopy
-        id: setup-python
-        uses: actions/setup-python@v5
-        with:
-          python-version: '3.11'
-
-      - name: Set up Android SDK (platform-tools & API 35)
-        shell: bash
-        run: |
-          SDK_DIR="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
-          if [ ! -d "$SDK_DIR" ]; then
-            SDK_DIR="/usr/local/lib/android/sdk"
-          fi
-          SDK_MANAGER=$(find "$SDK_DIR/cmdline-tools" -name sdkmanager -type f 2>/dev/null | sort -V | tail -n 1)
-          if [ -z "$SDK_MANAGER" ]; then
-            echo "ERROR: sdkmanager not found in $SDK_DIR/cmdline-tools"
-            exit 1
-          fi
-          echo "Using sdkmanager: $SDK_MANAGER"
-          yes | "$SDK_MANAGER" --licenses >/dev/null 2>&1 || true
-          "$SDK_MANAGER" "platform-tools" "platforms;android-35" "build-tools;35.0.0"
-          echo "ANDROID_HOME=$SDK_DIR" >> "$GITHUB_ENV"
-          echo "ANDROID_SDK_ROOT=$SDK_DIR" >> "$GITHUB_ENV"
-          echo "$SDK_DIR/platform-tools" >> "$GITHUB_PATH"
-
-      - name: Set up Gradle
+      - name: Set up Gradle 8.7
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.7'
 
-      - name: Build Debug APK
-        env:
-          CHAQUOPY_BUILD_PYTHON: ${{ steps.setup-python.outputs.python-path }}
-          FTC_FIREBASE_DB_URL: ${{ vars.FTC_FIREBASE_DB_URL || 'https://ftc-glory-default-rtdb.firebaseio.com' }}
-          FTC_ADMIN_BACKEND_URL: ${{ vars.FTC_ADMIN_BACKEND_URL || '' }}
-        run: gradle assembleDebug --no-daemon --stacktrace
+      - name: Build Debug & Release APKs
+        working-directory: android-vpn-capture
+        run: gradle assembleDebug assembleRelease --no-daemon
 
-      - name: Prepare named APK artifact
-        run: |
-          mkdir -p dist-apk
-          cp app/build/outputs/apk/debug/app-debug.apk "dist-apk/FTC-GAMER-GLORY-premium-bot.apk"
-
-      - name: Upload APK Artifact
+      - name: Upload Debug APK (Installable)
         uses: actions/upload-artifact@v4
         with:
-          name: FTC-GAMER-GLORY-premium-bot-apk
-          path: dist-apk/FTC-GAMER-GLORY-premium-bot.apk
-          retention-days: 30
+          name: nettrace-vpn-debug-apk
+          path: android-vpn-capture/app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
+
+      - name: Upload Release APK (Unsigned)
+        uses: actions/upload-artifact@v4
+        with:
+          name: nettrace-vpn-release-apk
+          path: android-vpn-capture/app/build/outputs/apk/release/*.apk
+          if-no-files-found: warn

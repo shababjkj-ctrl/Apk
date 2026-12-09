@@ -1,0 +1,485 @@
+package com.nettrace.vpncapture.overlay
+
+import android.annotation.SuppressLint
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.Service
+import android.content.Intent
+import android.graphics.Color
+import android.graphics.PixelFormat
+import android.net.VpnService
+import android.os.Build
+import android.os.IBinder
+import android.provider.Settings
+import android.view.Gravity
+import android.view.LayoutInflater
+import android.view.MotionEvent
+import android.view.View
+import android.view.ViewGroup
+import android.view.WindowManager
+import android.widget.LinearLayout
+import android.widget.TextView
+import androidx.core.app.NotificationCompat
+import androidx.core.content.ContextCompat
+import androidx.recyclerview.widget.LinearLayoutManager
+import androidx.recyclerview.widget.RecyclerView
+import com.nettrace.vpncapture.MainActivity
+import com.nettrace.vpncapture.R
+import com.nettrace.vpncapture.model.DecodedPacket
+import com.nettrace.vpncapture.model.ProtoField
+import com.nettrace.vpncapture.model.ProtocolType
+import com.nettrace.vpncapture.storage.CaptureStore
+import com.nettrace.vpncapture.vpn.NetTraceVpnService
+import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.collectLatest
+import kotlin.math.abs
+
+class OverlayControlService : Service() {
+
+    companion object {
+        const val ACTION_SHOW = "com.nettrace.vpncapture.OVERLAY_SHOW"
+        const val ACTION_HIDE = "com.nettrace.vpncapture.OVERLAY_HIDE"
+        const val EXTRA_AUTO_START_VPN = "extra_auto_start_vpn"
+
+        private const val NOTIF_ID = 7072
+        private const val CHANNEL_ID = "nettrace_overlay_channel"
+    }
+
+    private enum class OvFilter { ALL, UDP, TCP, DECODED }
+
+    private var windowManager: WindowManager? = null
+    private var overlayView: View? = null
+    private var layoutParams: WindowManager.LayoutParams? = null
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+
+    private var collapsedContainer: LinearLayout? = null
+    private var expandedContainer: LinearLayout? = null
+    private var tvTitle: TextView? = null
+    private var tvCount: TextView? = null
+    private var viewDot: View? = null
+
+    private var viewExpDot: View? = null
+    private var tvExpTitle: TextView? = null
+    private var tvExpStats: TextView? = null
+    private var btnExpVpnToggle: TextView? = null
+    private var btnOvFreeze: TextView? = null
+    private var tabAll: TextView? = null
+    private var tabUdp: TextView? = null
+    private var tabTcp: TextView? = null
+    private var tabDec: TextView? = null
+    private var rvPackets: RecyclerView? = null
+    private var layoutManager: LinearLayoutManager? = null
+    private var detailBox: LinearLayout? = null
+    private var tvDetailBody: TextView? = null
+
+    private var currentFilter = OvFilter.ALL
+    private var frozen = false
+    private var lastSubmittedSize = 0
+    private val adapter = OverlayPacketAdapter { pkt -> showOverlayDetail(pkt) }
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (intent?.action == ACTION_HIDE) {
+            stopSelf()
+            return START_NOT_STICKY
+        }
+        if (!Settings.canDrawOverlays(this)) {
+            stopSelf()
+            return START_NOT_STICKY
+        }
+
+        createNotificationChannel()
+        startForeground(NOTIF_ID, buildNotification())
+
+        if (overlayView == null) {
+            createOverlayBubble()
+            CaptureStore.isOverlayRunning.value = true
+            observeState()
+        }
+        return START_NOT_STICKY
+    }
+
+    @SuppressLint("ClickableViewAccessibility")
+    private fun createOverlayBubble() {
+        windowManager = getSystemService(WINDOW_SERVICE) as WindowManager
+        val view = LayoutInflater.from(this).inflate(R.layout.overlay_bubble, null)
+
+        val overlayType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
+        } else {
+            @Suppress("DEPRECATION")
+            WindowManager.LayoutParams.TYPE_PHONE
+        }
+
+        val params = WindowManager.LayoutParams(
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            overlayType,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+            PixelFormat.TRANSLUCENT
+        ).apply {
+            gravity = Gravity.TOP or Gravity.START
+            x = 24
+            y = 220
+        }
+
+        collapsedContainer = view.findViewById(R.id.overlayCollapsed)
+        expandedContainer = view.findViewById(R.id.overlayExpanded)
+        tvTitle = view.findViewById(R.id.tvOverlayTitle)
+        tvCount = view.findViewById(R.id.tvOverlayCount)
+        viewDot = view.findViewById(R.id.viewOverlayDot)
+
+        viewExpDot = view.findViewById(R.id.viewExpDot)
+        tvExpTitle = view.findViewById(R.id.tvExpTitle)
+        tvExpStats = view.findViewById(R.id.tvExpStats)
+        btnExpVpnToggle = view.findViewById(R.id.btnExpVpnToggle)
+        btnOvFreeze = view.findViewById(R.id.btnOvFreeze)
+        tabAll = view.findViewById(R.id.tabOvAll)
+        tabUdp = view.findViewById(R.id.tabOvUdp)
+        tabTcp = view.findViewById(R.id.tabOvTcp)
+        tabDec = view.findViewById(R.id.tabOvDec)
+        rvPackets = view.findViewById(R.id.rvOverlayPackets)
+        detailBox = view.findViewById(R.id.overlayDetailBox)
+        tvDetailBody = view.findViewById(R.id.tvOvDetailBody)
+
+        layoutManager = LinearLayoutManager(this)
+        rvPackets?.layoutManager = layoutManager
+        rvPackets?.itemAnimator = null // Prevents scroll jitter when rows update
+        rvPackets?.adapter = adapter
+
+        val btnCollapsedToggle = view.findViewById<View>(R.id.btnCollapsedToggle)
+        attachDragAndClick(btnCollapsedToggle, params, view) { toggleVpnFromOverlay() }
+
+        val dragHeader = view.findViewById<View>(R.id.overlayDragHeader)
+        attachDragAndClick(dragHeader, params, view) { /* drag only */ }
+
+        view.findViewById<View>(R.id.btnOverlayExpand).setOnClickListener {
+            collapsedContainer?.visibility = View.GONE
+            expandedContainer?.visibility = View.VISIBLE
+            updatePacketList(CaptureStore.packetFeed.value, forceUpdate = true)
+        }
+        view.findViewById<View>(R.id.btnExpCollapse).setOnClickListener {
+            detailBox?.visibility = View.GONE
+            rvPackets?.visibility = View.VISIBLE
+            expandedContainer?.visibility = View.GONE
+            collapsedContainer?.visibility = View.VISIBLE
+        }
+        view.findViewById<View>(R.id.btnOverlayClose).setOnClickListener { stopSelf() }
+        view.findViewById<View>(R.id.btnExpClose).setOnClickListener { stopSelf() }
+        btnExpVpnToggle?.setOnClickListener { toggleVpnFromOverlay() }
+
+        view.findViewById<View>(R.id.btnOvDetailBack).setOnClickListener {
+            detailBox?.visibility = View.GONE
+            rvPackets?.visibility = View.VISIBLE
+        }
+
+        btnOvFreeze?.setOnClickListener {
+            frozen = !frozen
+            btnOvFreeze?.text = if (frozen) "LIVE" else "HOLD"
+            btnOvFreeze?.setTextColor(
+                if (frozen) Color.parseColor("#34D399") else Color.parseColor("#FBBF24")
+            )
+            if (!frozen) {
+                updatePacketList(CaptureStore.packetFeed.value, forceUpdate = true)
+            }
+        }
+
+        tabAll?.setOnClickListener { setFilter(OvFilter.ALL) }
+        tabUdp?.setOnClickListener { setFilter(OvFilter.UDP) }
+        tabTcp?.setOnClickListener { setFilter(OvFilter.TCP) }
+        tabDec?.setOnClickListener { setFilter(OvFilter.DECODED) }
+
+        overlayView = view
+        layoutParams = params
+        windowManager?.addView(view, params)
+        refreshUi(CaptureStore.stats.value)
+    }
+
+    @SuppressLint("ClickableViewAccessibility")
+    private fun attachDragAndClick(
+        handle: View,
+        params: WindowManager.LayoutParams,
+        rootView: View,
+        onClick: () -> Unit
+    ) {
+        var initX = 0
+        var initY = 0
+        var touchX = 0f
+        var touchY = 0f
+        var moved = false
+
+        handle.setOnTouchListener { _, event ->
+            when (event.action) {
+                MotionEvent.ACTION_DOWN -> {
+                    initX = params.x
+                    initY = params.y
+                    touchX = event.rawX
+                    touchY = event.rawY
+                    moved = false
+                    true
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    val dx = (event.rawX - touchX).toInt()
+                    val dy = (event.rawY - touchY).toInt()
+                    if (abs(dx) > 10 || abs(dy) > 10) {
+                        moved = true
+                        params.x = initX + dx
+                        params.y = initY + dy
+                        try {
+                            windowManager?.updateViewLayout(rootView, params)
+                        } catch (_: Exception) {
+                        }
+                    }
+                    true
+                }
+                MotionEvent.ACTION_UP -> {
+                    if (!moved) onClick()
+                    true
+                }
+                else -> false
+            }
+        }
+    }
+
+    private fun setFilter(filter: OvFilter) {
+        currentFilter = filter
+        val activeCol = Color.parseColor("#34D399")
+        val mutedCol = Color.parseColor("#94A3B8")
+        tabAll?.setTextColor(if (filter == OvFilter.ALL) activeCol else mutedCol)
+        tabUdp?.setTextColor(if (filter == OvFilter.UDP) activeCol else mutedCol)
+        tabTcp?.setTextColor(if (filter == OvFilter.TCP) Color.parseColor("#38BDF8") else mutedCol)
+        tabDec?.setTextColor(if (filter == OvFilter.DECODED) Color.parseColor("#FBBF24") else mutedCol)
+        updatePacketList(CaptureStore.packetFeed.value, forceUpdate = true)
+    }
+
+    private fun toggleVpnFromOverlay() {
+        if (CaptureStore.isVpnRunning) {
+            val stopIntent = Intent(this, NetTraceVpnService::class.java).apply {
+                action = NetTraceVpnService.ACTION_STOP
+            }
+            startService(stopIntent)
+        } else {
+            val prep = VpnService.prepare(this)
+            if (prep == null) {
+                val startIntent = Intent(this, NetTraceVpnService::class.java).apply {
+                    action = NetTraceVpnService.ACTION_START
+                }
+                ContextCompat.startForegroundService(this, startIntent)
+            } else {
+                val mainIntent = Intent(this, MainActivity::class.java).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                    putExtra(EXTRA_AUTO_START_VPN, true)
+                }
+                startActivity(mainIntent)
+            }
+        }
+    }
+
+    private fun observeState() {
+        scope.launch {
+            CaptureStore.vpnRunningState.collectLatest {
+                refreshUi(CaptureStore.stats.value)
+            }
+        }
+        scope.launch {
+            CaptureStore.stats.collectLatest { stats ->
+                refreshUi(stats)
+            }
+        }
+        scope.launch {
+            CaptureStore.packetFeed.collectLatest { feed ->
+                if (!frozen && expandedContainer?.visibility == View.VISIBLE) {
+                    updatePacketList(feed, forceUpdate = false)
+                }
+            }
+        }
+    }
+
+    private fun updatePacketList(feed: List<DecodedPacket>, forceUpdate: Boolean) {
+        val filtered = when (currentFilter) {
+            OvFilter.ALL -> feed
+            OvFilter.UDP -> feed.filter { it.protocol == ProtocolType.UDP }
+            OvFilter.TCP -> feed.filter { it.protocol == ProtocolType.TCP }
+            OvFilter.DECODED -> feed.filter { it.decoded }
+        }.take(200)
+
+        val lm = layoutManager
+        val firstPos = lm?.findFirstVisibleItemPosition() ?: RecyclerView.NO_POSITION
+        val firstView = if (firstPos != RecyclerView.NO_POSITION) lm?.findViewByPosition(firstPos) else null
+        val topOffset = firstView?.top ?: 0
+        val addedCount = (filtered.size - lastSubmittedSize).coerceAtLeast(0)
+
+        adapter.submit(filtered)
+
+        // Strictly NO AUTO-SCROLL: keep user anchored to their current packet if they scrolled down
+        if (!forceUpdate && firstPos > 0 && lm != null) {
+            lm.scrollToPositionWithOffset((firstPos + addedCount).coerceAtMost(filtered.lastIndex.coerceAtLeast(0)), topOffset)
+        }
+        lastSubmittedSize = filtered.size
+    }
+
+    private fun showOverlayDetail(pkt: DecodedPacket) {
+        val sb = StringBuilder()
+        sb.appendLine("#${pkt.seq} · ${pkt.protocol} ${pkt.direction} · ${pkt.payloadLength}B")
+        sb.appendLine("${pkt.srcIp}:${pkt.srcPort} -> ${pkt.dstIp}:${pkt.dstPort}")
+        sb.appendLine("Method: ${pkt.decodeMethod}")
+        pkt.udpHeader?.let { h ->
+            sb.appendLine("\n[RUDP Header]")
+            sb.appendLine("cmd=${h.cmd} (${h.cmdName}) opt=${h.sendOption} ord=${h.orderId ?: "-"}")
+            sb.appendLine("flags=${h.flags} layout=${h.layout} crc7=${if (h.crc7Ok) "OK" else "BAD"}")
+        }
+        pkt.protobufTree?.let { tree ->
+            sb.appendLine("\n[Protobuf]")
+            formatProto(tree, "  ", sb)
+        }
+        pkt.plainHex?.let {
+            sb.appendLine("\n[Plain Hex]")
+            sb.appendLine(it.chunked(28).joinToString("\n"))
+        }
+        sb.appendLine("\n[Wire Hex]")
+        sb.appendLine(pkt.payloadHex.chunked(28).joinToString("\n"))
+
+        tvDetailBody?.text = sb.toString()
+        rvPackets?.visibility = View.GONE
+        detailBox?.visibility = View.VISIBLE
+    }
+
+    private fun formatProto(fields: List<ProtoField>, indent: String, out: StringBuilder) {
+        for (f in fields) {
+            if (f.wireType == "MESSAGE" && f.nested != null) {
+                out.appendLine("${indent}f${f.fieldNumber} MSG(${f.value})")
+                formatProto(f.nested, "$indent  ", out)
+            } else {
+                out.appendLine("${indent}f${f.fieldNumber} ${f.wireType}: ${f.value}")
+            }
+        }
+    }
+
+    private fun refreshUi(stats: CaptureStore.CaptureStats) {
+        val active = CaptureStore.isVpnRunning
+        if (active) {
+            collapsedContainer?.setBackgroundResource(R.drawable.bg_overlay_active)
+            viewDot?.setBackgroundResource(R.drawable.dot_active)
+            viewExpDot?.setBackgroundResource(R.drawable.dot_active)
+            tvTitle?.text = "VPN ON"
+            tvTitle?.setTextColor(Color.parseColor("#34D399"))
+            tvCount?.text = "U:${stats.udpCount} T:${stats.tcpCount}"
+            tvCount?.setTextColor(Color.parseColor("#CBD5E1"))
+            btnExpVpnToggle?.text = "STOP VPN"
+            btnExpVpnToggle?.setTextColor(Color.parseColor("#FCA5A5"))
+        } else {
+            collapsedContainer?.setBackgroundResource(R.drawable.bg_overlay_idle)
+            viewDot?.setBackgroundResource(R.drawable.dot_idle)
+            viewExpDot?.setBackgroundResource(R.drawable.dot_idle)
+            tvTitle?.text = "VPN OFF"
+            tvTitle?.setTextColor(Color.parseColor("#F8FAFC"))
+            tvCount?.text = "Tap to Start"
+            tvCount?.setTextColor(Color.parseColor("#94A3B8"))
+            btnExpVpnToggle?.text = "START VPN"
+            btnExpVpnToggle?.setTextColor(Color.parseColor("#34D399"))
+        }
+        tvExpStats?.text = "UDP ${stats.udpCount} · TCP ${stats.tcpCount} · DECODED ${stats.decodedCount}"
+    }
+
+    override fun onDestroy() {
+        CaptureStore.isOverlayRunning.value = false
+        scope.cancel()
+        overlayView?.let { v ->
+            try {
+                windowManager?.removeView(v)
+            } catch (_: Exception) {
+            }
+        }
+        overlayView = null
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        super.onDestroy()
+    }
+
+    private fun createNotificationChannel() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val nm = getSystemService(NotificationManager::class.java)
+            val ch = NotificationChannel(
+                CHANNEL_ID,
+                "Floating VPN Monitor",
+                NotificationManager.IMPORTANCE_LOW
+            )
+            nm.createNotificationChannel(ch)
+        }
+    }
+
+    private fun buildNotification(): Notification {
+        val openIntent = PendingIntent.getActivity(
+            this,
+            10,
+            Intent(this, MainActivity::class.java),
+            PendingIntent.FLAG_IMMUTABLE
+        )
+        val hideIntent = PendingIntent.getService(
+            this,
+            11,
+            Intent(this, OverlayControlService::class.java).apply { action = ACTION_HIDE },
+            PendingIntent.FLAG_IMMUTABLE
+        )
+        return NotificationCompat.Builder(this, CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_launcher_fg)
+            .setContentTitle("NetTrace Overlay Active")
+            .setContentText("Tap bubble to toggle VPN or view live TCP/UDP")
+            .setContentIntent(openIntent)
+            .addAction(0, "Hide", hideIntent)
+            .setOngoing(true)
+            .build()
+    }
+
+    private class OverlayPacketAdapter(
+        private val onClick: (DecodedPacket) -> Unit
+    ) : RecyclerView.Adapter<OverlayPacketAdapter.VH>() {
+
+        private var items: List<DecodedPacket> = emptyList()
+
+        fun submit(newItems: List<DecodedPacket>) {
+            items = newItems
+            notifyDataSetChanged()
+        }
+
+        override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): VH {
+            val v = LayoutInflater.from(parent.context).inflate(R.layout.item_overlay_packet, parent, false)
+            return VH(v, onClick)
+        }
+
+        override fun onBindViewHolder(holder: VH, position: Int) = holder.bind(items[position])
+        override fun getItemCount(): Int = items.size
+
+        class VH(itemView: View, private val onClick: (DecodedPacket) -> Unit) : RecyclerView.ViewHolder(itemView) {
+            private val tvProto: TextView = itemView.findViewById(R.id.tvOvProto)
+            private val tvEndpoint: TextView = itemView.findViewById(R.id.tvOvEndpoint)
+            private val tvSize: TextView = itemView.findViewById(R.id.tvOvSize)
+            private val tvSummary: TextView = itemView.findViewById(R.id.tvOvSummary)
+
+            fun bind(item: DecodedPacket) {
+                tvProto.text = "${item.protocol} ${item.direction}"
+                if (item.protocol == ProtocolType.UDP) {
+                    tvProto.setBackgroundResource(R.drawable.bg_tag_udp)
+                    tvProto.setTextColor(Color.parseColor("#34D399"))
+                } else {
+                    tvProto.setBackgroundResource(R.drawable.bg_tag_tcp)
+                    tvProto.setTextColor(Color.parseColor("#38BDF8"))
+                }
+                tvEndpoint.text = if (item.direction.name == "C2S") {
+                    "→ ${item.dstIp}:${item.dstPort}"
+                } else {
+                    "← ${item.srcIp}:${item.srcPort}"
+                }
+                tvSize.text = "${item.payloadLength}B"
+                tvSummary.text = item.summary
+                tvSummary.setTextColor(
+                    if (item.decoded) Color.parseColor("#FBBF24") else Color.parseColor("#64748B")
+                )
+                itemView.setOnClickListener { onClick(item) }
+            }
+        }
+    }
+}

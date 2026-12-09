@@ -1,0 +1,66 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout
+    xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
+    android:orientation="vertical"
+    android:padding="16dp">
+
+    <TextView
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:text="Optional Session Decoder Keys (Hex / ASCII)"
+        android:textColor="#94A3B8"
+        android:textSize="12sp" />
+
+    <EditText
+        android:id="@+id/etTeaKeyHex"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="10dp"
+        android:fontFamily="monospace"
+        android:hint="UDP TEA Key (32 hex chars, optional)"
+        android:inputType="textNoSuggestions"
+        android:textSize="12sp" />
+
+    <EditText
+        android:id="@+id/etUdpMask"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="8dp"
+        android:fontFamily="monospace"
+        android:hint="RUDP Header Layout Mask (5 digits e.g. 01234)"
+        android:inputType="number"
+        android:maxLength="5"
+        android:textSize="12sp" />
+
+    <EditText
+        android:id="@+id/etAesKeyHex"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="8dp"
+        android:fontFamily="monospace"
+        android:hint="TCP AES-128 Key (32 hex chars, optional)"
+        android:inputType="textNoSuggestions"
+        android:textSize="12sp" />
+
+    <EditText
+        android:id="@+id/etAesIvHex"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="8dp"
+        android:fontFamily="monospace"
+        android:hint="TCP AES-128 IV (32 hex chars, optional)"
+        android:inputType="textNoSuggestions"
+        android:textSize="12sp" />
+
+    <com.google.android.material.switchmaterial.SwitchMaterial
+        android:id="@+id/switchAutoExtract"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="10dp"
+        android:checked="true"
+        android:text="Auto-detect RUDP XOR + layout &amp; plain Protobuf"
+        android:textSize="12sp" />
+
+</LinearLayout>

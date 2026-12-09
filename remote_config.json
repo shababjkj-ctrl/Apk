@@ -1,9 +1,0 @@
-{
-  "appConfig": {
-    "enabled": true,
-    "title": "UPDATE AVAILABLE",
-    "message": "Join our Telegram channel for the latest update.",
-    "channelUrl": "https://t.me/FTCGamerCommunity",
-    "updateUrl": ""
-  }
-}
