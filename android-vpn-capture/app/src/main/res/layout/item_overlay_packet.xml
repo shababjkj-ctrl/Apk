@@ -30,10 +30,26 @@
             android:textStyle="bold" />
 
         <TextView
+            android:id="@+id/tvOvAction"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginStart="4dp"
+            android:background="@drawable/bg_tag_action"
+            android:fontFamily="monospace"
+            android:paddingStart="5dp"
+            android:paddingTop="1dp"
+            android:paddingEnd="5dp"
+            android:paddingBottom="1dp"
+            android:text="MOVE?"
+            android:textColor="#6EE7B7"
+            android:textSize="9sp"
+            android:textStyle="bold" />
+
+        <TextView
             android:id="@+id/tvOvEndpoint"
             android:layout_width="0dp"
             android:layout_height="wrap_content"
-            android:layout_marginStart="6dp"
+            android:layout_marginStart="5dp"
             android:layout_weight="1"
             android:ellipsize="middle"
             android:fontFamily="monospace"
@@ -46,6 +62,7 @@
             android:id="@+id/tvOvSize"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
+            android:layout_marginStart="4dp"
             android:fontFamily="monospace"
             android:text="128B"
             android:textColor="#94A3B8"

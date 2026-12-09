@@ -1,12 +1,15 @@
 package com.nettrace.vpncapture.decoder
 
 import com.nettrace.vpncapture.model.*
+import com.nettrace.vpncapture.storage.CaptureStore
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.util.concurrent.ConcurrentHashMap
 import javax.crypto.Cipher
 import javax.crypto.spec.IvParameterSpec
 import javax.crypto.spec.SecretKeySpec
 import kotlin.math.min
+import kotlin.math.roundToInt
 
 object ProtocolDecoder {
 
@@ -66,17 +69,26 @@ object ProtocolDecoder {
     private var confirmedBruteKey: Pair<Int, String>? = null
     private val bruteVotes = HashMap<Pair<Int, String>, Int>()
 
+    private data class CmdCadence(
+        var count: Int = 0,
+        var lastTsMs: Long = 0L,
+        var emaIntervalMs: Double = 0.0,
+        var avgLen: Double = 0.0
+    )
+
+    private val cadenceMap = ConcurrentHashMap<String, CmdCadence>()
+
     fun updateConfig(newConfig: DecoderConfig) {
         config = newConfig
         if (newConfig.teaKeyHex.isNotBlank()) {
-            com.nettrace.vpncapture.storage.CaptureStore.recordUdpKey(
+            CaptureStore.recordUdpKey(
                 keyHex = newConfig.teaKeyHex,
                 mask = newConfig.udpMask.ifBlank { "auto" },
                 source = "user_config"
             )
         }
         if (newConfig.aesKeyHex.isNotBlank() || newConfig.aesIvHex.isNotBlank()) {
-            com.nettrace.vpncapture.storage.CaptureStore.recordSessionKey(
+            CaptureStore.recordSessionKey(
                 keyHex = newConfig.aesKeyHex,
                 ivHex = newConfig.aesIvHex,
                 source = "user_config"
@@ -90,6 +102,7 @@ object ProtocolDecoder {
         discoveredTeaKey = null
         discoveredMask = null
         confirmedBruteKey = null
+        cadenceMap.clear()
         synchronized(bruteVotes) { bruteVotes.clear() }
     }
 
@@ -138,6 +151,7 @@ object ProtocolDecoder {
                         if (config.autoDetectRudp && event.direction == Direction.S2C) {
                             passivelyInspectMatchFrame(tree)
                         }
+                        val (tag, detail) = classifyTcp(prefix, data.size, tree, false)
                         return DecodedPacket(
                             seq = seq,
                             timestampMs = event.timestampMs,
@@ -153,6 +167,8 @@ object ProtocolDecoder {
                             decoded = true,
                             decodeMethod = "PLAIN_%04x".format(prefix),
                             summary = "Frame %04x · Protobuf (%d fields)".format(prefix, tree.size),
+                            actionTag = tag,
+                            actionDetail = detail,
                             plainHex = body.toHex(),
                             protobufTree = tree
                         )
@@ -180,6 +196,8 @@ object ProtocolDecoder {
                 decoded = true,
                 decodeMethod = "HTTP",
                 summary = preview,
+                actionTag = "HTTP_API",
+                actionDetail = "Lobby / Login HTTP traffic",
                 plainHex = data.toHex()
             )
         }
@@ -188,6 +206,7 @@ object ProtocolDecoder {
         if (looksLikeProto(data)) {
             val tree = decodeProtobufRecursive(data)
             if (tree.isNotEmpty()) {
+                val (tag, detail) = classifyTcp(null, data.size, tree, false)
                 return DecodedPacket(
                     seq = seq,
                     timestampMs = event.timestampMs,
@@ -203,6 +222,8 @@ object ProtocolDecoder {
                     decoded = true,
                     decodeMethod = "RAW_PROTO",
                     summary = "Protobuf (%d fields)".format(tree.size),
+                    actionTag = tag,
+                    actionDetail = detail,
                     plainHex = data.toHex(),
                     protobufTree = tree
                 )
@@ -221,6 +242,7 @@ object ProtocolDecoder {
                 if (looksLikeProto(pt)) {
                     val tree = decodeProtobufRecursive(pt)
                     if (tree.isNotEmpty()) {
+                        val (tag, detail) = classifyTcp(null, data.size, tree, false)
                         return DecodedPacket(
                             seq = seq,
                             timestampMs = event.timestampMs,
@@ -236,6 +258,8 @@ object ProtocolDecoder {
                             decoded = true,
                             decodeMethod = "AES@$offset",
                             summary = "AES-CBC@$offset · Protobuf (${tree.size} fields)",
+                            actionTag = tag,
+                            actionDetail = detail,
                             plainHex = pt.toHex(),
                             protobufTree = tree
                         )
@@ -244,6 +268,7 @@ object ProtocolDecoder {
             }
         }
 
+        val (rawTag, rawDetail) = classifyTcp(null, data.size, null, true)
         return DecodedPacket(
             seq = seq,
             timestampMs = event.timestampMs,
@@ -258,7 +283,9 @@ object ProtocolDecoder {
             ipPacket = event.ipPacket,
             decoded = false,
             decodeMethod = "RAW_TCP",
-            summary = "TCP payload (${data.size}B)"
+            summary = "TCP payload (${data.size}B)",
+            actionTag = rawTag,
+            actionDetail = rawDetail
         )
     }
 
@@ -279,7 +306,9 @@ object ProtocolDecoder {
                 ipPacket = event.ipPacket,
                 decoded = true,
                 decodeMethod = "DNS",
-                summary = "DNS ${event.direction} (${data.size}B)"
+                summary = "DNS ${event.direction} (${data.size}B)",
+                actionTag = "DNS",
+                actionDetail = "Domain name lookup"
             )
         }
 
@@ -298,7 +327,9 @@ object ProtocolDecoder {
                 ipPacket = event.ipPacket,
                 decoded = false,
                 decodeMethod = "UDP_SHORT",
-                summary = "Short UDP (${data.size}B)"
+                summary = "Short UDP (${data.size}B)",
+                actionTag = "KEEPALIVE",
+                actionDetail = "Short control datagram"
             )
         }
 
@@ -348,6 +379,7 @@ object ProtocolDecoder {
                         crc7Ok = crc7Ok,
                         bruteForced = false
                     )
+                    val (tag, detail) = classifyUdp(event.timestampMs, event.direction, data.size, info, tree)
                     return DecodedPacket(
                         seq = seq,
                         timestampMs = event.timestampMs,
@@ -363,6 +395,8 @@ object ProtocolDecoder {
                         decoded = true,
                         decodeMethod = "TEA_RUDP",
                         summary = "$cmdName (${hdr.cmd}) · ${info.layout} · ${if (crc7Ok) "CRC7 OK" else "CRC7 BAD"} · ${tree.size} proto fields",
+                        actionTag = tag,
+                        actionDetail = detail,
                         udpHeader = info,
                         plainHex = content.toHex(),
                         protobufTree = tree.takeIf { it.isNotEmpty() }
@@ -394,6 +428,7 @@ object ProtocolDecoder {
                     bruteForced = true,
                     xorByte = xorByte
                 )
+                val (tag, detail) = classifyUdp(event.timestampMs, event.direction, data.size, info, tree)
                 return DecodedPacket(
                     seq = seq,
                     timestampMs = event.timestampMs,
@@ -409,6 +444,8 @@ object ProtocolDecoder {
                     decoded = true,
                     decodeMethod = "RUDP_AUTO",
                     summary = "$cmdName (${hdr.cmd}) · XOR 0x%02X · layout ${info.layout} · ${if (encrypted) "TEA encrypted (add key)" else "plain"}".format(xorByte),
+                    actionTag = tag,
+                    actionDetail = detail,
                     udpHeader = info,
                     plainHex = if (!encrypted) body.toHex() else null,
                     protobufTree = tree.takeIf { it.isNotEmpty() },
@@ -431,7 +468,9 @@ object ProtocolDecoder {
             ipPacket = event.ipPacket,
             decoded = false,
             decodeMethod = "RAW_UDP",
-            summary = "UDP payload (${data.size}B) · ${if (crc7Ok) "CRC7 OK" else "raw"}"
+            summary = "UDP payload (${data.size}B) · ${if (crc7Ok) "CRC7 OK" else "raw"}",
+            actionTag = if (event.direction == Direction.C2S) "UDP_C2S" else "UDP_S2C",
+            actionDetail = "Unmatched raw UDP datagram"
         )
     }
 
@@ -462,11 +501,140 @@ object ProtocolDecoder {
         if (foundKey != null && foundMask != null) {
             discoveredTeaKey = foundKey
             discoveredMask = foundMask
-            com.nettrace.vpncapture.storage.CaptureStore.recordUdpKey(
+            CaptureStore.recordUdpKey(
                 keyHex = foundKey!!.toHex(),
                 mask = foundMask!!,
                 source = "passive_0300_0e00"
             )
+        }
+    }
+
+    private fun classifyTcp(
+        prefix: Int?,
+        payloadSize: Int,
+        tree: List<ProtoField>?,
+        isRaw: Boolean
+    ): Pair<String, String> {
+        if (isRaw) {
+            return if (payloadSize <= 24) "TCP_PING" to "Small TCP keepalive/ack"
+            else "TCP_STREAM" to "Encrypted/binary lobby or TLS stream"
+        }
+        if (tree != null) {
+            var hasIpPort = false
+            var hasKeyOrMask = false
+            fun scan(fields: List<ProtoField>) {
+                for (f in fields) {
+                    if (f.wireType == "STRING") {
+                        if (Regex("""^\d{1,3}(\.\d{1,3}){3}:\d{1,5}$""").matches(f.value)) hasIpPort = true
+                        if (f.value.length == 32 && f.value.all { it in '0'..'9' || it in 'a'..'f' || it in 'A'..'F' }) hasKeyOrMask = true
+                        if (f.value.length == 5 && f.value.toCharArray().sorted().joinToString("") == "01234") hasKeyOrMask = true
+                    } else if (f.wireType == "MESSAGE" && f.nested != null) {
+                        scan(f.nested)
+                    }
+                }
+            }
+            scan(tree)
+            if (hasIpPort || hasKeyOrMask) {
+                return "MATCH_ROUTE" to "Match server endpoint & UDP key/mask assignment"
+            }
+        }
+        return if (prefix != null) {
+            "LOBBY_FRAME" to "TCP %04x lobby/matchmaking protobuf".format(prefix)
+        } else {
+            "LOBBY_PROTO" to "Lobby/account protobuf message"
+        }
+    }
+
+    private fun classifyUdp(
+        timestampMs: Long,
+        direction: Direction,
+        payloadLen: Int,
+        hdr: UdpHeaderInfo,
+        tree: List<ProtoField>
+    ): Pair<String, String> {
+        // 1. User-pinned custom label takes highest priority
+        CaptureStore.getCmdLabel(hdr.cmd)?.let { pinned ->
+            return pinned to "User-labeled CMD ${hdr.cmd}"
+        }
+
+        // 2. Known Free Fire RUDP control & lifecycle CMDs
+        when (hdr.cmd) {
+            1 -> return "HANDSHAKE" to "RUDP session handshake (HELLO)"
+            2 -> return "ACK" to "Reliable UDP acknowledgment"
+            3 -> return "PING" to "Match latency heartbeat"
+            101 -> return "ZONE/STATE" to "Server world/zone state update (CMD 101)"
+            447 -> return "MATCH_PROC" to "Match process/sync command (CMD 447)"
+            448 -> return "MATCH_AUTH" to "Match loading/session auth (CMD 448)"
+            849 -> return "ZONE/BULK" to "Bulk world/safezone snapshot (CMD 849)"
+        }
+
+        // 3. Real-time per-(direction, cmd) cadence & Protobuf feature analysis
+        val cadenceKey = "${direction.name}:${hdr.cmd}"
+        val cadence = cadenceMap.computeIfAbsent(cadenceKey) { CmdCadence() }
+        val intervalMs: Double
+        val count: Int
+        val avgLen: Double
+        synchronized(cadence) {
+            val delta = if (cadence.lastTsMs > 0L && timestampMs >= cadence.lastTsMs) {
+                (timestampMs - cadence.lastTsMs).toDouble()
+            } else 1000.0
+            cadence.lastTsMs = timestampMs
+            cadence.count += 1
+            cadence.emaIntervalMs = if (cadence.count <= 1) delta else (cadence.emaIntervalMs * 0.65 + delta * 0.35)
+            cadence.avgLen = if (cadence.count <= 1) payloadLen.toDouble() else (cadence.avgLen * 0.7 + payloadLen * 0.3)
+            intervalMs = cadence.emaIntervalMs
+            count = cadence.count
+            avgLen = cadence.avgLen
+        }
+
+        var fixed32Count = 0
+        var nestedCount = 0
+        fun inspectProto(fields: List<ProtoField>) {
+            for (f in fields) {
+                when (f.wireType) {
+                    "FIXED32" -> fixed32Count++
+                    "MESSAGE" -> {
+                        nestedCount++
+                        f.nested?.let { inspectProto(it) }
+                    }
+                }
+            }
+        }
+        inspectProto(tree)
+
+        val reliable = (hdr.orderId != null && hdr.orderId > 0) || hdr.sendOption >= 2
+        val hz = if (intervalMs > 1.0) (1000.0 / intervalMs).roundToInt().coerceAtLeast(1) else 0
+
+        if (direction == Direction.C2S) {
+            if (payloadLen <= 22 && intervalMs >= 700.0) {
+                return "HEARTBEAT" to "Small periodic C2S keepalive"
+            }
+            if ((count >= 3 && intervalMs < 240.0 && avgLen in 18.0..135.0) ||
+                (!reliable && fixed32Count >= 2 && payloadLen in 20..135)
+            ) {
+                return "MOVE?" to "High-rate C2S stream (~${hz} pkt/s, ${payloadLen}B)"
+            }
+            if (reliable && payloadLen in 20..170 && (intervalMs >= 260.0 || count <= 3)) {
+                return "FIRE/ACT?" to "Sporadic reliable C2S action burst (order=${hdr.orderId ?: "-"})"
+            }
+            if (count >= 4 && intervalMs < 320.0) {
+                return "MOVE?" to "Continuous C2S input (~${hz} pkt/s)"
+            }
+            return "INPUT?" to "C2S gameplay packet (CMD ${hdr.cmd}, ${payloadLen}B)"
+        } else {
+            if (payloadLen >= 175 || avgLen >= 175.0 || (fixed32Count >= 3 && intervalMs >= 650.0) || (tree.size >= 6 && intervalMs >= 700.0)) {
+                return "ZONE/SYNC?" to "Large/periodic S2C world or safezone state (${payloadLen}B)"
+            }
+            if (reliable && payloadLen in 22..175 && (intervalMs >= 260.0 || nestedCount > 0)) {
+                return "DMG/HIT?" to "Reliable S2C combat/HP event (order=${hdr.orderId ?: "-"})"
+            }
+            if (count >= 4 && intervalMs < 250.0) {
+                return "POS_SYNC?" to "High-rate S2C entity/movement sync (~${hz} pkt/s)"
+            }
+            if (payloadLen <= 22) {
+                return "KEEPALIVE" to "Small S2C control packet"
+            }
+            return "S2C_EVT?" to "S2C match event (CMD ${hdr.cmd}, ${payloadLen}B)"
         }
     }
 

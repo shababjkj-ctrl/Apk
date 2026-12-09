@@ -7,6 +7,7 @@ import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
 import android.content.Intent
+import android.content.res.ColorStateList
 import android.graphics.Color
 import android.graphics.PixelFormat
 import android.net.VpnService
@@ -28,6 +29,7 @@ import androidx.recyclerview.widget.RecyclerView
 import com.nettrace.vpncapture.MainActivity
 import com.nettrace.vpncapture.R
 import com.nettrace.vpncapture.model.DecodedPacket
+import com.nettrace.vpncapture.model.Direction
 import com.nettrace.vpncapture.model.ProtoField
 import com.nettrace.vpncapture.model.ProtocolType
 import com.nettrace.vpncapture.storage.CaptureStore
@@ -45,9 +47,27 @@ class OverlayControlService : Service() {
 
         private const val NOTIF_ID = 7072
         private const val CHANNEL_ID = "nettrace_overlay_channel"
+
+        private val NOISE_TAGS = setOf("PING", "ACK", "DNS", "HEARTBEAT", "KEEPALIVE", "TCP_PING")
+
+        fun applyActionBadgeStyle(tv: TextView, tag: String) {
+            tv.text = tag
+            val (bgHex, fgHex) = when {
+                tag.startsWith("MOVE") || tag.startsWith("POS_SYNC") -> "#064E3B" to "#6EE7B7"
+                tag.startsWith("FIRE") || tag.startsWith("INPUT") -> "#7C2D12" to "#FDBA74"
+                tag.startsWith("DMG") || tag.startsWith("DAMAGE") -> "#7F1D1D" to "#FCA5A5"
+                tag.startsWith("ZONE") || tag.startsWith("SAFEZONE") -> "#4C1D95" to "#C4B5FD"
+                tag.startsWith("MATCH") -> "#78350F" to "#FDE68A"
+                tag.startsWith("LOBBY") || tag.startsWith("HTTP") -> "#0C4A6E" to "#7DD3FC"
+                tag in NOISE_TAGS || tag == "HANDSHAKE" -> "#1E293B" to "#94A3B8"
+                else -> "#1E293B" to "#E2E8F0"
+            }
+            tv.backgroundTintList = ColorStateList.valueOf(Color.parseColor(bgHex))
+            tv.setTextColor(Color.parseColor(fgHex))
+        }
     }
 
-    private enum class OvFilter { ALL, UDP, TCP, DECODED }
+    private enum class OvFilter { ALL, UDP, TCP, GAME, DECODED }
 
     private var windowManager: WindowManager? = null
     private var overlayView: View? = null
@@ -68,15 +88,19 @@ class OverlayControlService : Service() {
     private var tabAll: TextView? = null
     private var tabUdp: TextView? = null
     private var tabTcp: TextView? = null
+    private var tabGame: TextView? = null
     private var tabDec: TextView? = null
     private var rvPackets: RecyclerView? = null
     private var layoutManager: LinearLayoutManager? = null
     private var detailBox: LinearLayout? = null
+    private var ovTagBar: LinearLayout? = null
+    private var tvOvTagCmdLabel: TextView? = null
     private var tvDetailBody: TextView? = null
 
     private var currentFilter = OvFilter.ALL
     private var frozen = false
     private var lastSubmittedSize = 0
+    private var selectedPacket: DecodedPacket? = null
     private val adapter = OverlayPacketAdapter { pkt -> showOverlayDetail(pkt) }
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -141,14 +165,17 @@ class OverlayControlService : Service() {
         tabAll = view.findViewById(R.id.tabOvAll)
         tabUdp = view.findViewById(R.id.tabOvUdp)
         tabTcp = view.findViewById(R.id.tabOvTcp)
+        tabGame = view.findViewById(R.id.tabOvGame)
         tabDec = view.findViewById(R.id.tabOvDec)
         rvPackets = view.findViewById(R.id.rvOverlayPackets)
         detailBox = view.findViewById(R.id.overlayDetailBox)
+        ovTagBar = view.findViewById(R.id.ovTagBar)
+        tvOvTagCmdLabel = view.findViewById(R.id.tvOvTagCmdLabel)
         tvDetailBody = view.findViewById(R.id.tvOvDetailBody)
 
         layoutManager = LinearLayoutManager(this)
         rvPackets?.layoutManager = layoutManager
-        rvPackets?.itemAnimator = null // Prevents scroll jitter when rows update
+        rvPackets?.itemAnimator = null
         rvPackets?.adapter = adapter
 
         val btnCollapsedToggle = view.findViewById<View>(R.id.btnCollapsedToggle)
@@ -163,6 +190,7 @@ class OverlayControlService : Service() {
             updatePacketList(CaptureStore.packetFeed.value, forceUpdate = true)
         }
         view.findViewById<View>(R.id.btnExpCollapse).setOnClickListener {
+            selectedPacket = null
             detailBox?.visibility = View.GONE
             rvPackets?.visibility = View.VISIBLE
             expandedContainer?.visibility = View.GONE
@@ -173,8 +201,22 @@ class OverlayControlService : Service() {
         btnExpVpnToggle?.setOnClickListener { toggleVpnFromOverlay() }
 
         view.findViewById<View>(R.id.btnOvDetailBack).setOnClickListener {
+            selectedPacket = null
             detailBox?.visibility = View.GONE
             rvPackets?.visibility = View.VISIBLE
+        }
+
+        // 1-tap CMD quick taggers inside overlay detail panel
+        view.findViewById<View>(R.id.btnOvTagMove).setOnClickListener { quickTagSelected("MOVE") }
+        view.findViewById<View>(R.id.btnOvTagFire).setOnClickListener { quickTagSelected("FIRE") }
+        view.findViewById<View>(R.id.btnOvTagDmg).setOnClickListener { quickTagSelected("DAMAGE") }
+        view.findViewById<View>(R.id.btnOvTagZone).setOnClickListener { quickTagSelected("SAFEZONE") }
+        view.findViewById<View>(R.id.btnOvTagReset).setOnClickListener {
+            val cmd = selectedPacket?.udpHeader?.cmd ?: return@setOnClickListener
+            CaptureStore.removeCmdLabel(this, cmd)
+            CaptureStore.packetFeed.value.firstOrNull { it.seq == selectedPacket?.seq }?.let {
+                showOverlayDetail(it)
+            }
         }
 
         btnOvFreeze?.setOnClickListener {
@@ -191,12 +233,21 @@ class OverlayControlService : Service() {
         tabAll?.setOnClickListener { setFilter(OvFilter.ALL) }
         tabUdp?.setOnClickListener { setFilter(OvFilter.UDP) }
         tabTcp?.setOnClickListener { setFilter(OvFilter.TCP) }
+        tabGame?.setOnClickListener { setFilter(OvFilter.GAME) }
         tabDec?.setOnClickListener { setFilter(OvFilter.DECODED) }
 
         overlayView = view
         layoutParams = params
         windowManager?.addView(view, params)
         refreshUi(CaptureStore.stats.value)
+    }
+
+    private fun quickTagSelected(label: String) {
+        val cmd = selectedPacket?.udpHeader?.cmd ?: return
+        CaptureStore.setCmdLabel(this, cmd, label)
+        CaptureStore.packetFeed.value.firstOrNull { it.seq == selectedPacket?.seq }?.let {
+            showOverlayDetail(it)
+        }
     }
 
     @SuppressLint("ClickableViewAccessibility")
@@ -247,11 +298,11 @@ class OverlayControlService : Service() {
 
     private fun setFilter(filter: OvFilter) {
         currentFilter = filter
-        val activeCol = Color.parseColor("#34D399")
         val mutedCol = Color.parseColor("#94A3B8")
-        tabAll?.setTextColor(if (filter == OvFilter.ALL) activeCol else mutedCol)
-        tabUdp?.setTextColor(if (filter == OvFilter.UDP) activeCol else mutedCol)
+        tabAll?.setTextColor(if (filter == OvFilter.ALL) Color.parseColor("#34D399") else mutedCol)
+        tabUdp?.setTextColor(if (filter == OvFilter.UDP) Color.parseColor("#34D399") else mutedCol)
         tabTcp?.setTextColor(if (filter == OvFilter.TCP) Color.parseColor("#38BDF8") else mutedCol)
+        tabGame?.setTextColor(if (filter == OvFilter.GAME) Color.parseColor("#C4B5FD") else mutedCol)
         tabDec?.setTextColor(if (filter == OvFilter.DECODED) Color.parseColor("#FBBF24") else mutedCol)
         updatePacketList(CaptureStore.packetFeed.value, forceUpdate = true)
     }
@@ -297,6 +348,13 @@ class OverlayControlService : Service() {
                 }
             }
         }
+        scope.launch {
+            CaptureStore.cmdLabelsFlow.collectLatest {
+                if (expandedContainer?.visibility == View.VISIBLE) {
+                    updatePacketList(CaptureStore.packetFeed.value, forceUpdate = false)
+                }
+            }
+        }
     }
 
     private fun updatePacketList(feed: List<DecodedPacket>, forceUpdate: Boolean) {
@@ -304,6 +362,7 @@ class OverlayControlService : Service() {
             OvFilter.ALL -> feed
             OvFilter.UDP -> feed.filter { it.protocol == ProtocolType.UDP }
             OvFilter.TCP -> feed.filter { it.protocol == ProtocolType.TCP }
+            OvFilter.GAME -> feed.filter { it.actionTag !in NOISE_TAGS }
             OvFilter.DECODED -> feed.filter { it.decoded }
         }.take(200)
 
@@ -315,7 +374,7 @@ class OverlayControlService : Service() {
 
         adapter.submit(filtered)
 
-        // Strictly NO AUTO-SCROLL: keep user anchored to their current packet if they scrolled down
+        // Strictly NO AUTO-SCROLL: preserve user's scroll position when reading packets
         if (!forceUpdate && firstPos > 0 && lm != null) {
             lm.scrollToPositionWithOffset((firstPos + addedCount).coerceAtMost(filtered.lastIndex.coerceAtLeast(0)), topOffset)
         }
@@ -323,11 +382,23 @@ class OverlayControlService : Service() {
     }
 
     private fun showOverlayDetail(pkt: DecodedPacket) {
+        selectedPacket = pkt
+        val hdr = pkt.udpHeader
+        if (hdr != null) {
+            ovTagBar?.visibility = View.VISIBLE
+            tvOvTagCmdLabel?.text = "CMD ${hdr.cmd}:"
+        } else {
+            ovTagBar?.visibility = View.GONE
+        }
+
         val sb = StringBuilder()
-        sb.appendLine("#${pkt.seq} · ${pkt.protocol} ${pkt.direction} · ${pkt.payloadLength}B")
+        sb.appendLine("#${pkt.seq} · [${pkt.actionTag}] · ${pkt.protocol} ${pkt.direction} · ${pkt.payloadLength}B")
+        if (pkt.actionDetail.isNotBlank()) {
+            sb.appendLine("Type: ${pkt.actionDetail}")
+        }
         sb.appendLine("${pkt.srcIp}:${pkt.srcPort} -> ${pkt.dstIp}:${pkt.dstPort}")
         sb.appendLine("Method: ${pkt.decodeMethod}")
-        pkt.udpHeader?.let { h ->
+        hdr?.let { h ->
             sb.appendLine("\n[RUDP Header]")
             sb.appendLine("cmd=${h.cmd} (${h.cmdName}) opt=${h.sendOption} ord=${h.orderId ?: "-"}")
             sb.appendLine("flags=${h.flags} layout=${h.layout} crc7=${if (h.crc7Ok) "OK" else "BAD"}")
@@ -427,7 +498,7 @@ class OverlayControlService : Service() {
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_launcher_fg)
             .setContentTitle("NetTrace Overlay Active")
-            .setContentText("Tap bubble to toggle VPN or view live TCP/UDP")
+            .setContentText("Tap bubble to toggle VPN or inspect Move/Fire/Dmg/Zone packets")
             .setContentIntent(openIntent)
             .addAction(0, "Hide", hideIntent)
             .setOngoing(true)
@@ -455,6 +526,7 @@ class OverlayControlService : Service() {
 
         class VH(itemView: View, private val onClick: (DecodedPacket) -> Unit) : RecyclerView.ViewHolder(itemView) {
             private val tvProto: TextView = itemView.findViewById(R.id.tvOvProto)
+            private val tvAction: TextView = itemView.findViewById(R.id.tvOvAction)
             private val tvEndpoint: TextView = itemView.findViewById(R.id.tvOvEndpoint)
             private val tvSize: TextView = itemView.findViewById(R.id.tvOvSize)
             private val tvSummary: TextView = itemView.findViewById(R.id.tvOvSummary)
@@ -468,7 +540,8 @@ class OverlayControlService : Service() {
                     tvProto.setBackgroundResource(R.drawable.bg_tag_tcp)
                     tvProto.setTextColor(Color.parseColor("#38BDF8"))
                 }
-                tvEndpoint.text = if (item.direction.name == "C2S") {
+                applyActionBadgeStyle(tvAction, item.actionTag)
+                tvEndpoint.text = if (item.direction == Direction.C2S) {
                     "→ ${item.dstIp}:${item.dstPort}"
                 } else {
                     "← ${item.srcIp}:${item.srcPort}"

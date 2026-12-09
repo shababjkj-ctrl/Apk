@@ -85,8 +85,8 @@
     <!-- Expanded No-Auto-Scroll Live Capture Inspector -->
     <LinearLayout
         android:id="@+id/overlayExpanded"
-        android:layout_width="320dp"
-        android:layout_height="390dp"
+        android:layout_width="326dp"
+        android:layout_height="400dp"
         android:background="@drawable/bg_overlay_panel"
         android:elevation="14dp"
         android:orientation="vertical"
@@ -164,7 +164,7 @@
             android:textColor="#94A3B8"
             android:textSize="10sp" />
 
-        <!-- Filter Tabs (ALL / UDP / TCP / DECODED) + Freeze -->
+        <!-- Filter Tabs (ALL / UDP / TCP / GAME / DEC) + HOLD -->
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
@@ -181,10 +181,10 @@
                 android:gravity="center"
                 android:text="ALL"
                 android:textColor="#34D399"
-                android:textSize="10sp"
+                android:textSize="9sp"
                 android:textStyle="bold" />
 
-            <Space android:layout_width="4dp" android:layout_height="1dp" />
+            <Space android:layout_width="3dp" android:layout_height="1dp" />
 
             <TextView
                 android:id="@+id/tabOvUdp"
@@ -196,9 +196,9 @@
                 android:gravity="center"
                 android:text="UDP"
                 android:textColor="#94A3B8"
-                android:textSize="10sp" />
+                android:textSize="9sp" />
 
-            <Space android:layout_width="4dp" android:layout_height="1dp" />
+            <Space android:layout_width="3dp" android:layout_height="1dp" />
 
             <TextView
                 android:id="@+id/tabOvTcp"
@@ -210,9 +210,23 @@
                 android:gravity="center"
                 android:text="TCP"
                 android:textColor="#94A3B8"
-                android:textSize="10sp" />
+                android:textSize="9sp" />
 
-            <Space android:layout_width="4dp" android:layout_height="1dp" />
+            <Space android:layout_width="3dp" android:layout_height="1dp" />
+
+            <TextView
+                android:id="@+id/tabOvGame"
+                android:layout_width="0dp"
+                android:layout_height="26dp"
+                android:layout_weight="1.1"
+                android:background="@drawable/bg_stat_tile"
+                android:fontFamily="monospace"
+                android:gravity="center"
+                android:text="GAME"
+                android:textColor="#94A3B8"
+                android:textSize="9sp" />
+
+            <Space android:layout_width="3dp" android:layout_height="1dp" />
 
             <TextView
                 android:id="@+id/tabOvDec"
@@ -224,9 +238,9 @@
                 android:gravity="center"
                 android:text="DEC"
                 android:textColor="#94A3B8"
-                android:textSize="10sp" />
+                android:textSize="9sp" />
 
-            <Space android:layout_width="4dp" android:layout_height="1dp" />
+            <Space android:layout_width="3dp" android:layout_height="1dp" />
 
             <TextView
                 android:id="@+id/btnOvFreeze"
@@ -235,11 +249,11 @@
                 android:background="@drawable/bg_stat_tile"
                 android:fontFamily="monospace"
                 android:gravity="center"
-                android:paddingStart="8dp"
-                android:paddingEnd="8dp"
+                android:paddingStart="7dp"
+                android:paddingEnd="7dp"
                 android:text="HOLD"
                 android:textColor="#FBBF24"
-                android:textSize="10sp" />
+                android:textSize="9sp" />
         </LinearLayout>
 
         <!-- Packet List (Manual Scroll ONLY - No Auto Scroll) -->
@@ -249,7 +263,7 @@
             android:layout_height="0dp"
             android:layout_weight="1" />
 
-        <!-- Inline Decoded Packet Detail Box -->
+        <!-- Inline Decoded Packet Detail Box + 1-Tap CMD Labeler -->
         <LinearLayout
             android:id="@+id/overlayDetailBox"
             android:layout_width="match_parent"
@@ -261,13 +275,102 @@
             <TextView
                 android:id="@+id/btnOvDetailBack"
                 android:layout_width="wrap_content"
-                android:layout_height="28dp"
+                android:layout_height="26dp"
                 android:fontFamily="monospace"
                 android:gravity="center_vertical"
                 android:text="← Back to Packet List"
                 android:textColor="#38BDF8"
                 android:textSize="11sp"
                 android:textStyle="bold" />
+
+            <!-- 1-Tap Quick-Tag Bar for UDP CMDs -->
+            <LinearLayout
+                android:id="@+id/ovTagBar"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="3dp"
+                android:layout_marginBottom="6dp"
+                android:gravity="center_vertical"
+                android:orientation="horizontal"
+                android:visibility="gone">
+
+                <TextView
+                    android:id="@+id/tvOvTagCmdLabel"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:fontFamily="monospace"
+                    android:text="Tag:"
+                    android:textColor="#94A3B8"
+                    android:textSize="9sp" />
+
+                <TextView
+                    android:id="@+id/btnOvTagMove"
+                    android:layout_width="0dp"
+                    android:layout_height="24dp"
+                    android:layout_marginStart="4dp"
+                    android:layout_weight="1"
+                    android:background="@drawable/bg_stat_tile"
+                    android:fontFamily="monospace"
+                    android:gravity="center"
+                    android:text="MOVE"
+                    android:textColor="#6EE7B7"
+                    android:textSize="9sp"
+                    android:textStyle="bold" />
+
+                <TextView
+                    android:id="@+id/btnOvTagFire"
+                    android:layout_width="0dp"
+                    android:layout_height="24dp"
+                    android:layout_marginStart="3dp"
+                    android:layout_weight="1"
+                    android:background="@drawable/bg_stat_tile"
+                    android:fontFamily="monospace"
+                    android:gravity="center"
+                    android:text="FIRE"
+                    android:textColor="#FDBA74"
+                    android:textSize="9sp"
+                    android:textStyle="bold" />
+
+                <TextView
+                    android:id="@+id/btnOvTagDmg"
+                    android:layout_width="0dp"
+                    android:layout_height="24dp"
+                    android:layout_marginStart="3dp"
+                    android:layout_weight="1"
+                    android:background="@drawable/bg_stat_tile"
+                    android:fontFamily="monospace"
+                    android:gravity="center"
+                    android:text="DMG"
+                    android:textColor="#FCA5A5"
+                    android:textSize="9sp"
+                    android:textStyle="bold" />
+
+                <TextView
+                    android:id="@+id/btnOvTagZone"
+                    android:layout_width="0dp"
+                    android:layout_height="24dp"
+                    android:layout_marginStart="3dp"
+                    android:layout_weight="1"
+                    android:background="@drawable/bg_stat_tile"
+                    android:fontFamily="monospace"
+                    android:gravity="center"
+                    android:text="ZONE"
+                    android:textColor="#C4B5FD"
+                    android:textSize="9sp"
+                    android:textStyle="bold" />
+
+                <TextView
+                    android:id="@+id/btnOvTagReset"
+                    android:layout_width="24dp"
+                    android:layout_height="24dp"
+                    android:layout_marginStart="3dp"
+                    android:background="@drawable/bg_stat_tile"
+                    android:fontFamily="monospace"
+                    android:gravity="center"
+                    android:text="✕"
+                    android:textColor="#94A3B8"
+                    android:textSize="9sp" />
+            </LinearLayout>
 
             <ScrollView
                 android:layout_width="match_parent"

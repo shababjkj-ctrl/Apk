@@ -53,7 +53,11 @@ class MainActivity : AppCompatActivity() {
     private var lastSubmittedCount = 0
     private var pendingDownloadFile: File? = null
 
-    private enum class FilterMode { ALL, UDP, TCP, DECODED }
+    private enum class FilterMode { ALL, UDP, TCP, GAME, DECODED }
+
+    companion object {
+        private val NOISE_TAGS = setOf("PING", "ACK", "DNS", "HEARTBEAT", "KEEPALIVE", "TCP_PING")
+    }
 
     private val vpnPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
@@ -148,6 +152,7 @@ class MainActivity : AppCompatActivity() {
             currentFilter = when (checkedIds.firstOrNull()) {
                 R.id.chipUdp -> FilterMode.UDP
                 R.id.chipTcp -> FilterMode.TCP
+                R.id.chipGame -> FilterMode.GAME
                 R.id.chipDecoded -> FilterMode.DECODED
                 else -> FilterMode.ALL
             }
@@ -165,6 +170,12 @@ class MainActivity : AppCompatActivity() {
                 if (!feedFrozen) {
                     applyFilter(list, forceReset = false)
                 }
+            }
+        }
+
+        lifecycleScope.launch {
+            CaptureStore.cmdLabelsFlow.collectLatest {
+                applyFilter(CaptureStore.packetFeed.value, forceReset = false)
             }
         }
 
@@ -219,6 +230,7 @@ class MainActivity : AppCompatActivity() {
             FilterMode.ALL -> list
             FilterMode.UDP -> list.filter { it.protocol == ProtocolType.UDP }
             FilterMode.TCP -> list.filter { it.protocol == ProtocolType.TCP }
+            FilterMode.GAME -> list.filter { it.actionTag !in NOISE_TAGS }
             FilterMode.DECODED -> list.filter { it.decoded }
         }
         binding.tvEmptyState.visibility = if (filtered.isEmpty()) View.VISIBLE else View.GONE
@@ -230,7 +242,6 @@ class MainActivity : AppCompatActivity() {
 
         adapter.submit(filtered)
 
-        // Preserve manual scroll position when user is reading older packets
         if (!forceReset && firstPos > 0 && filtered.isNotEmpty()) {
             val targetPos = (firstPos + addedCount).coerceAtMost(filtered.lastIndex)
             layoutManager.scrollToPositionWithOffset(targetPos, topOffset)
@@ -508,7 +519,10 @@ class MainActivity : AppCompatActivity() {
 
     private fun showPacketDetails(pkt: DecodedPacket) {
         val sb = StringBuilder()
-        sb.appendLine("#${pkt.seq} · ${pkt.protocol} ${pkt.direction}")
+        sb.appendLine("#${pkt.seq} · [${pkt.actionTag}] · ${pkt.protocol} ${pkt.direction}")
+        if (pkt.actionDetail.isNotBlank()) {
+            sb.appendLine("Detected: ${pkt.actionDetail}")
+        }
         sb.appendLine("${pkt.srcIp}:${pkt.srcPort} -> ${pkt.dstIp}:${pkt.dstPort}")
         sb.appendLine("Method: ${pkt.decodeMethod} · Length: ${pkt.payloadLength}B")
         pkt.udpHeader?.let { h ->
@@ -528,10 +542,63 @@ class MainActivity : AppCompatActivity() {
         sb.appendLine("\n[Wire Hex]")
         sb.appendLine(pkt.payloadHex.chunked(32).joinToString("\n"))
 
-        AlertDialog.Builder(this)
-            .setTitle("${pkt.protocol} ${pkt.direction} #${pkt.seq}")
+        val builder = AlertDialog.Builder(this)
+            .setTitle("[${pkt.actionTag}] ${pkt.protocol} #${pkt.seq}")
             .setMessage(sb.toString())
             .setPositiveButton("Close", null)
+
+        pkt.udpHeader?.let { hdr ->
+            builder.setNeutralButton("Tag CMD ${hdr.cmd}") { _, _ ->
+                showTagCmdDialog(hdr.cmd)
+            }
+        }
+        builder.show()
+    }
+
+    private fun showTagCmdDialog(cmd: Int) {
+        val options = arrayOf(
+            "MOVE (Movement / Joystick)",
+            "FIRE (Shoot / Weapon Action)",
+            "DAMAGE (HP Loss / Hit)",
+            "SAFEZONE (Zone / Circle State)",
+            "LOOT (Item / Pickup)",
+            "EMOTE (Emote / Social)",
+            "Custom Label...",
+            "Clear Custom Label"
+        )
+        val tags = arrayOf("MOVE", "FIRE", "DAMAGE", "SAFEZONE", "LOOT", "EMOTE")
+
+        AlertDialog.Builder(this)
+            .setTitle("Pin Label for CMD $cmd")
+            .setItems(options) { _, which ->
+                when {
+                    which in tags.indices -> {
+                        CaptureStore.setCmdLabel(this, cmd, tags[which])
+                        Toast.makeText(this, "CMD $cmd tagged as ${tags[which]}", Toast.LENGTH_SHORT).show()
+                    }
+                    which == 6 -> {
+                        val input = EditText(this).apply {
+                            hint = "e.g. RELOAD, GLOO_WALL, REVIVE"
+                        }
+                        AlertDialog.Builder(this)
+                            .setTitle("Custom Tag for CMD $cmd")
+                            .setView(input)
+                            .setPositiveButton("Save") { _, _ ->
+                                val txt = input.text.toString().trim()
+                                if (txt.isNotEmpty()) {
+                                    CaptureStore.setCmdLabel(this, cmd, txt)
+                                }
+                            }
+                            .setNegativeButton("Cancel", null)
+                            .show()
+                    }
+                    which == 7 -> {
+                        CaptureStore.removeCmdLabel(this, cmd)
+                        Toast.makeText(this, "Custom label cleared for CMD $cmd", Toast.LENGTH_SHORT).show()
+                    }
+                }
+            }
+            .setNegativeButton("Cancel", null)
             .show()
     }
 
@@ -578,6 +645,7 @@ class MainActivity : AppCompatActivity() {
                     b.tvProtoDir.setBackgroundResource(R.drawable.bg_tag_tcp)
                     b.tvProtoDir.setTextColor(Color.parseColor("#38BDF8"))
                 }
+                OverlayControlService.applyActionBadgeStyle(b.tvActionTag, item.actionTag)
                 b.tvEndpoint.text = if (item.direction == Direction.C2S) {
                     "→ ${item.dstIp}:${item.dstPort}"
                 } else {

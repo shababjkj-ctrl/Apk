@@ -42,6 +42,10 @@ object CaptureStore {
     val lastError = MutableStateFlow<String?>(null)
     val isOverlayRunning = MutableStateFlow(false)
     val vpnRunningState = MutableStateFlow(false)
+    val cmdLabelsFlow = MutableStateFlow<Map<Int, String>>(emptyMap())
+
+    private const val PREF_CMD_LABELS = "nettrace_cmd_labels"
+    private val cmdLabels = HashMap<Int, String>()
 
     @Volatile
     var isVpnRunning: Boolean = false
@@ -96,6 +100,18 @@ object CaptureStore {
             ensureFileExists(File(dir, "UdpxKey.json"), udpKeysJson)
             ensureFileExists(File(dir, "session_keys.json"), sessionKeysJson)
 
+            // Load saved custom CMD -> Action labels
+            val prefs = ctx.getSharedPreferences(PREF_CMD_LABELS, Context.MODE_PRIVATE)
+            cmdLabels.clear()
+            for ((k, v) in prefs.all) {
+                val cmdNum = k.toIntOrNull()
+                val label = v as? String
+                if (cmdNum != null && !label.isNullOrBlank()) {
+                    cmdLabels[cmdNum] = label
+                }
+            }
+            cmdLabelsFlow.value = cmdLabels.toMap()
+
             _stats.value = CaptureStats(
                 tcpCount = tcpRawJson.length().toLong(),
                 udpCount = udpRawJson.length().toLong(),
@@ -103,6 +119,60 @@ object CaptureStore {
                 totalBytes = 0L
             )
             initialized = true
+        }
+    }
+
+    fun getCmdLabel(cmd: Int): String? = synchronized(lock) { cmdLabels[cmd] }
+
+    fun setCmdLabel(context: Context, cmd: Int, label: String) {
+        val clean = label.trim().uppercase(Locale.US)
+        if (clean.isEmpty()) return
+        val prefs = context.applicationContext.getSharedPreferences(PREF_CMD_LABELS, Context.MODE_PRIVATE)
+        prefs.edit().putString(cmd.toString(), clean).apply()
+
+        synchronized(lock) {
+            cmdLabels[cmd] = clean
+            cmdLabelsFlow.value = cmdLabels.toMap()
+            retagInMemoryLocked(cmd, clean, "User-labeled CMD $cmd")
+        }
+    }
+
+    fun removeCmdLabel(context: Context, cmd: Int) {
+        val prefs = context.applicationContext.getSharedPreferences(PREF_CMD_LABELS, Context.MODE_PRIVATE)
+        prefs.edit().remove(cmd.toString()).apply()
+
+        synchronized(lock) {
+            cmdLabels.remove(cmd)
+            cmdLabelsFlow.value = cmdLabels.toMap()
+            retagInMemoryLocked(cmd, "CMD_$cmd", "Custom label cleared")
+        }
+    }
+
+    private fun retagInMemoryLocked(cmd: Int, newTag: String, detail: String) {
+        val snapshot = packets.toList()
+        packets.clear()
+        for (p in snapshot) {
+            if (p.udpHeader?.cmd == cmd) {
+                packets.addLast(p.copy(actionTag = newTag, actionDetail = detail))
+            } else {
+                packets.addLast(p)
+            }
+        }
+        _packetFeed.value = packets.toList()
+        updateJsonArrayActionTag(udpDecodedJson, cmd, newTag, detail)
+        updateJsonArrayActionTag(udpRawJson, cmd, newTag, detail)
+        dirty = true
+    }
+
+    private fun updateJsonArrayActionTag(arr: JSONArray, cmd: Int, tag: String, detail: String) {
+        for (i in 0 until arr.length()) {
+            val obj = arr.optJSONObject(i) ?: continue
+            val hdr = obj.optJSONObject("udp_header")
+            val matchCmd = hdr?.optInt("cmd", -1) ?: obj.optInt("cmd", -1)
+            if (matchCmd == cmd) {
+                obj.put("action_tag", tag)
+                obj.put("action_detail", detail)
+            }
         }
     }
 
@@ -371,6 +441,11 @@ object CaptureStore {
         obj.put("src", "${pkt.srcIp}:${pkt.srcPort}")
         obj.put("dst", "${pkt.dstIp}:${pkt.dstPort}")
         obj.put("length", pkt.payloadLength)
+        obj.put("action_tag", pkt.actionTag)
+        if (pkt.actionDetail.isNotBlank()) {
+            obj.put("action_detail", pkt.actionDetail)
+        }
+        pkt.udpHeader?.let { obj.put("cmd", it.cmd) }
         obj.put("packet_hex", pkt.payloadHex)
         if (includeDecoded) {
             obj.put("decoded", pkt.decoded)

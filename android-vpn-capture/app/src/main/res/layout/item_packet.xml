@@ -30,6 +30,22 @@
             android:textStyle="bold" />
 
         <TextView
+            android:id="@+id/tvActionTag"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginStart="6dp"
+            android:background="@drawable/bg_tag_action"
+            android:fontFamily="monospace"
+            android:paddingStart="7dp"
+            android:paddingTop="2dp"
+            android:paddingEnd="7dp"
+            android:paddingBottom="2dp"
+            android:text="MOVE?"
+            android:textColor="#6EE7B7"
+            android:textSize="10sp"
+            android:textStyle="bold" />
+
+        <TextView
             android:id="@+id/tvEndpoint"
             android:layout_width="0dp"
             android:layout_height="wrap_content"
@@ -40,7 +56,7 @@
             android:singleLine="true"
             android:text="→ 202.81.97.46:5080"
             android:textColor="#E2E8F0"
-            android:textSize="12sp" />
+            android:textSize="11sp" />
 
         <TextView
             android:id="@+id/tvMethodTag"
@@ -56,7 +72,7 @@
             android:id="@+id/tvSize"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:layout_marginStart="8dp"
+            android:layout_marginStart="6dp"
             android:fontFamily="monospace"
             android:text="128B"
             android:textColor="#94A3B8"
