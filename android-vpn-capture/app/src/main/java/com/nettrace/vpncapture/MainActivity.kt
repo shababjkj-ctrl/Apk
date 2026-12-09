@@ -99,6 +99,32 @@ class MainActivity : AppCompatActivity() {
         pendingDownloadFile = null
     }
 
+    private val createDocumentLauncher = registerForActivityResult(
+        ActivityResultContracts.CreateDocument("application/json")
+    ) { uri ->
+        val src = pendingDownloadFile
+        pendingDownloadFile = null
+        if (uri != null && src != null && src.exists()) {
+            lifecycleScope.launch {
+                val ok = withContext(Dispatchers.IO) {
+                    try {
+                        contentResolver.openOutputStream(uri)?.use { out ->
+                            src.inputStream().use { inp -> inp.copyTo(out) }
+                        }
+                        true
+                    } catch (_: Exception) {
+                        false
+                    }
+                }
+                Toast.makeText(
+                    this@MainActivity,
+                    if (ok) "Saved ${src.name}" else "Could not write file",
+                    Toast.LENGTH_LONG
+                ).show()
+            }
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         CaptureStore.init(this)
@@ -496,11 +522,12 @@ class MainActivity : AppCompatActivity() {
             val savedPath = withContext(Dispatchers.IO) {
                 CaptureStore.saveSingleFileToDownloads(this@MainActivity, file)
             }
-            Toast.makeText(
-                this@MainActivity,
-                if (savedPath != null) "Saved to $savedPath" else "Save failed",
-                Toast.LENGTH_LONG
-            ).show()
+            if (savedPath != null) {
+                Toast.makeText(this@MainActivity, "Saved to $savedPath", Toast.LENGTH_LONG).show()
+            } else {
+                pendingDownloadFile = file
+                createDocumentLauncher.launch(file.name)
+            }
         }
     }
 

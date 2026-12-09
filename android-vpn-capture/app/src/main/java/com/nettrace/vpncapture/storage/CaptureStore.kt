@@ -330,7 +330,6 @@ object CaptureStore {
 
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             val resolver = context.contentResolver
-            // Delete any existing duplicate with the same name so Android never creates (1), (2), (3)
             val existingUri = findExistingDownloadUri(context, file.name, subFolder)
             if (existingUri != null) {
                 try {
@@ -343,25 +342,53 @@ object CaptureStore {
                 }
             }
 
-            val values = ContentValues().apply {
-                put(MediaStore.Downloads.DISPLAY_NAME, file.name)
-                put(MediaStore.Downloads.MIME_TYPE, "application/json")
-                put(MediaStore.Downloads.RELATIVE_PATH, "${Environment.DIRECTORY_DOWNLOADS}/$subFolder")
+            // Try MediaStore.Downloads with IS_PENDING and fallback MIME types for strict OEM ROMs
+            for (mime in listOf("application/json", "application/octet-stream", "text/plain")) {
+                try {
+                    val values = ContentValues().apply {
+                        put(MediaStore.Downloads.DISPLAY_NAME, file.name)
+                        put(MediaStore.Downloads.MIME_TYPE, mime)
+                        put(MediaStore.Downloads.RELATIVE_PATH, "${Environment.DIRECTORY_DOWNLOADS}/$subFolder")
+                        put(MediaStore.Downloads.IS_PENDING, 1)
+                    }
+                    val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+                    if (uri != null) {
+                        resolver.openOutputStream(uri)?.use { out ->
+                            file.inputStream().use { inp -> inp.copyTo(out) }
+                        }
+                        val done = ContentValues().apply { put(MediaStore.Downloads.IS_PENDING, 0) }
+                        resolver.update(uri, done, null, null)
+                        return "${Environment.DIRECTORY_DOWNLOADS}/$subFolder/${file.name}"
+                    }
+                } catch (_: Exception) {
+                }
             }
-            val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values) ?: return null
-            resolver.openOutputStream(uri)?.use { out ->
-                file.inputStream().use { inp -> inp.copyTo(out) }
+
+            // Fallback to app-scoped external Downloads directory if MediaStore refuses insert
+            try {
+                val extDir = context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS)
+                if (extDir != null) {
+                    val targetDir = File(extDir, subFolder).apply { mkdirs() }
+                    val dest = File(targetDir, file.name)
+                    file.copyTo(dest, overwrite = true)
+                    return dest.absolutePath
+                }
+            } catch (_: Exception) {
             }
-            "${Environment.DIRECTORY_DOWNLOADS}/$subFolder/${file.name}"
+            null
         } else {
-            @Suppress("DEPRECATION")
-            val dlDir = File(
-                Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
-                subFolder
-            ).apply { mkdirs() }
-            val dest = File(dlDir, file.name)
-            file.copyTo(dest, overwrite = true)
-            dest.absolutePath
+            try {
+                @Suppress("DEPRECATION")
+                val dlDir = File(
+                    Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
+                    subFolder
+                ).apply { mkdirs() }
+                val dest = File(dlDir, file.name)
+                file.copyTo(dest, overwrite = true)
+                dest.absolutePath
+            } catch (_: Exception) {
+                null
+            }
         }
     }
 
