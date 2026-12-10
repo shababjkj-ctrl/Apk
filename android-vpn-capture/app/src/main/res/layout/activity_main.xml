@@ -304,7 +304,7 @@
                 android:layout_width="0dp"
                 android:layout_height="40dp"
                 android:layout_weight="1"
-                android:text="Save (6)"
+                android:text="Save (7)"
                 android:textColor="#34D399"
                 android:textSize="12sp"
                 app:cornerRadius="10dp"
@@ -363,6 +363,55 @@
                     android:text="All" />
 
                 <com.google.android.material.chip.Chip
+                    android:id="@+id/chipMove"
+                    style="@style/Widget.Material3.Chip.Filter"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="Move" />
+
+                <com.google.android.material.chip.Chip
+                    android:id="@+id/chipFire"
+                    style="@style/Widget.Material3.Chip.Filter"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="Fire" />
+
+                <com.google.android.material.chip.Chip
+                    android:id="@+id/chipDamage"
+                    style="@style/Widget.Material3.Chip.Filter"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="Damage" />
+
+                <com.google.android.material.chip.Chip
+                    android:id="@+id/chipZone"
+                    style="@style/Widget.Material3.Chip.Filter"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="Zone" />
+
+                <com.google.android.material.chip.Chip
+                    android:id="@+id/chipEvents"
+                    style="@style/Widget.Material3.Chip.Filter"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="Events" />
+
+                <com.google.android.material.chip.Chip
+                    android:id="@+id/chipLobby"
+                    style="@style/Widget.Material3.Chip.Filter"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="Lobby" />
+
+                <com.google.android.material.chip.Chip
+                    android:id="@+id/chipControl"
+                    style="@style/Widget.Material3.Chip.Filter"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="Ctrl" />
+
+                <com.google.android.material.chip.Chip
                     android:id="@+id/chipUdp"
                     style="@style/Widget.Material3.Chip.Filter"
                     android:layout_width="wrap_content"
@@ -375,13 +424,6 @@
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
                     android:text="TCP" />
-
-                <com.google.android.material.chip.Chip
-                    android:id="@+id/chipGame"
-                    style="@style/Widget.Material3.Chip.Filter"
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:text="Game" />
 
                 <com.google.android.material.chip.Chip
                     android:id="@+id/chipDecoded"

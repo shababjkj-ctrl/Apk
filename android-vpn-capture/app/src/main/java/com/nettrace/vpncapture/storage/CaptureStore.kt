@@ -76,6 +76,25 @@ object CaptureStore {
         val itemCount: Int
     )
 
+    fun resolveCategory(actionTag: String): String {
+        val tag = actionTag.uppercase(Locale.US)
+        return when {
+            tag == "DAMAGE" || tag.startsWith("DMG") -> "DAMAGE"
+            tag == "SAFEZONE" || tag == "ZONE" || tag.startsWith("ZONE_") ||
+                tag == "WORLD_SYNC" || tag == "SERVER_STATE" || tag == "BULK_SYNC" -> "ZONE"
+            tag == "MOVE" || tag == "C2S_MOVE?" || tag == "S2C_SYNC" || tag == "C2S_STRM" -> "MOVE"
+            tag == "FIRE" || tag == "C2S_ACT" -> "FIRE"
+            tag in setOf("MATCH_ROUTE", "LOBBY_FRAME", "LOBBY_PROTO", "HTTP_API", "TCP_STREAM") -> "LOBBY_TCP"
+            tag in setOf("HANDSHAKE", "MATCH_PROC", "MATCH_AUTH") -> "MATCH_CONTROL"
+            tag in setOf("PING", "ACK", "DNS", "HEARTBEAT", "KEEPALIVE", "TCP_PING") -> "NOISE_CONTROL"
+            else -> "GAME_EVENT"
+        }
+    }
+
+    fun isZoneTag(actionTag: String): Boolean = resolveCategory(actionTag) == "ZONE"
+
+    fun isNoiseTag(actionTag: String): Boolean = resolveCategory(actionTag) == "NOISE_CONTROL"
+
     fun init(context: Context) {
         val ctx = context.applicationContext
         synchronized(lock) {
@@ -85,20 +104,20 @@ object CaptureStore {
             captureDir = dir
 
             // Load existing single-file captures (append mode, zero duplicate folders)
-            loadArrayInto(File(dir, "Udp_PaCkets.json"), udpRawJson)
-            loadArrayInto(File(dir, "Tcp_PaCket.json"), tcpRawJson)
-            loadArrayInto(File(dir, "Udp_DeCoded_DaTa.json"), udpDecodedJson)
-            loadArrayInto(File(dir, "Tcp_DeCoded_DaTa.json"), tcpDecodedJson)
-            loadArrayInto(File(dir, "UdpxKey.json"), udpKeysJson)
-            loadArrayInto(File(dir, "session_keys.json"), sessionKeysJson)
+            loadArrayInto(File(dir, "Udp_PaCkets.json"), udpRawJson, sanitizeLegacy = true)
+            loadArrayInto(File(dir, "Tcp_PaCket.json"), tcpRawJson, sanitizeLegacy = true)
+            loadArrayInto(File(dir, "Udp_DeCoded_DaTa.json"), udpDecodedJson, sanitizeLegacy = true)
+            loadArrayInto(File(dir, "Tcp_DeCoded_DaTa.json"), tcpDecodedJson, sanitizeLegacy = true)
+            loadArrayInto(File(dir, "UdpxKey.json"), udpKeysJson, sanitizeLegacy = false)
+            loadArrayInto(File(dir, "session_keys.json"), sessionKeysJson, sanitizeLegacy = false)
 
-            // Ensure all 6 files exist on disk from the start
-            ensureFileExists(File(dir, "Udp_PaCkets.json"), udpRawJson)
-            ensureFileExists(File(dir, "Tcp_PaCket.json"), tcpRawJson)
-            ensureFileExists(File(dir, "Udp_DeCoded_DaTa.json"), udpDecodedJson)
-            ensureFileExists(File(dir, "Tcp_DeCoded_DaTa.json"), tcpDecodedJson)
-            ensureFileExists(File(dir, "UdpxKey.json"), udpKeysJson)
-            ensureFileExists(File(dir, "session_keys.json"), sessionKeysJson)
+            // Ensure all 7 fixed files exist on disk from the start
+            ensureFileExists(File(dir, "Udp_PaCkets.json"), udpRawJson.toString(2))
+            ensureFileExists(File(dir, "Tcp_PaCket.json"), tcpRawJson.toString(2))
+            ensureFileExists(File(dir, "Udp_DeCoded_DaTa.json"), udpDecodedJson.toString(2))
+            ensureFileExists(File(dir, "Tcp_DeCoded_DaTa.json"), tcpDecodedJson.toString(2))
+            ensureFileExists(File(dir, "UdpxKey.json"), udpKeysJson.toString(2))
+            ensureFileExists(File(dir, "session_keys.json"), sessionKeysJson.toString(2))
 
             // Load saved custom CMD -> Action labels
             val prefs = ctx.getSharedPreferences(PREF_CMD_LABELS, Context.MODE_PRIVATE)
@@ -111,6 +130,11 @@ object CaptureStore {
                 }
             }
             cmdLabelsFlow.value = cmdLabels.toMap()
+
+            val catFile = File(dir, "Packet_Categories.json")
+            if (!catFile.exists()) {
+                writeAtomicText(catFile, buildCategoriesJsonLocked())
+            }
 
             _stats.value = CaptureStats(
                 tcpCount = tcpRawJson.length().toLong(),
@@ -133,8 +157,9 @@ object CaptureStore {
         synchronized(lock) {
             cmdLabels[cmd] = clean
             cmdLabelsFlow.value = cmdLabels.toMap()
-            retagInMemoryLocked(cmd, clean, "User-labeled CMD $cmd")
+            retagInMemoryLocked(cmd, clean, "Pinned by user (CMD $cmd)", "user_pinned")
         }
+        CoroutineScope(Dispatchers.IO).launch { flushToDisk() }
     }
 
     fun removeCmdLabel(context: Context, cmd: Int) {
@@ -144,27 +169,58 @@ object CaptureStore {
         synchronized(lock) {
             cmdLabels.remove(cmd)
             cmdLabelsFlow.value = cmdLabels.toMap()
-            retagInMemoryLocked(cmd, "CMD_$cmd", "Custom label cleared")
+            retagInMemoryLocked(cmd, "CMD_$cmd", "Custom label cleared", "auto_analysis")
         }
+        CoroutineScope(Dispatchers.IO).launch { flushToDisk() }
     }
 
-    private fun retagInMemoryLocked(cmd: Int, newTag: String, detail: String) {
+    fun clearCmdLabels(context: Context) {
+        val prefs = context.applicationContext.getSharedPreferences(PREF_CMD_LABELS, Context.MODE_PRIVATE)
+        prefs.edit().clear().apply()
+
+        synchronized(lock) {
+            val previousCmds = cmdLabels.keys.toList()
+            cmdLabels.clear()
+            cmdLabelsFlow.value = emptyMap()
+            for (cmd in previousCmds) {
+                retagInMemoryLocked(cmd, "CMD_$cmd", "Custom label cleared", "auto_analysis")
+            }
+        }
+        CoroutineScope(Dispatchers.IO).launch { flushToDisk() }
+    }
+
+    private fun retagInMemoryLocked(cmd: Int, newTag: String, detail: String, source: String) {
+        val newCat = resolveCategory(newTag)
         val snapshot = packets.toList()
         packets.clear()
         for (p in snapshot) {
             if (p.udpHeader?.cmd == cmd) {
-                packets.addLast(p.copy(actionTag = newTag, actionDetail = detail))
+                packets.addLast(
+                    p.copy(
+                        actionTag = newTag,
+                        actionDetail = detail,
+                        category = newCat,
+                        labelSource = source
+                    )
+                )
             } else {
                 packets.addLast(p)
             }
         }
         _packetFeed.value = packets.toList()
-        updateJsonArrayActionTag(udpDecodedJson, cmd, newTag, detail)
-        updateJsonArrayActionTag(udpRawJson, cmd, newTag, detail)
+        updateJsonArrayActionTag(udpDecodedJson, cmd, newTag, detail, newCat, source)
+        updateJsonArrayActionTag(udpRawJson, cmd, newTag, detail, newCat, source)
         dirty = true
     }
 
-    private fun updateJsonArrayActionTag(arr: JSONArray, cmd: Int, tag: String, detail: String) {
+    private fun updateJsonArrayActionTag(
+        arr: JSONArray,
+        cmd: Int,
+        tag: String,
+        detail: String,
+        category: String,
+        source: String
+    ) {
         for (i in 0 until arr.length()) {
             val obj = arr.optJSONObject(i) ?: continue
             val hdr = obj.optJSONObject("udp_header")
@@ -172,6 +228,9 @@ object CaptureStore {
             if (matchCmd == cmd) {
                 obj.put("action_tag", tag)
                 obj.put("action_detail", detail)
+                obj.put("packet_role", detail)
+                obj.put("category", category)
+                obj.put("label_source", source)
             }
         }
     }
@@ -286,6 +345,7 @@ object CaptureStore {
         val tcpDecText: String
         val udpKeyText: String
         val sessKeyText: String
+        val categoriesText: String
 
         synchronized(lock) {
             dir = captureDir ?: return
@@ -297,12 +357,14 @@ object CaptureStore {
             tcpDecText = tcpDecodedJson.toString(2)
             udpKeyText = udpKeysJson.toString(2)
             sessKeyText = sessionKeysJson.toString(2)
+            categoriesText = buildCategoriesJsonLocked()
         }
 
         writeAtomicText(File(dir, "Udp_PaCkets.json"), udpRawText)
         writeAtomicText(File(dir, "Tcp_PaCket.json"), tcpRawText)
         writeAtomicText(File(dir, "Udp_DeCoded_DaTa.json"), udpDecText)
         writeAtomicText(File(dir, "Tcp_DeCoded_DaTa.json"), tcpDecText)
+        writeAtomicText(File(dir, "Packet_Categories.json"), categoriesText)
         writeAtomicText(File(dir, "UdpxKey.json"), udpKeyText)
         writeAtomicText(File(dir, "session_keys.json"), sessKeyText)
     }
@@ -312,7 +374,9 @@ object CaptureStore {
         flushToDisk()
         val dir = synchronized(lock) { captureDir } ?: return emptyList()
         return synchronized(lock) {
+            val totalCategorized = udpRawJson.length() + tcpRawJson.length()
             listOf(
+                CaptureFileEntry("By Packet Type (Zone/Move/Fire/Dmg)", "Packet_Categories.json", File(dir, "Packet_Categories.json"), totalCategorized),
                 CaptureFileEntry("UDP Raw", "Udp_PaCkets.json", File(dir, "Udp_PaCkets.json"), udpRawJson.length()),
                 CaptureFileEntry("TCP Raw", "Tcp_PaCket.json", File(dir, "Tcp_PaCket.json"), tcpRawJson.length()),
                 CaptureFileEntry("UDP Decoded", "Udp_DeCoded_DaTa.json", File(dir, "Udp_DeCoded_DaTa.json"), udpDecodedJson.length()),
@@ -424,21 +488,133 @@ object CaptureStore {
         }
     }
 
-    private fun loadArrayInto(file: File, target: JSONArray) {
+    private fun loadArrayInto(file: File, target: JSONArray, sanitizeLegacy: Boolean) {
         if (!file.exists()) return
         try {
             val arr = JSONArray(file.readText())
             for (i in 0 until arr.length()) {
-                target.put(arr.get(i))
+                val item = arr.get(i)
+                if (sanitizeLegacy && item is JSONObject) {
+                    val oldTag = item.optString("action_tag", "")
+                    val fixedTag = when (oldTag) {
+                        "DMG/HIT?" -> "S2C_EVT"
+                        "FIRE/ACT?" -> "C2S_ACT"
+                        "ZONE/SYNC?", "ZONE/STATE", "ZONE/BULK" -> "ZONE_SYNC?"
+                        "SERVER_STATE" -> "ZONE_STATE"
+                        "BULK_SYNC" -> "WORLD_SYNC"
+                        else -> oldTag
+                    }
+                    if (fixedTag != oldTag) {
+                        item.put("action_tag", fixedTag)
+                        item.put("packet_role", "Normalized legacy tag ($oldTag -> $fixedTag)")
+                        item.put("action_detail", "Normalized legacy tag ($oldTag -> $fixedTag)")
+                    }
+                    if (!item.has("category") || fixedTag != oldTag) {
+                        item.put("category", resolveCategory(fixedTag))
+                    }
+                }
+                target.put(item)
             }
         } catch (_: Exception) {
         }
     }
 
-    private fun ensureFileExists(file: File, arr: JSONArray) {
+    private fun ensureFileExists(file: File, initialText: String) {
         if (!file.exists()) {
-            writeAtomicText(file, arr.toString(2))
+            writeAtomicText(file, initialText)
         }
+    }
+
+    private fun buildCategoriesJsonLocked(): String {
+        val categoriesOrder = listOf(
+            "ZONE",
+            "MOVE",
+            "FIRE",
+            "DAMAGE",
+            "GAME_EVENT",
+            "LOBBY_TCP",
+            "MATCH_CONTROL",
+            "NOISE_CONTROL"
+        )
+        val totals = LinkedHashMap<String, Int>().apply {
+            for (cat in categoriesOrder) put(cat, 0)
+        }
+        val buckets = LinkedHashMap<String, JSONArray>().apply {
+            for (cat in categoriesOrder) put(cat, JSONArray())
+        }
+        val cmdLegendMap = LinkedHashMap<Int, JSONObject>()
+
+        val decodedBySeq = HashMap<Long, JSONObject>()
+        for (i in 0 until udpDecodedJson.length()) {
+            val obj = udpDecodedJson.optJSONObject(i) ?: continue
+            decodedBySeq[obj.optLong("seq", -1L)] = obj
+        }
+        for (i in 0 until tcpDecodedJson.length()) {
+            val obj = tcpDecodedJson.optJSONObject(i) ?: continue
+            decodedBySeq[obj.optLong("seq", -1L)] = obj
+        }
+
+        fun ingest(arr: JSONArray) {
+            for (i in 0 until arr.length()) {
+                val rawObj = arr.optJSONObject(i) ?: continue
+                val seq = rawObj.optLong("seq", -1L)
+                val obj = decodedBySeq[seq] ?: rawObj
+                val tag = obj.optString("action_tag", "UNKNOWN")
+                val cat = obj.optString("category", "").ifBlank { resolveCategory(tag) }
+                totals[cat] = (totals[cat] ?: 0) + 1
+
+                val bucket = buckets.getOrPut(cat) { JSONArray() }
+                if (bucket.length() < 400) {
+                    bucket.put(obj)
+                }
+
+                if (obj.has("cmd")) {
+                    val cmdNum = obj.optInt("cmd", -1)
+                    if (cmdNum >= 0) {
+                        val existing = cmdLegendMap[cmdNum]
+                        if (existing == null) {
+                            cmdLegendMap[cmdNum] = JSONObject().apply {
+                                put("cmd", cmdNum)
+                                put("cmd_name", obj.optString("cmd_name", "CMD_$cmdNum"))
+                                put("direction", obj.optString("direction", ""))
+                                put("category", cat)
+                                put("action_tag", tag)
+                                put("packet_role", obj.optString("packet_role", obj.optString("action_detail", "")))
+                                put("label_source", obj.optString("label_source", "auto_analysis"))
+                                put("count", 1)
+                                put("sample_seq", seq)
+                                put("sample_hex", obj.optString("packet_hex", "").take(96))
+                            }
+                        } else {
+                            existing.put("count", existing.optInt("count", 0) + 1)
+                            existing.put("category", cat)
+                            existing.put("action_tag", tag)
+                            existing.put("label_source", obj.optString("label_source", "auto_analysis"))
+                        }
+                    }
+                }
+            }
+        }
+
+        ingest(udpRawJson)
+        ingest(tcpRawJson)
+
+        val root = JSONObject().apply {
+            put("generated_at", SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss", Locale.US).format(Date()))
+            put("totals", JSONObject().apply {
+                for ((k, v) in totals) put(k, v)
+            })
+            put("pinned_cmds", JSONObject().apply {
+                for ((cmd, label) in cmdLabels.toSortedMap()) put(cmd.toString(), label)
+            })
+            put("cmd_legend", JSONArray().apply {
+                for ((_, entry) in cmdLegendMap.toSortedMap()) put(entry)
+            })
+            put("packets_by_category", JSONObject().apply {
+                for ((k, arr) in buckets) put(k, arr)
+            })
+        }
+        return root.toString(2)
     }
 
     private fun clearJsonArray(arr: JSONArray) {
@@ -461,6 +637,7 @@ object CaptureStore {
 
     private fun packetToJson(pkt: DecodedPacket, includeDecoded: Boolean): JSONObject {
         val obj = JSONObject()
+        val cat = pkt.category.ifBlank { resolveCategory(pkt.actionTag) }
         obj.put("seq", pkt.seq)
         obj.put("timestampMs", pkt.timestampMs)
         obj.put("protocol", pkt.protocol.name)
@@ -468,11 +645,17 @@ object CaptureStore {
         obj.put("src", "${pkt.srcIp}:${pkt.srcPort}")
         obj.put("dst", "${pkt.dstIp}:${pkt.dstPort}")
         obj.put("length", pkt.payloadLength)
+        obj.put("category", cat)
         obj.put("action_tag", pkt.actionTag)
+        obj.put("packet_role", pkt.actionDetail.ifBlank { pkt.summary })
+        obj.put("label_source", pkt.labelSource)
         if (pkt.actionDetail.isNotBlank()) {
             obj.put("action_detail", pkt.actionDetail)
         }
-        pkt.udpHeader?.let { obj.put("cmd", it.cmd) }
+        pkt.udpHeader?.let {
+            obj.put("cmd", it.cmd)
+            obj.put("cmd_name", it.cmdName)
+        }
         obj.put("packet_hex", pkt.payloadHex)
         if (includeDecoded) {
             obj.put("decoded", pkt.decoded)

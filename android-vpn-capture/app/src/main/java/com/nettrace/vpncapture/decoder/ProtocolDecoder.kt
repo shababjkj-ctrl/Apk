@@ -4,10 +4,12 @@ import com.nettrace.vpncapture.model.*
 import com.nettrace.vpncapture.storage.CaptureStore
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import javax.crypto.Cipher
 import javax.crypto.spec.IvParameterSpec
 import javax.crypto.spec.SecretKeySpec
+import kotlin.math.abs
 import kotlin.math.min
 import kotlin.math.roundToInt
 
@@ -151,7 +153,7 @@ object ProtocolDecoder {
                         if (config.autoDetectRudp && event.direction == Direction.S2C) {
                             passivelyInspectMatchFrame(tree)
                         }
-                        val (tag, detail) = classifyTcp(prefix, data.size, tree, false)
+                        val (tag, detail, src) = classifyTcp(prefix, data.size, tree, false)
                         return DecodedPacket(
                             seq = seq,
                             timestampMs = event.timestampMs,
@@ -169,6 +171,8 @@ object ProtocolDecoder {
                             summary = "Frame %04x · Protobuf (%d fields)".format(prefix, tree.size),
                             actionTag = tag,
                             actionDetail = detail,
+                            category = CaptureStore.resolveCategory(tag),
+                            labelSource = src,
                             plainHex = body.toHex(),
                             protobufTree = tree
                         )
@@ -198,6 +202,8 @@ object ProtocolDecoder {
                 summary = preview,
                 actionTag = "HTTP_API",
                 actionDetail = "Lobby / Login HTTP traffic",
+                category = CaptureStore.resolveCategory("HTTP_API"),
+                labelSource = "known_cmd",
                 plainHex = data.toHex()
             )
         }
@@ -206,7 +212,7 @@ object ProtocolDecoder {
         if (looksLikeProto(data)) {
             val tree = decodeProtobufRecursive(data)
             if (tree.isNotEmpty()) {
-                val (tag, detail) = classifyTcp(null, data.size, tree, false)
+                val (tag, detail, src) = classifyTcp(null, data.size, tree, false)
                 return DecodedPacket(
                     seq = seq,
                     timestampMs = event.timestampMs,
@@ -224,6 +230,8 @@ object ProtocolDecoder {
                     summary = "Protobuf (%d fields)".format(tree.size),
                     actionTag = tag,
                     actionDetail = detail,
+                    category = CaptureStore.resolveCategory(tag),
+                    labelSource = src,
                     plainHex = data.toHex(),
                     protobufTree = tree
                 )
@@ -242,7 +250,7 @@ object ProtocolDecoder {
                 if (looksLikeProto(pt)) {
                     val tree = decodeProtobufRecursive(pt)
                     if (tree.isNotEmpty()) {
-                        val (tag, detail) = classifyTcp(null, data.size, tree, false)
+                        val (tag, detail, src) = classifyTcp(null, data.size, tree, false)
                         return DecodedPacket(
                             seq = seq,
                             timestampMs = event.timestampMs,
@@ -260,6 +268,8 @@ object ProtocolDecoder {
                             summary = "AES-CBC@$offset · Protobuf (${tree.size} fields)",
                             actionTag = tag,
                             actionDetail = detail,
+                            category = CaptureStore.resolveCategory(tag),
+                            labelSource = src,
                             plainHex = pt.toHex(),
                             protobufTree = tree
                         )
@@ -268,7 +278,7 @@ object ProtocolDecoder {
             }
         }
 
-        val (rawTag, rawDetail) = classifyTcp(null, data.size, null, true)
+        val (rawTag, rawDetail, rawSrc) = classifyTcp(null, data.size, null, true)
         return DecodedPacket(
             seq = seq,
             timestampMs = event.timestampMs,
@@ -285,7 +295,9 @@ object ProtocolDecoder {
             decodeMethod = "RAW_TCP",
             summary = "TCP payload (${data.size}B)",
             actionTag = rawTag,
-            actionDetail = rawDetail
+            actionDetail = rawDetail,
+            category = CaptureStore.resolveCategory(rawTag),
+            labelSource = rawSrc
         )
     }
 
@@ -308,7 +320,9 @@ object ProtocolDecoder {
                 decodeMethod = "DNS",
                 summary = "DNS ${event.direction} (${data.size}B)",
                 actionTag = "DNS",
-                actionDetail = "Domain name lookup"
+                actionDetail = "Domain name lookup",
+                category = CaptureStore.resolveCategory("DNS"),
+                labelSource = "known_cmd"
             )
         }
 
@@ -329,7 +343,9 @@ object ProtocolDecoder {
                 decodeMethod = "UDP_SHORT",
                 summary = "Short UDP (${data.size}B)",
                 actionTag = "KEEPALIVE",
-                actionDetail = "Short control datagram"
+                actionDetail = "Short control datagram",
+                category = CaptureStore.resolveCategory("KEEPALIVE"),
+                labelSource = "auto_analysis"
             )
         }
 
@@ -379,7 +395,7 @@ object ProtocolDecoder {
                         crc7Ok = crc7Ok,
                         bruteForced = false
                     )
-                    val (tag, detail) = classifyUdp(event.timestampMs, event.direction, data.size, info, tree)
+                    val (tag, detail, src) = classifyUdp(event.timestampMs, event.direction, data.size, info, tree)
                     return DecodedPacket(
                         seq = seq,
                         timestampMs = event.timestampMs,
@@ -397,6 +413,8 @@ object ProtocolDecoder {
                         summary = "$cmdName (${hdr.cmd}) · ${info.layout} · ${if (crc7Ok) "CRC7 OK" else "CRC7 BAD"} · ${tree.size} proto fields",
                         actionTag = tag,
                         actionDetail = detail,
+                        category = CaptureStore.resolveCategory(tag),
+                        labelSource = src,
                         udpHeader = info,
                         plainHex = content.toHex(),
                         protobufTree = tree.takeIf { it.isNotEmpty() }
@@ -428,7 +446,7 @@ object ProtocolDecoder {
                     bruteForced = true,
                     xorByte = xorByte
                 )
-                val (tag, detail) = classifyUdp(event.timestampMs, event.direction, data.size, info, tree)
+                val (tag, detail, src) = classifyUdp(event.timestampMs, event.direction, data.size, info, tree)
                 return DecodedPacket(
                     seq = seq,
                     timestampMs = event.timestampMs,
@@ -446,6 +464,8 @@ object ProtocolDecoder {
                     summary = "$cmdName (${hdr.cmd}) · XOR 0x%02X · layout ${info.layout} · ${if (encrypted) "TEA encrypted (add key)" else "plain"}".format(xorByte),
                     actionTag = tag,
                     actionDetail = detail,
+                    category = CaptureStore.resolveCategory(tag),
+                    labelSource = src,
                     udpHeader = info,
                     plainHex = if (!encrypted) body.toHex() else null,
                     protobufTree = tree.takeIf { it.isNotEmpty() },
@@ -454,6 +474,7 @@ object ProtocolDecoder {
             }
         }
 
+        val rawTag = if (event.direction == Direction.C2S) "UDP_C2S" else "UDP_S2C"
         return DecodedPacket(
             seq = seq,
             timestampMs = event.timestampMs,
@@ -469,8 +490,10 @@ object ProtocolDecoder {
             decoded = false,
             decodeMethod = "RAW_UDP",
             summary = "UDP payload (${data.size}B) · ${if (crc7Ok) "CRC7 OK" else "raw"}",
-            actionTag = if (event.direction == Direction.C2S) "UDP_C2S" else "UDP_S2C",
-            actionDetail = "Unmatched raw UDP datagram"
+            actionTag = rawTag,
+            actionDetail = "Unmatched raw UDP datagram",
+            category = CaptureStore.resolveCategory(rawTag),
+            labelSource = "auto_analysis"
         )
     }
 
@@ -509,15 +532,21 @@ object ProtocolDecoder {
         }
     }
 
+    private data class Classification(
+        val tag: String,
+        val detail: String,
+        val labelSource: String
+    )
+
     private fun classifyTcp(
         prefix: Int?,
         payloadSize: Int,
         tree: List<ProtoField>?,
         isRaw: Boolean
-    ): Pair<String, String> {
+    ): Classification {
         if (isRaw) {
-            return if (payloadSize <= 24) "TCP_PING" to "Small TCP keepalive/ack"
-            else "TCP_STREAM" to "Encrypted/binary lobby or TLS stream"
+            return if (payloadSize <= 24) Classification("TCP_PING", "Small TCP keepalive/ack", "auto_analysis")
+            else Classification("TCP_STREAM", "Encrypted/binary lobby or TLS stream", "auto_analysis")
         }
         if (tree != null) {
             var hasIpPort = false
@@ -535,13 +564,13 @@ object ProtocolDecoder {
             }
             scan(tree)
             if (hasIpPort || hasKeyOrMask) {
-                return "MATCH_ROUTE" to "Match server endpoint & UDP key/mask assignment"
+                return Classification("MATCH_ROUTE", "Match server endpoint & UDP key/mask assignment", "known_cmd")
             }
         }
         return if (prefix != null) {
-            "LOBBY_FRAME" to "TCP %04x lobby/matchmaking protobuf".format(prefix)
+            Classification("LOBBY_FRAME", "TCP %04x lobby/matchmaking protobuf".format(prefix), "known_cmd")
         } else {
-            "LOBBY_PROTO" to "Lobby/account protobuf message"
+            Classification("LOBBY_PROTO", "Lobby/account protobuf message", "auto_analysis")
         }
     }
 
@@ -551,21 +580,21 @@ object ProtocolDecoder {
         payloadLen: Int,
         hdr: UdpHeaderInfo,
         tree: List<ProtoField>
-    ): Pair<String, String> {
+    ): Classification {
         // 1. User-pinned custom label takes highest priority
         CaptureStore.getCmdLabel(hdr.cmd)?.let { pinned ->
-            return pinned to "User-labeled CMD ${hdr.cmd}"
+            return Classification(pinned, "Pinned by user (CMD ${hdr.cmd})", "user_pinned")
         }
 
         // 2. Known Free Fire RUDP control & lifecycle CMDs
         when (hdr.cmd) {
-            1 -> return "HANDSHAKE" to "RUDP session handshake (HELLO)"
-            2 -> return "ACK" to "Reliable UDP acknowledgment"
-            3 -> return "PING" to "Match latency heartbeat"
-            101 -> return "SERVER_STATE" to "Server world/zone state update (CMD 101)"
-            447 -> return "MATCH_PROC" to "Match process/sync command (CMD 447)"
-            448 -> return "MATCH_AUTH" to "Match loading/session auth (CMD 448)"
-            849 -> return "BULK_SYNC" to "Bulk world/entity snapshot (CMD 849)"
+            1 -> return Classification("HANDSHAKE", "RUDP session handshake (HELLO)", "known_cmd")
+            2 -> return Classification("ACK", "Reliable UDP acknowledgment", "known_cmd")
+            3 -> return Classification("PING", "Match latency heartbeat", "known_cmd")
+            101 -> return Classification("ZONE_STATE", "Server zone / match state update (CMD 101)", "known_cmd")
+            447 -> return Classification("MATCH_PROC", "Match process/sync command (CMD 447)", "known_cmd")
+            448 -> return Classification("MATCH_AUTH", "Match loading/session auth (CMD 448)", "known_cmd")
+            849 -> return Classification("WORLD_SYNC", "Bulk world & zone snapshot (CMD 849)", "known_cmd")
         }
 
         // 3. Real-time per-(direction, cmd) cadence & Protobuf feature analysis
@@ -588,11 +617,21 @@ object ProtocolDecoder {
         }
 
         var fixed32Count = 0
+        var floatLikeCount = 0
         var nestedCount = 0
         fun inspectProto(fields: List<ProtoField>) {
             for (f in fields) {
                 when (f.wireType) {
-                    "FIXED32" -> fixed32Count++
+                    "FIXED32" -> {
+                        fixed32Count++
+                        val rawBits = f.value.substringBefore(' ').toIntOrNull()
+                        if (rawBits != null) {
+                            val asFloat = java.lang.Float.intBitsToFloat(rawBits)
+                            if (asFloat.isFinite() && abs(asFloat) in 1.0f..4500.0f) {
+                                floatLikeCount++
+                            }
+                        }
+                    }
                     "MESSAGE" -> {
                         nestedCount++
                         f.nested?.let { inspectProto(it) }
@@ -607,34 +646,40 @@ object ProtocolDecoder {
 
         if (direction == Direction.C2S) {
             if (payloadLen <= 22 && intervalMs >= 700.0) {
-                return "HEARTBEAT" to "Small periodic C2S keepalive"
+                return Classification("HEARTBEAT", "Small periodic C2S keepalive", "auto_analysis")
             }
             if ((count >= 5 && intervalMs < 200.0 && !reliable && avgLen in 18.0..135.0) ||
-                (!reliable && fixed32Count >= 2 && payloadLen in 20..135)
+                (!reliable && (floatLikeCount >= 2 || fixed32Count >= 2) && payloadLen in 20..140)
             ) {
-                return "C2S_MOVE?" to "Fast C2S stream (~${hz} pkt/s, CMD ${hdr.cmd}) · tag CMD if Movement"
+                return Classification("C2S_MOVE?", "Fast C2S stream (~${hz} pkt/s, CMD ${hdr.cmd})", "auto_analysis")
             }
             if (reliable && payloadLen in 20..170 && (intervalMs >= 260.0 || count <= 3)) {
-                return "C2S_ACT" to "Reliable C2S action (fire/skill/loot · CMD ${hdr.cmd}, order=${hdr.orderId ?: "-"})"
+                return Classification("C2S_ACT", "Reliable C2S action (CMD ${hdr.cmd}, order=${hdr.orderId ?: "-"})", "auto_analysis")
             }
             if (count >= 5 && intervalMs < 280.0) {
-                return "C2S_STRM" to "Continuous C2S input (~${hz} pkt/s, CMD ${hdr.cmd})"
+                return Classification("C2S_STRM", "Continuous C2S input (~${hz} pkt/s, CMD ${hdr.cmd})", "auto_analysis")
             }
-            return "C2S_IN" to "C2S gameplay packet (CMD ${hdr.cmd}, ${payloadLen}B)"
+            return Classification("C2S_IN", "C2S gameplay packet (CMD ${hdr.cmd}, ${payloadLen}B)", "auto_analysis")
         } else {
-            if (payloadLen >= 175 || avgLen >= 175.0 || (fixed32Count >= 3 && intervalMs >= 650.0) || (tree.size >= 6 && intervalMs >= 700.0)) {
-                return "WORLD_SYNC" to "Large/periodic S2C state broadcast (CMD ${hdr.cmd}, ${payloadLen}B)"
+            if ((floatLikeCount >= 2 && intervalMs >= 950.0 && payloadLen >= 48) ||
+                (payloadLen >= 96 && intervalMs >= 1400.0 && !reliable) ||
+                (tree.size >= 4 && intervalMs >= 1400.0 && payloadLen >= 70)
+            ) {
+                return Classification("ZONE_SYNC?", "Periodic S2C zone/world update (CMD ${hdr.cmd}, ${payloadLen}B)", "auto_analysis")
+            }
+            if (payloadLen >= 175 || avgLen >= 175.0) {
+                return Classification("WORLD_SYNC", "Large S2C world/zone broadcast (CMD ${hdr.cmd}, ${payloadLen}B)", "auto_analysis")
             }
             if (reliable && payloadLen in 22..175 && (intervalMs >= 260.0 || nestedCount > 0)) {
-                return "S2C_EVT" to "Reliable S2C event (loot/killfeed/damage/state · CMD ${hdr.cmd}, order=${hdr.orderId ?: "-"})"
+                return Classification("S2C_EVT", "Reliable S2C match event (CMD ${hdr.cmd}, order=${hdr.orderId ?: "-"})", "auto_analysis")
             }
             if (count >= 4 && intervalMs < 250.0) {
-                return "S2C_SYNC" to "High-rate S2C entity sync (~${hz} pkt/s, CMD ${hdr.cmd})"
+                return Classification("S2C_SYNC", "High-rate S2C entity sync (~${hz} pkt/s, CMD ${hdr.cmd})", "auto_analysis")
             }
             if (payloadLen <= 22) {
-                return "KEEPALIVE" to "Small S2C control packet"
+                return Classification("KEEPALIVE", "Small S2C control packet", "auto_analysis")
             }
-            return "S2C_MSG" to "S2C match packet (CMD ${hdr.cmd}, ${payloadLen}B)"
+            return Classification("S2C_MSG", "S2C match packet (CMD ${hdr.cmd}, ${payloadLen}B)", "auto_analysis")
         }
     }
 
@@ -838,7 +883,13 @@ object ProtocolDecoder {
                     if (off + 4 > data.size) break
                     val v = ByteBuffer.wrap(data, off, 4).order(ByteOrder.LITTLE_ENDIAN).int
                     off += 4
-                    fields.add(ProtoField(fieldNum, "FIXED32", v.toString()))
+                    val f = java.lang.Float.intBitsToFloat(v)
+                    val formatted = if (f.isFinite() && abs(f) in 0.01f..10000f) {
+                        "$v (float=%.2f)".format(Locale.US, f)
+                    } else {
+                        v.toString()
+                    }
+                    fields.add(ProtoField(fieldNum, "FIXED32", formatted))
                 }
                 2 -> {
                     val lp = readVarint(data, off) ?: break

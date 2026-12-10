@@ -48,19 +48,18 @@ class OverlayControlService : Service() {
         private const val NOTIF_ID = 7072
         private const val CHANNEL_ID = "nettrace_overlay_channel"
 
-        private val NOISE_TAGS = setOf("PING", "ACK", "DNS", "HEARTBEAT", "KEEPALIVE", "TCP_PING")
-
         fun applyActionBadgeStyle(tv: TextView, tag: String) {
             tv.text = tag
             val (bgHex, fgHex) = when {
                 tag == "MOVE" || tag == "C2S_MOVE?" || tag.startsWith("S2C_SYNC") -> "#064E3B" to "#6EE7B7"
                 tag == "FIRE" || tag == "C2S_ACT" || tag.startsWith("C2S_") -> "#7C2D12" to "#FDBA74"
                 tag == "DAMAGE" || tag.startsWith("DMG") -> "#7F1D1D" to "#FCA5A5"
-                tag == "SAFEZONE" || tag == "WORLD_SYNC" || tag == "SERVER_STATE" || tag == "BULK_SYNC" -> "#4C1D95" to "#C4B5FD"
+                tag == "SAFEZONE" || tag == "ZONE" || tag.startsWith("ZONE_") ||
+                    tag == "WORLD_SYNC" || tag == "SERVER_STATE" || tag == "BULK_SYNC" -> "#4C1D95" to "#DDD6FE"
                 tag == "S2C_EVT" || tag == "S2C_MSG" -> "#1E3A5F" to "#93C5FD"
                 tag.startsWith("MATCH") -> "#78350F" to "#FDE68A"
                 tag.startsWith("LOBBY") || tag.startsWith("HTTP") -> "#0C4A6E" to "#7DD3FC"
-                tag in NOISE_TAGS || tag == "HANDSHAKE" -> "#1E293B" to "#94A3B8"
+                CaptureStore.isNoiseTag(tag) || tag == "HANDSHAKE" -> "#1E293B" to "#94A3B8"
                 else -> "#1E293B" to "#E2E8F0"
             }
             tv.backgroundTintList = ColorStateList.valueOf(Color.parseColor(bgHex))
@@ -68,7 +67,7 @@ class OverlayControlService : Service() {
         }
     }
 
-    private enum class OvFilter { ALL, UDP, TCP, GAME, DECODED }
+    private enum class OvFilter { ALL, MOVE, FIRE, DAMAGE, ZONE, EVENTS, LOBBY, CONTROL, UDP, TCP, DECODED }
 
     private var windowManager: WindowManager? = null
     private var overlayView: View? = null
@@ -87,9 +86,15 @@ class OverlayControlService : Service() {
     private var btnExpVpnToggle: TextView? = null
     private var btnOvFreeze: TextView? = null
     private var tabAll: TextView? = null
+    private var tabMove: TextView? = null
+    private var tabFire: TextView? = null
+    private var tabDmg: TextView? = null
+    private var tabZone: TextView? = null
+    private var tabEvt: TextView? = null
+    private var tabLobby: TextView? = null
+    private var tabCtrl: TextView? = null
     private var tabUdp: TextView? = null
     private var tabTcp: TextView? = null
-    private var tabGame: TextView? = null
     private var tabDec: TextView? = null
     private var rvPackets: RecyclerView? = null
     private var layoutManager: LinearLayoutManager? = null
@@ -164,9 +169,15 @@ class OverlayControlService : Service() {
         btnExpVpnToggle = view.findViewById(R.id.btnExpVpnToggle)
         btnOvFreeze = view.findViewById(R.id.btnOvFreeze)
         tabAll = view.findViewById(R.id.tabOvAll)
+        tabMove = view.findViewById(R.id.tabOvMove)
+        tabFire = view.findViewById(R.id.tabOvFire)
+        tabDmg = view.findViewById(R.id.tabOvDmg)
+        tabZone = view.findViewById(R.id.tabOvZone)
+        tabEvt = view.findViewById(R.id.tabOvEvt)
+        tabLobby = view.findViewById(R.id.tabOvLobby)
+        tabCtrl = view.findViewById(R.id.tabOvCtrl)
         tabUdp = view.findViewById(R.id.tabOvUdp)
         tabTcp = view.findViewById(R.id.tabOvTcp)
-        tabGame = view.findViewById(R.id.tabOvGame)
         tabDec = view.findViewById(R.id.tabOvDec)
         rvPackets = view.findViewById(R.id.rvOverlayPackets)
         detailBox = view.findViewById(R.id.overlayDetailBox)
@@ -232,9 +243,15 @@ class OverlayControlService : Service() {
         }
 
         tabAll?.setOnClickListener { setFilter(OvFilter.ALL) }
+        tabMove?.setOnClickListener { setFilter(OvFilter.MOVE) }
+        tabFire?.setOnClickListener { setFilter(OvFilter.FIRE) }
+        tabDmg?.setOnClickListener { setFilter(OvFilter.DAMAGE) }
+        tabZone?.setOnClickListener { setFilter(OvFilter.ZONE) }
+        tabEvt?.setOnClickListener { setFilter(OvFilter.EVENTS) }
+        tabLobby?.setOnClickListener { setFilter(OvFilter.LOBBY) }
+        tabCtrl?.setOnClickListener { setFilter(OvFilter.CONTROL) }
         tabUdp?.setOnClickListener { setFilter(OvFilter.UDP) }
         tabTcp?.setOnClickListener { setFilter(OvFilter.TCP) }
-        tabGame?.setOnClickListener { setFilter(OvFilter.GAME) }
         tabDec?.setOnClickListener { setFilter(OvFilter.DECODED) }
 
         overlayView = view
@@ -301,9 +318,15 @@ class OverlayControlService : Service() {
         currentFilter = filter
         val mutedCol = Color.parseColor("#94A3B8")
         tabAll?.setTextColor(if (filter == OvFilter.ALL) Color.parseColor("#34D399") else mutedCol)
+        tabMove?.setTextColor(if (filter == OvFilter.MOVE) Color.parseColor("#6EE7B7") else mutedCol)
+        tabFire?.setTextColor(if (filter == OvFilter.FIRE) Color.parseColor("#FDBA74") else mutedCol)
+        tabDmg?.setTextColor(if (filter == OvFilter.DAMAGE) Color.parseColor("#FCA5A5") else mutedCol)
+        tabZone?.setTextColor(if (filter == OvFilter.ZONE) Color.parseColor("#DDD6FE") else mutedCol)
+        tabEvt?.setTextColor(if (filter == OvFilter.EVENTS) Color.parseColor("#93C5FD") else mutedCol)
+        tabLobby?.setTextColor(if (filter == OvFilter.LOBBY) Color.parseColor("#7DD3FC") else mutedCol)
+        tabCtrl?.setTextColor(if (filter == OvFilter.CONTROL) Color.parseColor("#FDE68A") else mutedCol)
         tabUdp?.setTextColor(if (filter == OvFilter.UDP) Color.parseColor("#34D399") else mutedCol)
         tabTcp?.setTextColor(if (filter == OvFilter.TCP) Color.parseColor("#38BDF8") else mutedCol)
-        tabGame?.setTextColor(if (filter == OvFilter.GAME) Color.parseColor("#C4B5FD") else mutedCol)
         tabDec?.setTextColor(if (filter == OvFilter.DECODED) Color.parseColor("#FBBF24") else mutedCol)
         updatePacketList(CaptureStore.packetFeed.value, forceUpdate = true)
     }
@@ -361,9 +384,15 @@ class OverlayControlService : Service() {
     private fun updatePacketList(feed: List<DecodedPacket>, forceUpdate: Boolean) {
         val filtered = when (currentFilter) {
             OvFilter.ALL -> feed
+            OvFilter.MOVE -> feed.filter { it.category == "MOVE" }
+            OvFilter.FIRE -> feed.filter { it.category == "FIRE" }
+            OvFilter.DAMAGE -> feed.filter { it.category == "DAMAGE" }
+            OvFilter.ZONE -> feed.filter { it.category == "ZONE" }
+            OvFilter.EVENTS -> feed.filter { it.category == "GAME_EVENT" }
+            OvFilter.LOBBY -> feed.filter { it.category == "LOBBY_TCP" }
+            OvFilter.CONTROL -> feed.filter { it.category == "MATCH_CONTROL" || it.category == "NOISE_CONTROL" }
             OvFilter.UDP -> feed.filter { it.protocol == ProtocolType.UDP }
             OvFilter.TCP -> feed.filter { it.protocol == ProtocolType.TCP }
-            OvFilter.GAME -> feed.filter { it.actionTag !in NOISE_TAGS }
             OvFilter.DECODED -> feed.filter { it.decoded }
         }.take(200)
 
@@ -387,13 +416,15 @@ class OverlayControlService : Service() {
         val hdr = pkt.udpHeader
         if (hdr != null) {
             ovTagBar?.visibility = View.VISIBLE
-            tvOvTagCmdLabel?.text = "CMD ${hdr.cmd}:"
+            val pinned = CaptureStore.getCmdLabel(hdr.cmd)
+            tvOvTagCmdLabel?.text = if (pinned != null) "CMD ${hdr.cmd} [PIN]:" else "CMD ${hdr.cmd}:"
         } else {
             ovTagBar?.visibility = View.GONE
         }
 
         val sb = StringBuilder()
         sb.appendLine("#${pkt.seq} · [${pkt.actionTag}] · ${pkt.protocol} ${pkt.direction} · ${pkt.payloadLength}B")
+        sb.appendLine("Category: ${pkt.category} (${pkt.labelSource})")
         if (pkt.actionDetail.isNotBlank()) {
             sb.appendLine("Type: ${pkt.actionDetail}")
         }

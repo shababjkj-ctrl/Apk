@@ -53,10 +53,18 @@ class MainActivity : AppCompatActivity() {
     private var lastSubmittedCount = 0
     private var pendingDownloadFile: File? = null
 
-    private enum class FilterMode { ALL, UDP, TCP, GAME, DECODED }
-
-    companion object {
-        private val NOISE_TAGS = setOf("PING", "ACK", "DNS", "HEARTBEAT", "KEEPALIVE", "TCP_PING")
+    private enum class FilterMode(val label: String) {
+        ALL("All"),
+        MOVE("Move"),
+        FIRE("Fire"),
+        DAMAGE("Damage"),
+        ZONE("Zone"),
+        EVENTS("Events"),
+        LOBBY("Lobby"),
+        CONTROL("Control"),
+        UDP("UDP"),
+        TCP("TCP"),
+        DECODED("Decoded")
     }
 
     private val vpnPermissionLauncher = registerForActivityResult(
@@ -157,10 +165,32 @@ class MainActivity : AppCompatActivity() {
         binding.btnAutoStop.setOnClickListener { handleAutoStopSetup() }
         binding.btnKeys.setOnClickListener { showKeysDialog() }
         binding.btnClear.setOnClickListener {
-            CaptureStore.clear()
-            ProtocolDecoder.resetSessionHints()
-            lastSubmittedCount = 0
-            Toast.makeText(this, "Cleared all capture files", Toast.LENGTH_SHORT).show()
+            val pinCount = CaptureStore.cmdLabelsFlow.value.size
+            if (pinCount == 0) {
+                CaptureStore.clear()
+                ProtocolDecoder.resetSessionHints()
+                lastSubmittedCount = 0
+                Toast.makeText(this, "Cleared all capture files", Toast.LENGTH_SHORT).show()
+            } else {
+                AlertDialog.Builder(this)
+                    .setTitle("Clear Captures")
+                    .setMessage("You currently have $pinCount pinned CMD tag(s). Resetting pins removes any manual DAMAGE/FIRE/MOVE/ZONE labels.")
+                    .setPositiveButton("Clear Captures Only") { _, _ ->
+                        CaptureStore.clear()
+                        ProtocolDecoder.resetSessionHints()
+                        lastSubmittedCount = 0
+                        Toast.makeText(this, "Cleared capture files", Toast.LENGTH_SHORT).show()
+                    }
+                    .setNeutralButton("Clear + Reset Pins") { _, _ ->
+                        CaptureStore.clearCmdLabels(this)
+                        CaptureStore.clear()
+                        ProtocolDecoder.resetSessionHints()
+                        lastSubmittedCount = 0
+                        Toast.makeText(this, "Cleared captures and pinned CMD tags", Toast.LENGTH_SHORT).show()
+                    }
+                    .setNegativeButton("Cancel", null)
+                    .show()
+            }
         }
 
         binding.btnFeedHold.setOnClickListener {
@@ -176,9 +206,15 @@ class MainActivity : AppCompatActivity() {
 
         binding.filterGroup.setOnCheckedStateChangeListener { _, checkedIds ->
             currentFilter = when (checkedIds.firstOrNull()) {
+                R.id.chipMove -> FilterMode.MOVE
+                R.id.chipFire -> FilterMode.FIRE
+                R.id.chipDamage -> FilterMode.DAMAGE
+                R.id.chipZone -> FilterMode.ZONE
+                R.id.chipEvents -> FilterMode.EVENTS
+                R.id.chipLobby -> FilterMode.LOBBY
+                R.id.chipControl -> FilterMode.CONTROL
                 R.id.chipUdp -> FilterMode.UDP
                 R.id.chipTcp -> FilterMode.TCP
-                R.id.chipGame -> FilterMode.GAME
                 R.id.chipDecoded -> FilterMode.DECODED
                 else -> FilterMode.ALL
             }
@@ -254,12 +290,25 @@ class MainActivity : AppCompatActivity() {
     private fun applyFilter(list: List<DecodedPacket>, forceReset: Boolean) {
         val filtered = when (currentFilter) {
             FilterMode.ALL -> list
+            FilterMode.MOVE -> list.filter { it.category == "MOVE" }
+            FilterMode.FIRE -> list.filter { it.category == "FIRE" }
+            FilterMode.DAMAGE -> list.filter { it.category == "DAMAGE" }
+            FilterMode.ZONE -> list.filter { it.category == "ZONE" }
+            FilterMode.EVENTS -> list.filter { it.category == "GAME_EVENT" }
+            FilterMode.LOBBY -> list.filter { it.category == "LOBBY_TCP" }
+            FilterMode.CONTROL -> list.filter { it.category == "MATCH_CONTROL" || it.category == "NOISE_CONTROL" }
             FilterMode.UDP -> list.filter { it.protocol == ProtocolType.UDP }
             FilterMode.TCP -> list.filter { it.protocol == ProtocolType.TCP }
-            FilterMode.GAME -> list.filter { it.actionTag !in NOISE_TAGS }
             FilterMode.DECODED -> list.filter { it.decoded }
         }
         binding.tvEmptyState.visibility = if (filtered.isEmpty()) View.VISIBLE else View.GONE
+        if (filtered.isEmpty()) {
+            binding.tvEmptyState.text = if (currentFilter == FilterMode.ALL) {
+                "No Free Fire packets captured yet.\nTap Start Capture or launch Overlay Monitor to inspect live TCP & UDP traffic inside the game."
+            } else {
+                "No ${currentFilter.label} packets captured yet.\nSwitch tabs or play in a Free Fire match while VPN is active."
+            }
+        }
 
         val firstPos = layoutManager.findFirstVisibleItemPosition()
         val firstView = if (firstPos != RecyclerView.NO_POSITION) layoutManager.findViewByPosition(firstPos) else null
@@ -430,6 +479,7 @@ class MainActivity : AppCompatActivity() {
         etAesIv.setText(current.aesIvHex)
         swAuto.isChecked = current.autoDetectRudp
 
+        val pinCount = CaptureStore.cmdLabelsFlow.value.size
         AlertDialog.Builder(this)
             .setTitle("Session Decoder Keys")
             .setView(view)
@@ -445,7 +495,37 @@ class MainActivity : AppCompatActivity() {
                 )
                 Toast.makeText(this, "Decoder settings updated", Toast.LENGTH_SHORT).show()
             }
+            .setNeutralButton("Pinned CMDs ($pinCount)") { _, _ ->
+                showPinnedCmdsDialog()
+            }
             .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    private fun showPinnedCmdsDialog() {
+        val pins = CaptureStore.cmdLabelsFlow.value.toSortedMap()
+        if (pins.isEmpty()) {
+            AlertDialog.Builder(this)
+                .setTitle("Pinned CMD Tags")
+                .setMessage("No custom CMD tags pinned. Tap any UDP packet to pin its CMD as MOVE, FIRE, DAMAGE, or SAFEZONE.")
+                .setPositiveButton("OK", null)
+                .show()
+            return
+        }
+        val entries = pins.entries.toList()
+        val items = entries.map { (cmd, tag) -> "CMD $cmd  →  $tag (tap to remove)" }.toTypedArray()
+        AlertDialog.Builder(this)
+            .setTitle("Pinned CMD Tags (Tap to Unpin)")
+            .setItems(items) { _, idx ->
+                val cmd = entries[idx].key
+                CaptureStore.removeCmdLabel(this, cmd)
+                Toast.makeText(this, "Removed pin for CMD $cmd", Toast.LENGTH_SHORT).show()
+            }
+            .setPositiveButton("Clear All Pins") { _, _ ->
+                CaptureStore.clearCmdLabels(this)
+                Toast.makeText(this, "All pinned CMD tags cleared", Toast.LENGTH_SHORT).show()
+            }
+            .setNegativeButton("Close", null)
             .show()
     }
 
@@ -465,7 +545,7 @@ class MainActivity : AppCompatActivity() {
                     val chosen = entries[idx]
                     showSingleFileActionDialog(chosen)
                 }
-                .setPositiveButton("Download All (6)") { _, _ ->
+                .setPositiveButton("Download All (${entries.size})") { _, _ ->
                     requestDownloadAll()
                 }
                 .setNegativeButton("Close", null)
@@ -547,6 +627,7 @@ class MainActivity : AppCompatActivity() {
     private fun showPacketDetails(pkt: DecodedPacket) {
         val sb = StringBuilder()
         sb.appendLine("#${pkt.seq} · [${pkt.actionTag}] · ${pkt.protocol} ${pkt.direction}")
+        sb.appendLine("Category: ${pkt.category} (${pkt.labelSource})")
         if (pkt.actionDetail.isNotBlank()) {
             sb.appendLine("Detected: ${pkt.actionDetail}")
         }

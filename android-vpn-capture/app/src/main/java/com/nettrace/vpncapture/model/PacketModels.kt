@@ -54,6 +54,8 @@ data class DecodedPacket(
     val summary: String,
     val actionTag: String = "RAW",
     val actionDetail: String = "",
+    val category: String = "GAME_EVENT",
+    val labelSource: String = "auto_analysis",
     val udpHeader: UdpHeaderInfo? = null,
     val plainHex: String? = null,
     val protobufTree: List<ProtoField>? = null,
