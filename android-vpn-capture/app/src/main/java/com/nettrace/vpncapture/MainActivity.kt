@@ -1,0 +1,692 @@
+package com.nettrace.vpncapture
+
+import android.Manifest
+import android.app.AppOpsManager
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.graphics.Color
+import android.net.Uri
+import android.net.VpnService
+import android.os.Build
+import android.os.Bundle
+import android.os.Process
+import android.provider.Settings
+import android.view.LayoutInflater
+import android.view.View
+import android.view.ViewGroup
+import android.widget.EditText
+import android.widget.Toast
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.appcompat.app.AlertDialog
+import androidx.appcompat.app.AppCompatActivity
+import androidx.core.content.ContextCompat
+import androidx.core.content.FileProvider
+import androidx.lifecycle.lifecycleScope
+import androidx.recyclerview.widget.LinearLayoutManager
+import androidx.recyclerview.widget.RecyclerView
+import com.google.android.material.switchmaterial.SwitchMaterial
+import com.nettrace.vpncapture.databinding.ActivityMainBinding
+import com.nettrace.vpncapture.databinding.ItemPacketBinding
+import com.nettrace.vpncapture.decoder.ProtocolDecoder
+import com.nettrace.vpncapture.model.DecodedPacket
+import com.nettrace.vpncapture.model.DecoderConfig
+import com.nettrace.vpncapture.model.Direction
+import com.nettrace.vpncapture.model.ProtoField
+import com.nettrace.vpncapture.model.ProtocolType
+import com.nettrace.vpncapture.overlay.OverlayControlService
+import com.nettrace.vpncapture.storage.CaptureStore
+import com.nettrace.vpncapture.vpn.NetTraceVpnService
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
+
+class MainActivity : AppCompatActivity() {
+
+    private lateinit var binding: ActivityMainBinding
+    private lateinit var layoutManager: LinearLayoutManager
+    private val adapter = PacketAdapter { showPacketDetails(it) }
+    private var currentFilter = FilterMode.ALL
+    private var feedFrozen = false
+    private var lastSubmittedCount = 0
+    private var pendingDownloadFile: File? = null
+
+    private enum class FilterMode { ALL, UDP, TCP, GAME, DECODED }
+
+    companion object {
+        private val NOISE_TAGS = setOf("PING", "ACK", "DNS", "HEARTBEAT", "KEEPALIVE", "TCP_PING")
+    }
+
+    private val vpnPermissionLauncher = registerForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        if (result.resultCode == RESULT_OK) {
+            startVpnService()
+        } else {
+            Toast.makeText(this, "VPN permission denied", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    private val overlayPermissionLauncher = registerForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) {
+        if (Settings.canDrawOverlays(this)) {
+            startOverlayService()
+        } else {
+            Toast.makeText(this, "Overlay permission is needed for floating monitor", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    private val notifPermissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { /* continue regardless */ }
+
+    private val legacyStorageLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            val single = pendingDownloadFile
+            if (single != null) {
+                downloadSingleFile(single)
+            } else {
+                downloadAllFiles()
+            }
+        } else {
+            Toast.makeText(this, "Storage permission needed to save to Downloads", Toast.LENGTH_SHORT).show()
+        }
+        pendingDownloadFile = null
+    }
+
+    private val createDocumentLauncher = registerForActivityResult(
+        ActivityResultContracts.CreateDocument("application/json")
+    ) { uri ->
+        val src = pendingDownloadFile
+        pendingDownloadFile = null
+        if (uri != null && src != null && src.exists()) {
+            lifecycleScope.launch {
+                val ok = withContext(Dispatchers.IO) {
+                    try {
+                        contentResolver.openOutputStream(uri)?.use { out ->
+                            src.inputStream().use { inp -> inp.copyTo(out) }
+                        }
+                        true
+                    } catch (_: Exception) {
+                        false
+                    }
+                }
+                Toast.makeText(
+                    this@MainActivity,
+                    if (ok) "Saved ${src.name}" else "Could not write file",
+                    Toast.LENGTH_LONG
+                ).show()
+            }
+        }
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        CaptureStore.init(this)
+        binding = ActivityMainBinding.inflate(layoutInflater)
+        setContentView(binding.root)
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS)
+            != PackageManager.PERMISSION_GRANTED
+        ) {
+            notifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
+
+        layoutManager = LinearLayoutManager(this)
+        binding.rvPackets.layoutManager = layoutManager
+        binding.rvPackets.itemAnimator = null
+        binding.rvPackets.adapter = adapter
+
+        binding.btnToggleVpn.setOnClickListener {
+            if (CaptureStore.isVpnRunning) {
+                stopVpnService()
+            } else {
+                maybePromptAutoStopThenStartVpn()
+            }
+        }
+
+        binding.btnOverlay.setOnClickListener { toggleOverlayButton() }
+        binding.btnSavedFiles.setOnClickListener { showCaptureFilesDialog() }
+        binding.btnDownloadAll.setOnClickListener { showCaptureFilesDialog() }
+        binding.btnAutoStop.setOnClickListener { handleAutoStopSetup() }
+        binding.btnKeys.setOnClickListener { showKeysDialog() }
+        binding.btnClear.setOnClickListener {
+            CaptureStore.clear()
+            ProtocolDecoder.resetSessionHints()
+            lastSubmittedCount = 0
+            Toast.makeText(this, "Cleared all capture files", Toast.LENGTH_SHORT).show()
+        }
+
+        binding.btnFeedHold.setOnClickListener {
+            feedFrozen = !feedFrozen
+            binding.btnFeedHold.text = if (feedFrozen) "LIVE" else "HOLD"
+            binding.btnFeedHold.setTextColor(
+                if (feedFrozen) Color.parseColor("#34D399") else Color.parseColor("#FBBF24")
+            )
+            if (!feedFrozen) {
+                applyFilter(CaptureStore.packetFeed.value, forceReset = true)
+            }
+        }
+
+        binding.filterGroup.setOnCheckedStateChangeListener { _, checkedIds ->
+            currentFilter = when (checkedIds.firstOrNull()) {
+                R.id.chipUdp -> FilterMode.UDP
+                R.id.chipTcp -> FilterMode.TCP
+                R.id.chipGame -> FilterMode.GAME
+                R.id.chipDecoded -> FilterMode.DECODED
+                else -> FilterMode.ALL
+            }
+            applyFilter(CaptureStore.packetFeed.value, forceReset = true)
+        }
+
+        lifecycleScope.launch {
+            CaptureStore.vpnRunningState.collectLatest {
+                updateToggleUi()
+            }
+        }
+
+        lifecycleScope.launch {
+            CaptureStore.packetFeed.collectLatest { list ->
+                if (!feedFrozen) {
+                    applyFilter(list, forceReset = false)
+                }
+            }
+        }
+
+        lifecycleScope.launch {
+            CaptureStore.cmdLabelsFlow.collectLatest {
+                applyFilter(CaptureStore.packetFeed.value, forceReset = false)
+            }
+        }
+
+        lifecycleScope.launch {
+            CaptureStore.stats.collectLatest { s ->
+                binding.tvStatUdp.text = s.udpCount.toString()
+                binding.tvStatTcp.text = s.tcpCount.toString()
+                binding.tvStatDecoded.text = s.decodedCount.toString()
+                binding.tvStatBytes.text = "%.1f KB".format(s.totalBytes / 1024.0)
+            }
+        }
+
+        lifecycleScope.launch {
+            CaptureStore.isOverlayRunning.collectLatest {
+                updateOverlayButtonUi()
+            }
+        }
+
+        lifecycleScope.launch {
+            CaptureStore.lastError.collectLatest { err ->
+                if (!err.isNullOrBlank()) {
+                    Toast.makeText(this@MainActivity, err, Toast.LENGTH_LONG).show()
+                }
+            }
+        }
+
+        updateToggleUi()
+        updateAutoStopUi()
+        updateOverlayButtonUi()
+
+        if (intent?.getBooleanExtra(OverlayControlService.EXTRA_AUTO_START_VPN, false) == true) {
+            requestAndStartVpn()
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        if (intent.getBooleanExtra(OverlayControlService.EXTRA_AUTO_START_VPN, false) && !CaptureStore.isVpnRunning) {
+            requestAndStartVpn()
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        updateToggleUi()
+        updateAutoStopUi()
+        updateOverlayButtonUi()
+    }
+
+    private fun applyFilter(list: List<DecodedPacket>, forceReset: Boolean) {
+        val filtered = when (currentFilter) {
+            FilterMode.ALL -> list
+            FilterMode.UDP -> list.filter { it.protocol == ProtocolType.UDP }
+            FilterMode.TCP -> list.filter { it.protocol == ProtocolType.TCP }
+            FilterMode.GAME -> list.filter { it.actionTag !in NOISE_TAGS }
+            FilterMode.DECODED -> list.filter { it.decoded }
+        }
+        binding.tvEmptyState.visibility = if (filtered.isEmpty()) View.VISIBLE else View.GONE
+
+        val firstPos = layoutManager.findFirstVisibleItemPosition()
+        val firstView = if (firstPos != RecyclerView.NO_POSITION) layoutManager.findViewByPosition(firstPos) else null
+        val topOffset = firstView?.top ?: 0
+        val addedCount = (filtered.size - lastSubmittedCount).coerceAtLeast(0)
+
+        adapter.submit(filtered)
+
+        if (!forceReset && firstPos > 0 && filtered.isNotEmpty()) {
+            val targetPos = (firstPos + addedCount).coerceAtMost(filtered.lastIndex)
+            layoutManager.scrollToPositionWithOffset(targetPos, topOffset)
+        }
+        lastSubmittedCount = filtered.size
+    }
+
+    private fun toggleOverlayButton() {
+        if (CaptureStore.isOverlayRunning.value) {
+            stopService(Intent(this, OverlayControlService::class.java).apply {
+                action = OverlayControlService.ACTION_HIDE
+            })
+            return
+        }
+        if (!Settings.canDrawOverlays(this)) {
+            val intent = Intent(
+                Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                Uri.parse("package:$packageName")
+            )
+            overlayPermissionLauncher.launch(intent)
+        } else {
+            startOverlayService()
+        }
+    }
+
+    private fun startOverlayService() {
+        val intent = Intent(this, OverlayControlService::class.java).apply {
+            action = OverlayControlService.ACTION_SHOW
+        }
+        ContextCompat.startForegroundService(this, intent)
+    }
+
+    private fun updateOverlayButtonUi() {
+        if (CaptureStore.isOverlayRunning.value) {
+            binding.btnOverlay.text = "Overlay ON"
+            binding.btnOverlay.setTextColor(Color.parseColor("#34D399"))
+        } else {
+            binding.btnOverlay.text = "Overlay Monitor"
+            binding.btnOverlay.setTextColor(Color.parseColor("#E2E8F0"))
+        }
+    }
+
+    private fun maybePromptAutoStopThenStartVpn() {
+        if (!hasUsageAccess()) {
+            val prefs = getSharedPreferences("nettrace_prefs", MODE_PRIVATE)
+            if (!prefs.getBoolean("usage_prompt_dismissed", false)) {
+                AlertDialog.Builder(this)
+                    .setTitle("Enable Instant Game-Exit Stop?")
+                    .setMessage("Grant Usage Access so NetTrace VPN automatically stops the moment you leave Free Fire (otherwise it auto-stops after 12s of idle traffic).")
+                    .setPositiveButton("Enable Auto-Stop") { _, _ ->
+                        startActivity(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS))
+                    }
+                    .setNegativeButton("Continue Anyway") { _, _ ->
+                        prefs.edit().putBoolean("usage_prompt_dismissed", true).apply()
+                        requestAndStartVpn()
+                    }
+                    .show()
+                return
+            }
+        }
+        requestAndStartVpn()
+    }
+
+    private fun requestAndStartVpn() {
+        val prep = VpnService.prepare(this)
+        if (prep != null) {
+            vpnPermissionLauncher.launch(prep)
+        } else {
+            startVpnService()
+        }
+    }
+
+    private fun startVpnService() {
+        val intent = Intent(this, NetTraceVpnService::class.java).apply {
+            action = NetTraceVpnService.ACTION_START
+            putExtra(NetTraceVpnService.EXTRA_FREEFIRE_ONLY, true)
+        }
+        ContextCompat.startForegroundService(this, intent)
+        binding.btnToggleVpn.postDelayed({ updateToggleUi() }, 250)
+    }
+
+    private fun stopVpnService() {
+        val intent = Intent(this, NetTraceVpnService::class.java).apply {
+            action = NetTraceVpnService.ACTION_STOP
+        }
+        startService(intent)
+        binding.btnToggleVpn.postDelayed({ updateToggleUi() }, 250)
+    }
+
+    private fun updateToggleUi() {
+        if (CaptureStore.isVpnRunning) {
+            binding.btnToggleVpn.text = getString(R.string.stop_capture)
+            binding.btnToggleVpn.setBackgroundColor(Color.parseColor("#EF4444"))
+            binding.btnToggleVpn.setTextColor(Color.WHITE)
+            binding.viewStatusDot.setBackgroundResource(R.drawable.dot_active)
+            binding.tvStatusLabel.text = "Capturing Free Fire Traffic"
+            binding.tvStatusLabel.setTextColor(Color.parseColor("#34D399"))
+        } else {
+            binding.btnToggleVpn.text = getString(R.string.start_capture)
+            binding.btnToggleVpn.setBackgroundColor(Color.parseColor("#10B981"))
+            binding.btnToggleVpn.setTextColor(Color.parseColor("#022C22"))
+            binding.viewStatusDot.setBackgroundResource(R.drawable.dot_idle)
+            binding.tvStatusLabel.text = "Standby · Free Fire Ready"
+            binding.tvStatusLabel.setTextColor(Color.parseColor("#E2E8F0"))
+        }
+    }
+
+    private fun hasUsageAccess(): Boolean {
+        val appOps = getSystemService(Context.APP_OPS_SERVICE) as? AppOpsManager ?: return false
+        val mode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            appOps.unsafeCheckOpNoThrow(AppOpsManager.OPSTR_GET_USAGE_STATS, Process.myUid(), packageName)
+        } else {
+            @Suppress("DEPRECATION")
+            appOps.checkOpNoThrow(AppOpsManager.OPSTR_GET_USAGE_STATS, Process.myUid(), packageName)
+        }
+        return mode == AppOpsManager.MODE_ALLOWED
+    }
+
+    private fun updateAutoStopUi() {
+        if (hasUsageAccess()) {
+            binding.btnAutoStop.text = "AUTO-STOP: ON"
+            binding.btnAutoStop.setTextColor(Color.parseColor("#34D399"))
+        } else {
+            binding.btnAutoStop.text = "AUTO-STOP: SETUP"
+            binding.btnAutoStop.setTextColor(Color.parseColor("#FBBF24"))
+        }
+    }
+
+    private fun handleAutoStopSetup() {
+        if (hasUsageAccess()) {
+            Toast.makeText(
+                this,
+                "Auto-Stop active: VPN stops automatically when you exit Free Fire.",
+                Toast.LENGTH_LONG
+            ).show()
+            return
+        }
+        AlertDialog.Builder(this)
+            .setTitle("Auto-Stop When Leaving Free Fire")
+            .setMessage("Grant Usage Access to NetTrace VPN so capture stops immediately when you exit Free Fire.")
+            .setPositiveButton("Open Settings") { _, _ ->
+                startActivity(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS))
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    private fun showKeysDialog() {
+        val view = layoutInflater.inflate(R.layout.dialog_keys, null)
+        val etTea = view.findViewById<EditText>(R.id.etTeaKeyHex)
+        val etMask = view.findViewById<EditText>(R.id.etUdpMask)
+        val etAesKey = view.findViewById<EditText>(R.id.etAesKeyHex)
+        val etAesIv = view.findViewById<EditText>(R.id.etAesIvHex)
+        val swAuto = view.findViewById<SwitchMaterial>(R.id.switchAutoExtract)
+
+        val current = ProtocolDecoder.getConfig()
+        etTea.setText(current.teaKeyHex)
+        etMask.setText(current.udpMask)
+        etAesKey.setText(current.aesKeyHex)
+        etAesIv.setText(current.aesIvHex)
+        swAuto.isChecked = current.autoDetectRudp
+
+        AlertDialog.Builder(this)
+            .setTitle("Session Decoder Keys")
+            .setView(view)
+            .setPositiveButton("Apply") { _, _ ->
+                ProtocolDecoder.updateConfig(
+                    DecoderConfig(
+                        teaKeyHex = etTea.text.toString().trim(),
+                        udpMask = etMask.text.toString().trim(),
+                        aesKeyHex = etAesKey.text.toString().trim(),
+                        aesIvHex = etAesIv.text.toString().trim(),
+                        autoDetectRudp = swAuto.isChecked
+                    )
+                )
+                Toast.makeText(this, "Decoder settings updated", Toast.LENGTH_SHORT).show()
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    private fun showCaptureFilesDialog() {
+        lifecycleScope.launch {
+            val entries = withContext(Dispatchers.IO) {
+                CaptureStore.getCaptureFiles(this@MainActivity)
+            }
+            val labels = entries.map { e ->
+                val kb = e.file.length() / 1024.0
+                "${e.label} (${e.fileName}) · ${e.itemCount} items · %.1f KB".format(kb)
+            }.toTypedArray()
+
+            AlertDialog.Builder(this@MainActivity)
+                .setTitle("Captured Files (Tap to Download)")
+                .setItems(labels) { _, idx ->
+                    val chosen = entries[idx]
+                    showSingleFileActionDialog(chosen)
+                }
+                .setPositiveButton("Download All (6)") { _, _ ->
+                    requestDownloadAll()
+                }
+                .setNegativeButton("Close", null)
+                .show()
+        }
+    }
+
+    private fun showSingleFileActionDialog(entry: CaptureStore.CaptureFileEntry) {
+        AlertDialog.Builder(this)
+            .setTitle(entry.fileName)
+            .setMessage("${entry.label}\nEntries: ${entry.itemCount}\nSize: ${entry.file.length()} bytes")
+            .setPositiveButton("Download") { _, _ ->
+                requestDownloadSingle(entry.file)
+            }
+            .setNeutralButton("Share") { _, _ ->
+                val uri = FileProvider.getUriForFile(this, "${packageName}.fileprovider", entry.file)
+                val i = Intent(Intent.ACTION_SEND).apply {
+                    type = "application/json"
+                    putExtra(Intent.EXTRA_STREAM, uri)
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }
+                startActivity(Intent.createChooser(i, "Share ${entry.fileName}"))
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    private fun requestDownloadSingle(file: File) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q &&
+            ContextCompat.checkSelfPermission(this, Manifest.permission.WRITE_EXTERNAL_STORAGE)
+            != PackageManager.PERMISSION_GRANTED
+        ) {
+            pendingDownloadFile = file
+            legacyStorageLauncher.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE)
+            return
+        }
+        downloadSingleFile(file)
+    }
+
+    private fun requestDownloadAll() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q &&
+            ContextCompat.checkSelfPermission(this, Manifest.permission.WRITE_EXTERNAL_STORAGE)
+            != PackageManager.PERMISSION_GRANTED
+        ) {
+            pendingDownloadFile = null
+            legacyStorageLauncher.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE)
+            return
+        }
+        downloadAllFiles()
+    }
+
+    private fun downloadSingleFile(file: File) {
+        lifecycleScope.launch {
+            val savedPath = withContext(Dispatchers.IO) {
+                CaptureStore.saveSingleFileToDownloads(this@MainActivity, file)
+            }
+            if (savedPath != null) {
+                Toast.makeText(this@MainActivity, "Saved to $savedPath", Toast.LENGTH_LONG).show()
+            } else {
+                pendingDownloadFile = file
+                createDocumentLauncher.launch(file.name)
+            }
+        }
+    }
+
+    private fun downloadAllFiles() {
+        lifecycleScope.launch {
+            val saved = withContext(Dispatchers.IO) {
+                CaptureStore.saveAllFilesToDownloads(this@MainActivity)
+            }
+            Toast.makeText(
+                this@MainActivity,
+                if (saved.isNotEmpty()) "Saved ${saved.size} files to Downloads/NetTraceVPN/" else "No files to save",
+                Toast.LENGTH_LONG
+            ).show()
+        }
+    }
+
+    private fun showPacketDetails(pkt: DecodedPacket) {
+        val sb = StringBuilder()
+        sb.appendLine("#${pkt.seq} · [${pkt.actionTag}] · ${pkt.protocol} ${pkt.direction}")
+        if (pkt.actionDetail.isNotBlank()) {
+            sb.appendLine("Detected: ${pkt.actionDetail}")
+        }
+        sb.appendLine("${pkt.srcIp}:${pkt.srcPort} -> ${pkt.dstIp}:${pkt.dstPort}")
+        sb.appendLine("Method: ${pkt.decodeMethod} · Length: ${pkt.payloadLength}B")
+        pkt.udpHeader?.let { h ->
+            sb.appendLine("\n[RUDP Header]")
+            sb.appendLine("cmd=${h.cmd} (${h.cmdName}) sendOpt=${h.sendOption} orderId=${h.orderId ?: "-"}")
+            sb.appendLine("flags=${h.flags} layout=${h.layout} (${h.mode}) crc7=${if (h.crc7Ok) "OK" else "BAD"}")
+        }
+        pkt.error?.let { sb.appendLine("\nNote: $it") }
+        pkt.protobufTree?.let { tree ->
+            sb.appendLine("\n[Protobuf Fields]")
+            formatProto(tree, "  ", sb)
+        }
+        pkt.plainHex?.let {
+            sb.appendLine("\n[Decrypted Hex]")
+            sb.appendLine(it.chunked(32).joinToString("\n"))
+        }
+        sb.appendLine("\n[Wire Hex]")
+        sb.appendLine(pkt.payloadHex.chunked(32).joinToString("\n"))
+
+        val builder = AlertDialog.Builder(this)
+            .setTitle("[${pkt.actionTag}] ${pkt.protocol} #${pkt.seq}")
+            .setMessage(sb.toString())
+            .setPositiveButton("Close", null)
+
+        pkt.udpHeader?.let { hdr ->
+            builder.setNeutralButton("Tag CMD ${hdr.cmd}") { _, _ ->
+                showTagCmdDialog(hdr.cmd)
+            }
+        }
+        builder.show()
+    }
+
+    private fun showTagCmdDialog(cmd: Int) {
+        val options = arrayOf(
+            "MOVE (Movement / Joystick)",
+            "FIRE (Shoot / Weapon Action)",
+            "DAMAGE (HP Loss / Hit)",
+            "SAFEZONE (Zone / Circle State)",
+            "LOOT (Item / Pickup)",
+            "EMOTE (Emote / Social)",
+            "Custom Label...",
+            "Clear Custom Label"
+        )
+        val tags = arrayOf("MOVE", "FIRE", "DAMAGE", "SAFEZONE", "LOOT", "EMOTE")
+
+        AlertDialog.Builder(this)
+            .setTitle("Pin Label for CMD $cmd")
+            .setItems(options) { _, which ->
+                when {
+                    which in tags.indices -> {
+                        CaptureStore.setCmdLabel(this, cmd, tags[which])
+                        Toast.makeText(this, "CMD $cmd tagged as ${tags[which]}", Toast.LENGTH_SHORT).show()
+                    }
+                    which == 6 -> {
+                        val input = EditText(this).apply {
+                            hint = "e.g. RELOAD, GLOO_WALL, REVIVE"
+                        }
+                        AlertDialog.Builder(this)
+                            .setTitle("Custom Tag for CMD $cmd")
+                            .setView(input)
+                            .setPositiveButton("Save") { _, _ ->
+                                val txt = input.text.toString().trim()
+                                if (txt.isNotEmpty()) {
+                                    CaptureStore.setCmdLabel(this, cmd, txt)
+                                }
+                            }
+                            .setNegativeButton("Cancel", null)
+                            .show()
+                    }
+                    which == 7 -> {
+                        CaptureStore.removeCmdLabel(this, cmd)
+                        Toast.makeText(this, "Custom label cleared for CMD $cmd", Toast.LENGTH_SHORT).show()
+                    }
+                }
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    private fun formatProto(fields: List<ProtoField>, indent: String, out: StringBuilder) {
+        for (f in fields) {
+            if (f.wireType == "MESSAGE" && f.nested != null) {
+                out.appendLine("${indent}field ${f.fieldNumber} MESSAGE (${f.value})")
+                formatProto(f.nested, "$indent  ", out)
+            } else {
+                out.appendLine("${indent}field ${f.fieldNumber} ${f.wireType}: ${f.value}")
+            }
+        }
+    }
+
+    private class PacketAdapter(
+        private val onClick: (DecodedPacket) -> Unit
+    ) : RecyclerView.Adapter<PacketAdapter.VH>() {
+
+        private var items: List<DecodedPacket> = emptyList()
+
+        fun submit(newItems: List<DecodedPacket>) {
+            items = newItems
+            notifyDataSetChanged()
+        }
+
+        override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): VH {
+            val b = ItemPacketBinding.inflate(LayoutInflater.from(parent.context), parent, false)
+            return VH(b, onClick)
+        }
+
+        override fun onBindViewHolder(holder: VH, position: Int) = holder.bind(items[position])
+        override fun getItemCount(): Int = items.size
+
+        class VH(
+            private val b: ItemPacketBinding,
+            private val onClick: (DecodedPacket) -> Unit
+        ) : RecyclerView.ViewHolder(b.root) {
+            fun bind(item: DecodedPacket) {
+                b.tvProtoDir.text = "${item.protocol} ${item.direction}"
+                if (item.protocol == ProtocolType.UDP) {
+                    b.tvProtoDir.setBackgroundResource(R.drawable.bg_tag_udp)
+                    b.tvProtoDir.setTextColor(Color.parseColor("#34D399"))
+                } else {
+                    b.tvProtoDir.setBackgroundResource(R.drawable.bg_tag_tcp)
+                    b.tvProtoDir.setTextColor(Color.parseColor("#38BDF8"))
+                }
+                OverlayControlService.applyActionBadgeStyle(b.tvActionTag, item.actionTag)
+                b.tvEndpoint.text = if (item.direction == Direction.C2S) {
+                    "→ ${item.dstIp}:${item.dstPort}"
+                } else {
+                    "← ${item.srcIp}:${item.srcPort}"
+                }
+                b.tvMethodTag.text = "#${item.seq}"
+                b.tvSize.text = "${item.payloadLength}B"
+                b.tvDecodeSummary.text = item.summary
+                b.tvDecodeSummary.setTextColor(
+                    if (item.decoded) Color.parseColor("#FBBF24")
+                    else Color.parseColor("#64748B")
+                )
+                b.root.setOnClickListener { onClick(item) }
+            }
+        }
+    }
+}

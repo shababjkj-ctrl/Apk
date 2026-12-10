@@ -1,15 +1,21 @@
-name: Build Android APK
+name: Build Android VPN APK
 
 on:
   push:
+    branches: [ main, master ]
+    paths:
+      - 'android-vpn-capture/**'
+      - '.github/workflows/build-apk.yml'
+  pull_request:
     branches: [ main, master ]
   workflow_dispatch:
 
 jobs:
   build-apk:
     runs-on: ubuntu-latest
+
     steps:
-      - name: Checkout source
+      - name: Checkout repository
         uses: actions/checkout@v4
 
       - name: Set up JDK 17
@@ -18,16 +24,25 @@ jobs:
           distribution: 'temurin'
           java-version: '17'
 
-      - name: Set up Gradle
+      - name: Set up Gradle 8.7
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.7'
 
-      - name: Build Debug APK
-        run: gradle assembleDebug --no-daemon
+      - name: Build Debug & Release APKs
+        working-directory: android-vpn-capture
+        run: gradle assembleDebug assembleRelease --no-daemon
 
-      - name: Upload APK Artifact
+      - name: Upload Debug APK (Installable)
         uses: actions/upload-artifact@v4
         with:
-          name: TaalaGuard-debug-apk
-          path: app/build/outputs/apk/debug/app-debug.apk
+          name: nettrace-vpn-debug-apk
+          path: android-vpn-capture/app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
+
+      - name: Upload Release APK (Unsigned)
+        uses: actions/upload-artifact@v4
+        with:
+          name: nettrace-vpn-release-apk
+          path: android-vpn-capture/app/build/outputs/apk/release/*.apk
+          if-no-files-found: warn
