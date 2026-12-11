@@ -1,0 +1,17 @@
+# Habib — Android Cloud WebView APK
+
+গোপন GitHub সোর্স (APK-তে XOR এনক্রিপ্টেড): `shababjkj-ctrl/Habib`
+প্যাকেজ আইডি: `com.habib.webapp`
+মোড: `railway-cloud-setup`
+
+## কীভাবে কাজ করে (Connect Railway Cloud API ফ্লো)
+
+১. ব্যবহারকারী APK ওপেন করলে **Connect Railway Cloud API** স্ক্রিন দেখতে পাবে (যেখানে আপনার GitHub লিংক কোথাও লেখা থাকবে না)।
+২. ব্যবহারকারী **Create API** বাটনে ট্যাপ করে Railway থেকে নিজস্ব টোকেন এনে পেস্ট করে **Verify & Setup Server** (Confirm) বাটনে ট্যাপ করবে।
+৩. সাথে সাথে **Processing** স্ক্রিন চালু হবে এবং `RailwayCloudClient.kt` ভেতরে ভেতরে `projectCreate → serviceCreate (ConfigVault.resolveHiddenRepo()) → serviceDomainCreate → deployment polling` চালিয়ে ওয়েবসাইটটি ডিপ্লয় করবে।
+৪. ডিপ্লয়মেন্ট `SUCCESS` হলে কোনো URL বার বা লিংক না দেখিয়ে সরাসরি APK-এর ভেতরে ওয়েবসাইটটি ওপেন হয়ে যাবে।
+
+## GitHub দিয়ে APK বিল্ড করার নিয়ম
+
+১. এই ZIP ফাইলটি আনজিপ করে আপনার GitHub রিপোজিটরিতে পুশ করুন (`.github/workflows/build-apk.yml` সহ)।
+২. রিপোজিটরির **Actions** ট্যাবে গিয়ে **Build Android APK** ওয়ার্কফ্লো চালু হলে `app-release-signed.apk` ডাউনলোড করুন।

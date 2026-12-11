@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Habib</string>
+    <string name="brand_badge">HABIB CLOUD PRO</string>
+    <string name="engine_tag">CLOUD ENGINE · V1</string>
+    <string name="emblem_letter">H</string>
+    <string name="setup_heading">Connect Railway Cloud API</string>
+    <string name="setup_subtitle">All modules run directly on your Railway.com cloud server — nothing is installed or exposed on your phone.</string>
+    <string name="token_hint">Railway API Token</string>
+    <string name="paste_desc">Paste token</string>
+    <string name="toggle_visibility_desc">Toggle token visibility</string>
+    <string name="custom_url_optional">Custom .up.railway.app URL (Optional)</string>
+    <string name="custom_url_hint">https://your-app.up.railway.app</string>
+    <string name="verify_setup_button">Verify &amp; Setup Server</string>
+    <string name="create_api_button">Create API</string>
+    <string name="token_required_error">Please paste your Railway API Token first.</string>
+    <string name="guide_title">Quick Railway Setup Guide:</string>
+    <string name="guide_steps">1. Tap "Create API" to sign in at railway.com.
+2. Tap "Account Created" → Create New Token &amp; copy.
+3. Paste token above &amp; tap "Verify &amp; Setup Server" to deploy &amp; launch.</string>
+    <string name="confirm_title">Habib</string>
+    <string name="confirm_subtitle">Tap Confirm to prepare and launch your workspace.</string>
+    <string name="confirm_button">Confirm</string>
+    <string name="processing_label">Processing...</string>
+    <string name="building_label">Preparing application...</string>
+    <string name="deploying_label">Finalizing launch...</string>
+    <string name="opening_label">Opening...</string>
+    <string name="offline_title">Connection Unavailable</string>
+    <string name="offline_message">Please check your internet connection and try again.</string>
+    <string name="retry_label">Retry</string>
+</resources>
