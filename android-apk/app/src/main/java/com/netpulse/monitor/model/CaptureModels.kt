@@ -122,6 +122,7 @@ data class CaptureStats(
     val activeOnlineTarget: String = "Standby",
     val activeChatTarget: String = "Standby",
     val activeMatchTarget: String = "Standby",
+    val targetAppsActive: String = "",
     val activeUdpKeyHex: String? = null,
     val activeUdpMask: String? = null,
     val activeSessionKeyHex: String? = null,

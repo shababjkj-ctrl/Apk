@@ -83,6 +83,31 @@ import org.json.JSONObject
 import java.io.File
 import java.io.FileOutputStream
 
+private data class AiMessageSegment(
+    val isCode: Boolean,
+    val content: String,
+    val label: String = "TEXT"
+)
+
+/** Splits an AI reply into ordinary text and fenced Markdown code blocks. */
+private fun parseAiMessageSegments(message: String): List<AiMessageSegment> {
+    val segments = mutableListOf<AiMessageSegment>()
+    val codeFence = Regex("""```([^\n`]*)\n?([\s\S]*?)```""")
+    var cursor = 0
+    for (match in codeFence.findAll(message)) {
+        val before = message.substring(cursor, match.range.first)
+        if (before.isNotEmpty()) segments += AiMessageSegment(isCode = false, content = before)
+        val language = match.groupValues[1].trim().ifBlank { "CODE" }
+        val code = match.groupValues[2].trimEnd('\n', '\r')
+        segments += AiMessageSegment(isCode = true, content = code, label = language.uppercase())
+        cursor = match.range.last + 1
+    }
+    val remainder = message.substring(cursor)
+    if (remainder.isNotEmpty()) segments += AiMessageSegment(isCode = false, content = remainder)
+    if (segments.isEmpty()) segments += AiMessageSegment(isCode = false, content = message)
+    return segments
+}
+
 private val BgCanvas = Color(0xFF070A12)
 private val SurfaceCard = Color(0xFF0F1623)
 private val SurfaceElevated = Color(0xFF151E30)
