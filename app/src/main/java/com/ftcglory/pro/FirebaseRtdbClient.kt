@@ -8,7 +8,48 @@ import java.io.OutputStreamWriter
 import java.net.HttpURLConnection
 import java.net.URL
 
+
+data class FirebaseAppConfig(
+    val enabled: Boolean,
+    val title: String,
+    val message: String,
+    val channelUrl: String,
+    val updateUrl: String
+)
+
 object FirebaseRtdbClient {
+
+    /** Reads the public appConfig node. A missing/invalid node is treated as no notice. */
+    fun fetchAppConfig(): FirebaseAppConfig? {
+        return try {
+            val base = ConfigVault.resolveFirebaseDbUrl().trimEnd('/')
+            if (base.isEmpty()) return null
+            val conn = (URL("$base/appConfig.json").openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                connectTimeout = 8000
+                readTimeout = 8000
+                setRequestProperty("Accept", "application/json")
+            }
+            val code = conn.responseCode
+            if (code !in 200..299) {
+                conn.disconnect()
+                return null
+            }
+            val raw = BufferedReader(InputStreamReader(conn.inputStream)).use { it.readText() }
+            conn.disconnect()
+            if (raw.isBlank() || raw.trim() == "null") return null
+            val json = JSONObject(raw)
+            FirebaseAppConfig(
+                enabled = json.optBoolean("enabled", false),
+                title = json.optString("title", "UPDATE AVAILABLE").take(120),
+                message = json.optString("message", "").take(500),
+                channelUrl = json.optString("channelUrl", ""),
+                updateUrl = json.optString("updateUrl", "")
+            )
+        } catch (_: Exception) {
+            null
+        }
+    }
 
     fun fetchDemoUrl(): String? {
         return try {

@@ -20,3 +20,18 @@
 ## Floating full website dashboard
 
 After the website deploys, tap **Dashboard Overlay** once and grant Android's **Display over other apps** permission. FTC GLORY PRO then places a draggable FTC bubble over other apps. Tap the bubble to open the complete deployed website in a floating WebView panel; use − to collapse back to the bubble or × to close it. This is a floating website dashboard, not just a log viewer. Android may stop background services under battery restrictions, so allow background activity for reliable availability.
+
+
+## Firebase Realtime Database appConfig control
+
+The APK reads the public `appConfig` node from the Firebase Realtime Database URL encoded in `ConfigVault.kt` (`https://ftc-glory-default-rtdb.firebaseio.com`). It performs a read-only GET of `/appConfig.json` at app startup.
+
+Expected fields:
+
+- `enabled` (Boolean): `true` displays the remote update notice; `false` skips it and continues to the dashboard/setup screen.
+- `title` (String): notice title.
+- `message` (String): notice message.
+- `channelUrl` (HTTPS URL): optional Telegram/channel button.
+- `updateUrl` (HTTPS URL or empty string): optional Update Now button.
+
+The APK does not write to `appConfig`. Keep the Realtime Database rules read-only for public clients as configured. If Firebase is unreachable or the node is missing/invalid, the APK continues normally without blocking startup.

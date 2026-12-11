@@ -121,29 +121,72 @@ class MainActivity : AppCompatActivity() {
             processingOverlay.visibility = View.GONE
             webView.visibility = View.VISIBLE
             initialLoadComplete = true
+            checkFirebaseAppConfig { config ->
+                if (config?.enabled == true) showFirebaseUpdateNotice(config)
+            }
             return
         }
 
         val prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         val savedUrl = prefs.getString(KEY_DEPLOYED_URL, null)
-
-        if (true) {
-            if (!savedUrl.isNullOrBlank()) {
-                launchUrlWithProcessing(savedUrl)
+        checkFirebaseAppConfig { config ->
+            if (config?.enabled == true) {
+                showFirebaseUpdateNotice(config) { continueInitialStartup(savedUrl) }
             } else {
-                cloudSetupOverlay.visibility = View.VISIBLE
-                liveLogButton.visibility = View.GONE
-                confirmOverlay.visibility = View.GONE
-                processingOverlay.visibility = View.GONE
+                continueInitialStartup(savedUrl)
             }
-        } else if (true) {
-            cloudSetupOverlay.visibility = View.GONE
-            confirmOverlay.visibility = View.VISIBLE
-            processingOverlay.visibility = View.GONE
+        }
+    }
+
+    private fun checkFirebaseAppConfig(onResult: (FirebaseAppConfig?) -> Unit) {
+        backgroundExecutor.execute {
+            val config = FirebaseRtdbClient.fetchAppConfig()
+            runOnUiThread { if (!isFinishing && !isDestroyed) onResult(config) }
+        }
+    }
+
+    private fun continueInitialStartup(savedUrl: String?) {
+        if (isFinishing || isDestroyed) return
+        if (!savedUrl.isNullOrBlank()) {
+            launchUrlWithProcessing(savedUrl)
         } else {
-            cloudSetupOverlay.visibility = View.GONE
+            cloudSetupOverlay.visibility = View.VISIBLE
+            liveLogButton.visibility = View.GONE
             confirmOverlay.visibility = View.GONE
-            startRelayOrDirectLaunch()
+            processingOverlay.visibility = View.GONE
+        }
+    }
+
+    private fun showFirebaseUpdateNotice(
+        config: FirebaseAppConfig,
+        onClosed: (() -> Unit)? = null
+    ) {
+        val builder = AlertDialog.Builder(this)
+            .setTitle(config.title.ifBlank { "UPDATE AVAILABLE" })
+            .setMessage(config.message)
+            .setCancelable(true)
+
+        val updateUrl = config.updateUrl.trim()
+        val channelUrl = config.channelUrl.trim()
+        if (updateUrl.startsWith("https://", true)) {
+            builder.setPositiveButton("Update Now") { _, _ -> openFirebaseLink(updateUrl) }
+        } else {
+            builder.setPositiveButton("OK", null)
+        }
+        if (channelUrl.startsWith("https://", true)) {
+            builder.setNeutralButton("Telegram Channel") { _, _ -> openFirebaseLink(channelUrl) }
+        }
+        if (updateUrl.startsWith("https://", true) || channelUrl.startsWith("https://", true)) {
+            builder.setNegativeButton("Later", null)
+        }
+        val dialog = builder.create()
+        dialog.setOnDismissListener { onClosed?.invoke() }
+        dialog.show()
+    }
+
+    private fun openFirebaseLink(link: String) {
+        try { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(link))) } catch (_: Exception) {
+            android.widget.Toast.makeText(this, "Unable to open link", android.widget.Toast.LENGTH_SHORT).show()
         }
     }
 
