@@ -31,8 +31,6 @@ class DashboardOverlayService : Service() {
         const val EXTRA_URL = "dashboard_url"
         private const val CHANNEL_ID = "ftc_dashboard_overlay"
         private const val NOTIFICATION_ID = 7314
-        private const val CHANNEL_ID = "ftc_dashboard_overlay"
-        private const val NOTIFICATION_ID = 7314
     }
 
     private lateinit var windowManager: WindowManager
