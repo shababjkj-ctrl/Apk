@@ -391,6 +391,22 @@
             <Space android:layout_width="5dp" android:layout_height="1dp" />
 
             <TextView
+                android:id="@+id/btnOvSpot"
+                android:layout_width="wrap_content"
+                android:layout_height="26dp"
+                android:background="@drawable/bg_tab_unselected"
+                android:fontFamily="monospace"
+                android:gravity="center"
+                android:paddingStart="7dp"
+                android:paddingEnd="7dp"
+                android:text="SPOT"
+                android:textColor="#F472B6"
+                android:textSize="9sp"
+                android:textStyle="bold" />
+
+            <Space android:layout_width="4dp" android:layout_height="1dp" />
+
+            <TextView
                 android:id="@+id/btnOvFreeze"
                 android:layout_width="wrap_content"
                 android:layout_height="26dp"

@@ -19,6 +19,8 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Process
 import android.provider.Settings
+import android.text.Editable
+import android.text.TextWatcher
 import android.view.LayoutInflater
 import android.view.MotionEvent
 import android.view.View
@@ -65,6 +67,8 @@ class MainActivity : AppCompatActivity() {
     private lateinit var layoutManager: LinearLayoutManager
     private val adapter = PacketAdapter { showPacketDetails(it) }
     private var currentFilter = FilterMode.ALL
+    private var searchQuery = ""
+    private val baselineCmdCounts = HashMap<String, Int>()
     private var feedFrozen = false
     private var isRvTouching = false
     private var isRvScrolling = false
@@ -269,6 +273,20 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
+        binding.btnCmdHunter.setOnClickListener { showCmdHunterDialog() }
+        binding.btnClearSearch.setOnClickListener {
+            binding.etSearchPacket.setText("")
+        }
+        binding.etSearchPacket.addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {
+                searchQuery = s?.toString()?.trim().orEmpty()
+                binding.btnClearSearch.visibility = if (searchQuery.isEmpty()) View.GONE else View.VISIBLE
+                applyFilter(CaptureStore.packetFeed.value, forceReset = true)
+            }
+            override fun afterTextChanged(s: Editable?) {}
+        })
+
         binding.mainTelemetryScope.mode = TelemetryScopeView.Mode.HUD_SCOPE
 
         binding.filterGroup.setOnCheckedStateChangeListener { _, checkedIds ->
@@ -431,7 +449,7 @@ class MainActivity : AppCompatActivity() {
         }
         pendingFeedUpdate = null
 
-        val filtered = when (currentFilter) {
+        val byTab = when (currentFilter) {
             FilterMode.ALL -> list
             FilterMode.MOVE -> list.filter { it.category == "MOVE" }
             FilterMode.FIRE -> list.filter { it.category == "FIRE" }
@@ -445,12 +463,20 @@ class MainActivity : AppCompatActivity() {
             FilterMode.TCP -> list.filter { it.protocol == ProtocolType.TCP }
             FilterMode.DECODED -> list.filter { it.decoded }
         }
+        val filtered = if (searchQuery.isBlank()) {
+            byTab
+        } else {
+            byTab.filter { matchesSearchQuery(it, searchQuery) }
+        }
         binding.tvEmptyState.visibility = if (filtered.isEmpty()) View.VISIBLE else View.GONE
         if (filtered.isEmpty()) {
-            binding.tvEmptyState.text = if (currentFilter == FilterMode.ALL) {
-                "No Free Fire packets captured yet.\nTap Start Capture or launch Overlay Monitor to inspect live TCP & UDP traffic inside the game."
-            } else {
-                "No ${currentFilter.label} packets captured yet.\nSwitch tabs or play in a Free Fire match while VPN is active."
+            binding.tvEmptyState.text = when {
+                searchQuery.isNotBlank() ->
+                    "No packets matching \"$searchQuery\" in ${currentFilter.label}.\nTap ✕ to clear search or switch to All."
+                currentFilter == FilterMode.ALL ->
+                    "No Free Fire packets captured yet.\nTap Start Capture or launch Overlay Monitor to inspect live TCP & UDP traffic inside the game."
+                else ->
+                    "No ${currentFilter.label} packets captured yet.\nSwitch tabs or play in a Free Fire match while VPN is active."
             }
         }
 
@@ -731,6 +757,125 @@ class MainActivity : AppCompatActivity() {
             return keyHex to ivHex
         }
         return null
+    }
+
+    private fun matchesSearchQuery(pkt: DecodedPacket, query: String): Boolean {
+        val q = query.trim()
+        val numQ = q.removePrefix("#")
+        if (pkt.seq.toString() == numQ) return true
+        val cmd = pkt.udpHeader?.cmd
+        if (cmd != null) {
+            if (cmd.toString() == numQ || "cmd $cmd".contains(q, ignoreCase = true) || "cmd_$cmd".contains(q, ignoreCase = true)) {
+                return true
+            }
+        }
+        if (pkt.actionTag.contains(q, ignoreCase = true)) return true
+        if (pkt.category.contains(q, ignoreCase = true)) return true
+        if (pkt.actionDetail.contains(q, ignoreCase = true)) return true
+        if (pkt.summary.contains(q, ignoreCase = true)) return true
+        if ((pkt.capturedUid ?: "").contains(q, ignoreCase = true)) return true
+        if ((pkt.capturedNickname ?: "").contains(q, ignoreCase = true)) return true
+        if (pkt.srcIp.contains(q, ignoreCase = true) || pkt.dstIp.contains(q, ignoreCase = true)) return true
+        return false
+    }
+
+    private fun showCmdHunterDialog() {
+        val feed = CaptureStore.packetFeed.value
+        data class CmdGroup(
+            val key: String,
+            val dir: Direction,
+            val cmd: Int,
+            var count: Int,
+            var sizeSum: Long,
+            var lastTag: String,
+            var lastCategory: String
+        )
+
+        val grouped = LinkedHashMap<String, CmdGroup>()
+        for (pkt in feed) {
+            val hdr = pkt.udpHeader ?: continue
+            val k = "${pkt.direction.name}:${hdr.cmd}"
+            val g = grouped[k]
+            if (g == null) {
+                grouped[k] = CmdGroup(
+                    key = k,
+                    dir = pkt.direction,
+                    cmd = hdr.cmd,
+                    count = 1,
+                    sizeSum = pkt.payloadLength.toLong(),
+                    lastTag = pkt.actionTag,
+                    lastCategory = pkt.category
+                )
+            } else {
+                g.count++
+                g.sizeSum += pkt.payloadLength
+            }
+        }
+
+        if (grouped.isEmpty()) {
+            AlertDialog.Builder(this)
+                .setTitle("CMD Hunter (Baseline Diff)")
+                .setMessage("No UDP CMDs captured yet. Start VPN capture and enter a Free Fire match first.")
+                .setPositiveButton("OK", null)
+                .show()
+            return
+        }
+
+        val hasBaseline = baselineCmdCounts.isNotEmpty()
+        val rows = grouped.values.sortedWith(
+            compareByDescending<CmdGroup> {
+                val base = baselineCmdCounts[it.key] ?: 0
+                hasBaseline && base == 0
+            }.thenByDescending {
+                val base = baselineCmdCounts[it.key] ?: 0
+                hasBaseline && it.count > base && it.lastCategory != "MOVE" && it.lastCategory != "NOISE_CONTROL"
+            }.thenBy {
+                it.lastCategory == "MOVE" || it.lastCategory == "NOISE_CONTROL"
+            }.thenBy {
+                it.count
+            }
+        )
+
+        val labels = rows.map { g ->
+            val avg = (g.sizeSum / g.count.coerceAtLeast(1)).toInt()
+            val base = baselineCmdCounts[g.key]
+            val badge = when {
+                hasBaseline && base == null -> "★ NEW"
+                hasBaseline && g.count > (base ?: 0) -> "+${g.count - (base ?: 0)}"
+                else -> "IDLE"
+            }
+            val prefix = if (hasBaseline) "[$badge] " else ""
+            "$prefix${g.dir} CMD ${g.cmd} (${g.count}x) · ~${avg}B · [${g.lastTag}]"
+        }.toTypedArray()
+
+        AlertDialog.Builder(this)
+            .setTitle(
+                if (hasBaseline) "CMD Hunter (Baseline Active · ${rows.size} CMDs)"
+                else "CMD Hunter (${rows.size} Unique CMDs)"
+            )
+            .setItems(labels) { _, idx ->
+                val chosen = rows[idx]
+                binding.chipAll.isChecked = true
+                binding.etSearchPacket.setText(chosen.cmd.toString())
+                Toast.makeText(this, "Filtered to CMD ${chosen.cmd}", Toast.LENGTH_SHORT).show()
+            }
+            .setPositiveButton("Set Idle Baseline") { _, _ ->
+                baselineCmdCounts.clear()
+                for (g in grouped.values) {
+                    baselineCmdCounts[g.key] = g.count
+                }
+                Toast.makeText(
+                    this,
+                    "Idle baseline saved (${grouped.size} CMDs). Now press Skill/Fire once, then reopen CMDS!",
+                    Toast.LENGTH_LONG
+                ).show()
+            }
+            .setNeutralButton("Reset Baseline") { _, _ ->
+                baselineCmdCounts.clear()
+                Toast.makeText(this, "Baseline cleared", Toast.LENGTH_SHORT).show()
+            }
+            .setNegativeButton("Close", null)
+            .show()
     }
 
     private fun showPinnedCmdsDialog() {

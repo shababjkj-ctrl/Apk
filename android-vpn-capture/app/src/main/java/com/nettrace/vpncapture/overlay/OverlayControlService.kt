@@ -181,6 +181,7 @@ class OverlayControlService : Service() {
     private var tvExpTitle: TextView? = null
     private var tvExpStats: TextView? = null
     private var btnExpVpnToggle: TextView? = null
+    private var btnOvSpot: TextView? = null
     private var btnOvFreeze: TextView? = null
     private var tabAll: TextView? = null
     private var tabMove: TextView? = null
@@ -205,6 +206,9 @@ class OverlayControlService : Service() {
 
     private var currentFilter = OvFilter.ALL
     private var frozen = false
+    private var spotWindowStartMs = 0L
+    private var spotWindowEndMs = 0L
+    private var spotCountdownJob: Job? = null
     private var isRvTouching = false
     private var isRvScrolling = false
     private var pendingFeedUpdate: List<DecodedPacket>? = null
@@ -278,6 +282,7 @@ class OverlayControlService : Service() {
         tvExpTitle = view.findViewById(R.id.tvExpTitle)
         tvExpStats = view.findViewById(R.id.tvExpStats)
         btnExpVpnToggle = view.findViewById(R.id.btnExpVpnToggle)
+        btnOvSpot = view.findViewById(R.id.btnOvSpot)
         btnOvFreeze = view.findViewById(R.id.btnOvFreeze)
         tabAll = view.findViewById(R.id.tabOvAll)
         tabMove = view.findViewById(R.id.tabOvMove)
@@ -393,15 +398,38 @@ class OverlayControlService : Service() {
             }
         }
 
+        btnOvSpot?.setOnClickListener {
+            if (spotWindowStartMs > 0L) {
+                spotCountdownJob?.cancel()
+                spotWindowStartMs = 0L
+                spotWindowEndMs = 0L
+                frozen = false
+                updateSpotAndFreezeUi()
+                updatePacketList(CaptureStore.packetFeed.value, forceUpdate = true)
+            } else {
+                spotCountdownJob?.cancel()
+                spotWindowStartMs = System.currentTimeMillis()
+                spotWindowEndMs = 0L
+                frozen = false
+                updateSpotAndFreezeUi()
+                updatePacketList(CaptureStore.packetFeed.value, forceUpdate = true)
+                spotCountdownJob = scope.launch {
+                    delay(2500L)
+                    spotWindowEndMs = System.currentTimeMillis()
+                    frozen = true
+                    updateSpotAndFreezeUi()
+                    updatePacketList(CaptureStore.packetFeed.value, forceUpdate = true)
+                }
+            }
+        }
+
         btnOvFreeze?.setOnClickListener {
             frozen = !frozen
-            btnOvFreeze?.text = if (frozen) "LIVE" else "HOLD"
-            btnOvFreeze?.setBackgroundResource(
-                if (frozen) R.drawable.bg_tab_selected else R.drawable.bg_tab_unselected
-            )
-            btnOvFreeze?.setTextColor(
-                if (frozen) Color.parseColor("#34D399") else Color.parseColor("#FBBF24")
-            )
+            if (!frozen && spotWindowStartMs > 0L && spotWindowEndMs > 0L) {
+                spotWindowStartMs = 0L
+                spotWindowEndMs = 0L
+            }
+            updateSpotAndFreezeUi()
             if (!frozen) {
                 updatePacketList(CaptureStore.packetFeed.value, forceUpdate = true)
             }
@@ -607,6 +635,33 @@ class OverlayControlService : Service() {
         }
     }
 
+    private fun updateSpotAndFreezeUi() {
+        btnOvFreeze?.text = if (frozen) "LIVE" else "HOLD"
+        btnOvFreeze?.setBackgroundResource(
+            if (frozen) R.drawable.bg_tab_selected else R.drawable.bg_tab_unselected
+        )
+        btnOvFreeze?.setTextColor(
+            if (frozen) Color.parseColor("#34D399") else Color.parseColor("#FBBF24")
+        )
+        when {
+            spotWindowStartMs > 0L && spotWindowEndMs == 0L -> {
+                btnOvSpot?.text = "REC.."
+                btnOvSpot?.setBackgroundResource(R.drawable.bg_tab_selected)
+                btnOvSpot?.setTextColor(Color.parseColor("#F472B6"))
+            }
+            spotWindowStartMs > 0L && spotWindowEndMs > 0L -> {
+                btnOvSpot?.text = "SPOT✕"
+                btnOvSpot?.setBackgroundResource(R.drawable.bg_tab_selected)
+                btnOvSpot?.setTextColor(Color.parseColor("#F0ABFC"))
+            }
+            else -> {
+                btnOvSpot?.text = "SPOT"
+                btnOvSpot?.setBackgroundResource(R.drawable.bg_tab_unselected)
+                btnOvSpot?.setTextColor(Color.parseColor("#F472B6"))
+            }
+        }
+    }
+
     private fun updatePacketList(feed: List<DecodedPacket>, forceUpdate: Boolean) {
         if (!forceUpdate && (isRvTouching || isRvScrolling || detailBox?.visibility == View.VISIBLE)) {
             pendingFeedUpdate = feed
@@ -614,19 +669,30 @@ class OverlayControlService : Service() {
         }
         pendingFeedUpdate = null
 
+        val scopedFeed = if (spotWindowStartMs > 0L) {
+            val endCap = if (spotWindowEndMs > 0L) spotWindowEndMs else Long.MAX_VALUE
+            feed.filter { pkt ->
+                pkt.timestampMs in spotWindowStartMs..endCap &&
+                    pkt.category != "MOVE" &&
+                    pkt.category != "NOISE_CONTROL"
+            }
+        } else {
+            feed
+        }
+
         val filtered = when (currentFilter) {
-            OvFilter.ALL -> feed
-            OvFilter.MOVE -> feed.filter { it.category == "MOVE" }
-            OvFilter.FIRE -> feed.filter { it.category == "FIRE" }
-            OvFilter.DAMAGE -> feed.filter { it.category == "DAMAGE" }
-            OvFilter.SKILL -> feed.filter { it.category == "SKILL" }
-            OvFilter.ZONE -> feed.filter { it.category == "ZONE" }
-            OvFilter.EVENTS -> feed.filter { it.category == "GAME_EVENT" }
-            OvFilter.LOBBY -> feed.filter { it.category == "LOBBY_TCP" }
-            OvFilter.CONTROL -> feed.filter { it.category == "MATCH_CONTROL" || it.category == "NOISE_CONTROL" }
-            OvFilter.UDP -> feed.filter { it.protocol == ProtocolType.UDP }
-            OvFilter.TCP -> feed.filter { it.protocol == ProtocolType.TCP }
-            OvFilter.DECODED -> feed.filter { it.decoded }
+            OvFilter.ALL -> scopedFeed
+            OvFilter.MOVE -> scopedFeed.filter { it.category == "MOVE" }
+            OvFilter.FIRE -> scopedFeed.filter { it.category == "FIRE" }
+            OvFilter.DAMAGE -> scopedFeed.filter { it.category == "DAMAGE" }
+            OvFilter.SKILL -> scopedFeed.filter { it.category == "SKILL" }
+            OvFilter.ZONE -> scopedFeed.filter { it.category == "ZONE" }
+            OvFilter.EVENTS -> scopedFeed.filter { it.category == "GAME_EVENT" }
+            OvFilter.LOBBY -> scopedFeed.filter { it.category == "LOBBY_TCP" }
+            OvFilter.CONTROL -> scopedFeed.filter { it.category == "MATCH_CONTROL" || it.category == "NOISE_CONTROL" }
+            OvFilter.UDP -> scopedFeed.filter { it.protocol == ProtocolType.UDP }
+            OvFilter.TCP -> scopedFeed.filter { it.protocol == ProtocolType.TCP }
+            OvFilter.DECODED -> scopedFeed.filter { it.decoded }
         }.take(200)
 
         val lm = layoutManager
