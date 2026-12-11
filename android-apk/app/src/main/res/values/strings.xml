@@ -1,0 +1,4 @@
+<resources>
+    <string name="app_name">FTC</string>
+    <string name="capture_notification_channel">FTC CAPTURE Engine</string>
+</resources>

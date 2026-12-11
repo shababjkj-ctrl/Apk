@@ -1,16 +1,15 @@
-name: Build FTC GAMER GLORY APK
+name: Build Android APK
 
 on:
   push:
-    branches:
-      - main
-      - master
-  pull_request:
+    branches: [ main, master ]
   workflow_dispatch:
+
+permissions:
+  contents: write
 
 jobs:
   build-apk:
-    name: Build Android APK
     runs-on: ubuntu-latest
 
     steps:
@@ -23,51 +22,52 @@ jobs:
           java-version: '17'
           distribution: 'temurin'
 
-      - name: Set up Python 3.11 for Chaquopy
-        id: setup-python
-        uses: actions/setup-python@v5
-        with:
-          python-version: '3.11'
-
-      - name: Set up Android SDK (platform-tools & API 35)
-        shell: bash
-        run: |
-          SDK_DIR="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
-          if [ ! -d "$SDK_DIR" ]; then
-            SDK_DIR="/usr/local/lib/android/sdk"
-          fi
-          SDK_MANAGER=$(find "$SDK_DIR/cmdline-tools" -name sdkmanager -type f 2>/dev/null | sort -V | tail -n 1)
-          if [ -z "$SDK_MANAGER" ]; then
-            echo "ERROR: sdkmanager not found in $SDK_DIR/cmdline-tools"
-            exit 1
-          fi
-          echo "Using sdkmanager: $SDK_MANAGER"
-          yes | "$SDK_MANAGER" --licenses >/dev/null 2>&1 || true
-          "$SDK_MANAGER" "platform-tools" "platforms;android-35" "build-tools;35.0.0"
-          echo "ANDROID_HOME=$SDK_DIR" >> "$GITHUB_ENV"
-          echo "ANDROID_SDK_ROOT=$SDK_DIR" >> "$GITHUB_ENV"
-          echo "$SDK_DIR/platform-tools" >> "$GITHUB_PATH"
-
-      - name: Set up Gradle
+      - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.7'
 
-      - name: Build Debug APK
-        env:
-          CHAQUOPY_BUILD_PYTHON: ${{ steps.setup-python.outputs.python-path }}
-          FTC_FIREBASE_DB_URL: ${{ vars.FTC_FIREBASE_DB_URL || 'https://glory-83492-default-rtdb.firebaseio.com' }}
-          FTC_ADMIN_BACKEND_URL: ${{ vars.FTC_ADMIN_BACKEND_URL || '' }}
-        run: gradle assembleDebug --no-daemon --stacktrace
-
-      - name: Prepare named APK artifact
+      - name: Prepare Deterministic Debug Signing Keystore
+        working-directory: android-apk
         run: |
-          mkdir -p dist-apk
-          cp app/build/outputs/apk/debug/app-debug.apk "dist-apk/FTC-GAMER-GLORY-premium-bot.apk"
+          if [ -f app/ftc-debug.p12.b64 ]; then
+            base64 -d app/ftc-debug.p12.b64 > app/ftc-debug.p12
+          fi
+          keytool -list -keystore app/ftc-debug.p12 -storetype PKCS12 -storepass android >/dev/null
+
+      - name: Build Debug APK
+        working-directory: android-apk
+        run: |
+          B_EPOCH="$(date -u +%s)"
+          V_CODE="$((B_EPOCH - 1700000000))"
+          V_NAME="1.0.${{ github.run_number }}"
+          B_SHA="${{ github.run_id }}-${{ github.sha }}"
+          gradle assembleDebug --no-daemon -PversionCode="$V_CODE" -PversionName="$V_NAME" -PgithubRepo="${{ github.repository }}" -PbuildEpoch="$B_EPOCH" -PbuildSha="$B_SHA"
+          cp app/build/outputs/apk/debug/app-debug.apk app/build/outputs/apk/debug/FTC.apk
+          printf '{"versionCode":%s,"versionName":"%s","buildEpoch":%s,"buildSha":"%s","repo":"%s","updatedAt":"%s","apkUrl":"https://github.com/%s/releases/download/latest/FTC.apk"}\n' \
+            "$V_CODE" "$V_NAME" "$B_EPOCH" "$B_SHA" "${{ github.repository }}" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "${{ github.repository }}" \
+            > app/build/outputs/apk/debug/version.json
 
       - name: Upload APK Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: FTC-GAMER-GLORY-premium-bot-apk
-          path: dist-apk/FTC-GAMER-GLORY-premium-bot.apk
-          retention-days: 30
+          name: FTC-apk
+          path: android-apk/app/build/outputs/apk/debug/FTC.apk
+          if-no-files-found: error
+
+      - name: Publish Rolling GitHub Release for In-App Auto Update
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          APK_PATH="android-apk/app/build/outputs/apk/debug/FTC.apk"
+          VER_PATH="android-apk/app/build/outputs/apk/debug/version.json"
+          NOTES="FTC CAPTURE v1.0.${{ github.run_number }} (build ${{ github.run_number }})"
+          if gh release view latest >/dev/null 2>&1; then
+            gh release upload latest "$APK_PATH" "$VER_PATH" --clobber
+            gh release edit latest --latest --title "FTC CAPTURE v1.0.${{ github.run_number }}" --notes "$NOTES"
+          else
+            gh release create latest "$APK_PATH" "$VER_PATH" \
+              --title "FTC CAPTURE v1.0.${{ github.run_number }}" \
+              --notes "$NOTES" \
+              --latest
+          fi
