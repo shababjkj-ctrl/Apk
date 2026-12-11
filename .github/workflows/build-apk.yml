@@ -1,12 +1,14 @@
-name: Build Android APK
+name: Build Android VPN APK
 
 on:
   push:
     branches: [ main, master ]
+    paths:
+      - 'android-vpn-capture/**'
+      - '.github/workflows/build-apk.yml'
+  pull_request:
+    branches: [ main, master ]
   workflow_dispatch:
-
-permissions:
-  contents: write
 
 jobs:
   build-apk:
@@ -19,55 +21,28 @@ jobs:
       - name: Set up JDK 17
         uses: actions/setup-java@v4
         with:
-          java-version: '17'
           distribution: 'temurin'
+          java-version: '17'
 
-      - name: Setup Gradle
+      - name: Set up Gradle 8.7
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.7'
 
-      - name: Prepare Deterministic Debug Signing Keystore
-        working-directory: android-apk
-        run: |
-          if [ -f app/ftc-debug.p12.b64 ]; then
-            base64 -d app/ftc-debug.p12.b64 > app/ftc-debug.p12
-          fi
-          keytool -list -keystore app/ftc-debug.p12 -storetype PKCS12 -storepass android >/dev/null
+      - name: Build Debug & Release APKs
+        working-directory: android-vpn-capture
+        run: gradle assembleDebug assembleRelease --no-daemon
 
-      - name: Build Debug APK
-        working-directory: android-apk
-        run: |
-          B_EPOCH="$(date -u +%s)"
-          V_CODE="$((B_EPOCH - 1700000000))"
-          V_NAME="1.0.${{ github.run_number }}"
-          B_SHA="${{ github.run_id }}-${{ github.sha }}"
-          gradle assembleDebug --no-daemon -PversionCode="$V_CODE" -PversionName="$V_NAME" -PgithubRepo="${{ github.repository }}" -PbuildEpoch="$B_EPOCH" -PbuildSha="$B_SHA"
-          cp app/build/outputs/apk/debug/app-debug.apk app/build/outputs/apk/debug/FTC.apk
-          printf '{"versionCode":%s,"versionName":"%s","buildEpoch":%s,"buildSha":"%s","repo":"%s","updatedAt":"%s","apkUrl":"https://github.com/%s/releases/download/latest/FTC.apk"}\n' \
-            "$V_CODE" "$V_NAME" "$B_EPOCH" "$B_SHA" "${{ github.repository }}" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "${{ github.repository }}" \
-            > app/build/outputs/apk/debug/version.json
-
-      - name: Upload APK Artifact
+      - name: Upload Debug APK (Installable)
         uses: actions/upload-artifact@v4
         with:
-          name: FTC-apk
-          path: android-apk/app/build/outputs/apk/debug/FTC.apk
+          name: nettrace-vpn-debug-apk
+          path: android-vpn-capture/app/build/outputs/apk/debug/*.apk
           if-no-files-found: error
 
-      - name: Publish Rolling GitHub Release for In-App Auto Update
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          APK_PATH="android-apk/app/build/outputs/apk/debug/FTC.apk"
-          VER_PATH="android-apk/app/build/outputs/apk/debug/version.json"
-          NOTES="FTC CAPTURE v1.0.${{ github.run_number }} (build ${{ github.run_number }})"
-          if gh release view latest >/dev/null 2>&1; then
-            gh release upload latest "$APK_PATH" "$VER_PATH" --clobber
-            gh release edit latest --latest --title "FTC CAPTURE v1.0.${{ github.run_number }}" --notes "$NOTES"
-          else
-            gh release create latest "$APK_PATH" "$VER_PATH" \
-              --title "FTC CAPTURE v1.0.${{ github.run_number }}" \
-              --notes "$NOTES" \
-              --latest
-          fi
+      - name: Upload Release APK (Unsigned)
+        uses: actions/upload-artifact@v4
+        with:
+          name: nettrace-vpn-release-apk
+          path: android-vpn-capture/app/build/outputs/apk/release/*.apk
+          if-no-files-found: warn
