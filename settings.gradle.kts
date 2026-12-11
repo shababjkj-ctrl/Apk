@@ -13,5 +13,5 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "Habib"
+rootProject.name = "FTC GLORY PRO"
 include(":app")

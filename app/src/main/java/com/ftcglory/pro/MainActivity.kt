@@ -1,4 +1,4 @@
-package com.habib.webapp
+package com.ftcglory.pro
 
 import android.annotation.SuppressLint
 import android.content.ClipboardManager
@@ -8,6 +8,7 @@ import android.graphics.Bitmap
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.net.Uri
+import android.provider.Settings
 import android.os.Build
 import android.os.Bundle
 import android.text.method.HideReturnsTransformationMethod
@@ -28,6 +29,11 @@ import android.widget.ImageButton
 import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.TextView
+import android.media.AudioManager
+import android.media.ToneGenerator
+import android.animation.ObjectAnimator
+import android.view.animation.DecelerateInterpolator
+import androidx.appcompat.app.AlertDialog
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
@@ -68,6 +74,9 @@ class MainActivity : AppCompatActivity() {
     private lateinit var processingOverlay: LinearLayout
     private lateinit var processingStatusText: TextView
     private lateinit var progressBar: ProgressBar
+    private lateinit var deploymentProgressBar: ProgressBar
+    private lateinit var deploymentPercentText: TextView
+    private lateinit var liveLogButton: Button
     private lateinit var errorView: LinearLayout
     private lateinit var retryButton: Button
 
@@ -77,6 +86,9 @@ class MainActivity : AppCompatActivity() {
     private var initialLoadComplete = false
     private var hasLoadError = false
     private var isTokenVisible = false
+    private var deploymentPercent = 0
+    private var latestDeploymentStatus = "Waiting for Railway activity…"
+    private var toneGenerator: ToneGenerator? = null
 
     @Volatile
     private var isCancelled = false
@@ -120,6 +132,7 @@ class MainActivity : AppCompatActivity() {
                 launchUrlWithProcessing(savedUrl)
             } else {
                 cloudSetupOverlay.visibility = View.VISIBLE
+                liveLogButton.visibility = View.GONE
                 confirmOverlay.visibility = View.GONE
                 processingOverlay.visibility = View.GONE
             }
@@ -152,6 +165,9 @@ class MainActivity : AppCompatActivity() {
         processingOverlay = findViewById(R.id.processingOverlay)
         processingStatusText = findViewById(R.id.processingStatusText)
         progressBar = findViewById(R.id.progressBar)
+        deploymentProgressBar = findViewById(R.id.deploymentProgressBar)
+        deploymentPercentText = findViewById(R.id.deploymentPercentText)
+        liveLogButton = findViewById(R.id.liveLogButton)
         errorView = findViewById(R.id.errorView)
         retryButton = findViewById(R.id.retryButton)
 
@@ -195,6 +211,11 @@ class MainActivity : AppCompatActivity() {
             startActivity(intent)
         }
 
+        liveLogButton.text = "Dashboard Overlay"
+        liveLogButton.setOnClickListener {
+            enableDashboardOverlay()
+        }
+
         verifySetupBtn.setOnClickListener {
             handleVerifyAndSetup()
         }
@@ -214,6 +235,49 @@ class MainActivity : AppCompatActivity() {
             } else {
                 startRelayOrDirectLaunch()
             }
+        }
+    }
+
+    private fun enableDashboardOverlay() {
+        val savedUrl = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getString(KEY_DEPLOYED_URL, null)
+        if (savedUrl.isNullOrBlank()) {
+            AlertDialog.Builder(this)
+                .setTitle("Dashboard not ready")
+                .setMessage("Deploy your website first. Then the complete website dashboard can open in a floating window outside the app.")
+                .setPositiveButton("OK", null)
+                .show()
+            return
+        }
+        if (!Settings.canDrawOverlays(this)) {
+            AlertDialog.Builder(this)
+                .setTitle("Allow floating dashboard")
+                .setMessage("Allow FTC GLORY PRO to display over other apps. A floating FTC button will then stay available, and tapping it opens the complete website dashboard without opening the app.")
+                .setPositiveButton("Allow") { _, _ ->
+                    val intent = Intent(
+                        Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                        Uri.parse("package:$packageName")
+                    )
+                    startActivity(intent)
+                }
+                .setNegativeButton("Cancel", null)
+                .show()
+            return
+        }
+        val serviceIntent = Intent(this, DashboardOverlayService::class.java)
+            .putExtra(DashboardOverlayService.EXTRA_URL, savedUrl)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) startForegroundService(serviceIntent) else startService(serviceIntent)
+        android.widget.Toast.makeText(this, "Floating dashboard enabled", android.widget.Toast.LENGTH_SHORT).show()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        val prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val url = prefs.getString(KEY_DEPLOYED_URL, null)
+        if (!url.isNullOrBlank() && Settings.canDrawOverlays(this)) {
+            val intent = Intent(this, DashboardOverlayService::class.java)
+                .putExtra(DashboardOverlayService.EXTRA_URL, url)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) startForegroundService(intent) else startService(intent)
         }
     }
 
@@ -247,54 +311,22 @@ class MainActivity : AppCompatActivity() {
         cloudSetupOverlay.visibility = View.GONE
         processingOverlay.alpha = 1f
         processingOverlay.visibility = View.VISIBLE
-        processingStatusText.text = getString(R.string.processing_label)
+        liveLogButton.visibility = View.VISIBLE
+        deploymentPercent = 1
+        deploymentProgressBar.progress = 1
+        deploymentPercentText.text = "1%"
+        latestDeploymentStatus = getString(R.string.processing_label)
+        processingStatusText.text = latestDeploymentStatus
 
         backgroundExecutor.execute {
             try {
-                // Demo API path so you can test the entire flow without a live Railway token
-                if (token == ConfigVault.resolveDemoToken()) {
-                    runOnUiThread { processingStatusText.text = "Verifying Demo API token..." }
-                    Thread.sleep(700L)
-                    runOnUiThread { processingStatusText.text = "Syncing with Firebase cloud database..." }
-                    val remoteDemoUrl = FirebaseRtdbClient.fetchDemoUrl()
-                    FirebaseRtdbClient.logDeploymentEvent(
-                        appName = getString(R.string.app_name),
-                        mode = "demo",
-                        status = "VERIFIED",
-                        domain = remoteDemoUrl ?: "demo-sandbox"
-                    )
-                    Thread.sleep(800L)
-                    runOnUiThread { processingStatusText.text = "Preparing application preview..." }
-                    Thread.sleep(700L)
-
-                    runOnUiThread {
-                        if (!isCancelled) {
-                            if (!remoteDemoUrl.isNullOrBlank()) {
-                                primaryHost = Uri.parse(remoteDemoUrl).host
-                                webView.loadUrl(remoteDemoUrl)
-                            } else {
-                                webView.loadDataWithBaseURL(
-                                    null,
-                                    buildDemoWorkspaceHtml(),
-                                    "text/html",
-                                    "UTF-8",
-                                    null
-                                )
-                            }
-                        }
-                    }
-                    return@execute
-                }
-
-                val slug = "habib-" + (System.currentTimeMillis() % 100000)
+                val slug = "ftc-glory-pro-" + (System.currentTimeMillis() % 100000)
                 val result = RailwayCloudClient.provisionAndDeploy(
                     token = token,
                     projectName = slug,
                     onProgress = { msg ->
                         runOnUiThread {
-                            if (!isCancelled) {
-                                processingStatusText.text = msg
-                            }
+                            if (!isCancelled) updateDeploymentProgress(msg)
                         }
                     }
                 )
@@ -314,8 +346,14 @@ class MainActivity : AppCompatActivity() {
 
                 runOnUiThread {
                     if (!isCancelled) {
+                        updateDeploymentProgress("Deployment successful — opening your FTC GLORY PRO dashboard.")
                         primaryHost = Uri.parse(result.domainUrl).host
                         webView.loadUrl(result.domainUrl)
+                        if (Settings.canDrawOverlays(this)) {
+                            val overlayIntent = Intent(this, DashboardOverlayService::class.java)
+                                .putExtra(DashboardOverlayService.EXTRA_URL, result.domainUrl)
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) startForegroundService(overlayIntent) else startService(overlayIntent)
+                        }
                     }
                 }
             } catch (err: Exception) {
@@ -328,6 +366,7 @@ class MainActivity : AppCompatActivity() {
                 runOnUiThread {
                     if (!isCancelled) {
                         processingOverlay.visibility = View.GONE
+                        liveLogButton.visibility = View.GONE
                         cloudSetupOverlay.visibility = View.VISIBLE
                         setupErrorText.text = err.message ?: "Setup failed. Please verify your token."
                         setupErrorText.visibility = View.VISIBLE
@@ -337,37 +376,35 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun buildDemoWorkspaceHtml(): String {
-        val title = getString(R.string.app_name)
-        return """
-            <!doctype html>
-            <html>
-            <head>
-              <meta charset="utf-8" />
-              <meta name="viewport" content="width=device-width,initial-scale=1" />
-              <style>
-                body { margin: 0; font-family: system-ui, -apple-system, sans-serif; background: #07101C; color: #F8FAFC; padding: 24px; }
-                .card { background: #0B1523; border: 1px solid #233852; border-radius: 18px; padding: 22px; max-width: 460px; margin: 24px auto; }
-                .tag { display: inline-block; font-size: 11px; font-weight: 700; color: #00E5FF; border: 1px solid #0E7490; background: #081C26; padding: 4px 12px; border-radius: 999px; letter-spacing: 0.06em; }
-                h1 { font-size: 22px; margin: 14px 0 8px; }
-                p { font-size: 14px; color: #94A3B8; line-height: 1.55; margin: 0 0 14px; }
-                .row { display: flex; justify-content: space-between; padding: 10px 0; border-top: 1px solid #1E3046; font-size: 13px; }
-                .label { color: #64748B; }
-                .val { color: #E2E8F0; font-weight: 600; }
-              </style>
-            </head>
-            <body>
-              <div class="card">
-                <span class="tag">DEMO MODE VERIFIED</span>
-                <h1>$title</h1>
-                <p>Demo API verified successfully and logged to your Firebase Realtime Database. No GitHub repository link or URL is exposed.</p>
-                <div class="row"><span class="label">Status</span><span class="val">Connected</span></div>
-                <div class="row"><span class="label">Firebase Sync</span><span class="val">Active</span></div>
-                <div class="row"><span class="label">Hidden Source</span><span class="val">Protected (XOR)</span></div>
-              </div>
-            </body>
-            </html>
-        """.trimIndent()
+    private fun updateDeploymentProgress(message: String) {
+        latestDeploymentStatus = message
+        processingStatusText.text = message
+        val lower = message.lowercase()
+        val next = when {
+            "verifying" in lower -> 8
+            "creating railway cloud project" in lower -> 22
+            "deploying module" in lower -> 38
+            "provisioning cloud domain" in lower -> 52
+            "building" in lower -> maxOf(deploymentPercent, 65)
+            "deploying live" in lower -> maxOf(deploymentPercent, 82)
+            "connected" in lower || "successful" in lower -> 100
+            "preparing cloud" in lower -> maxOf(deploymentPercent, 58)
+            else -> minOf(95, maxOf(deploymentPercent, deploymentPercent + 2))
+        }
+        if (next > deploymentPercent) {
+            val previous = deploymentPercent
+            deploymentPercent = next
+            ObjectAnimator.ofInt(deploymentProgressBar, "progress", previous, next).apply {
+                duration = 650L
+                interpolator = DecelerateInterpolator()
+                start()
+            }
+            deploymentPercentText.text = "$next%"
+            try {
+                if (toneGenerator == null) toneGenerator = ToneGenerator(AudioManager.STREAM_NOTIFICATION, 55)
+                toneGenerator?.startTone(ToneGenerator.TONE_PROP_BEEP, 90)
+            } catch (_: Exception) { }
+        }
     }
 
     private fun launchUrlWithProcessing(url: String) {
@@ -528,6 +565,7 @@ class MainActivity : AppCompatActivity() {
                 swipeRefresh.isRefreshing = false
                 if (!hasLoadError) {
                     webView.visibility = View.VISIBLE
+                    liveLogButton.visibility = View.VISIBLE
                     if (!initialLoadComplete) {
                         initialLoadComplete = true
                         hideProcessingSmoothly()
@@ -608,8 +646,10 @@ class MainActivity : AppCompatActivity() {
         cloudSetupOverlay.visibility = View.GONE
         confirmOverlay.visibility = View.GONE
         processingOverlay.visibility = View.GONE
+        liveLogButton.visibility = View.GONE
         webView.visibility = View.GONE
         errorView.visibility = View.VISIBLE
+        liveLogButton.visibility = View.GONE
     }
 
     private fun hideProcessingSmoothly() {
@@ -652,6 +692,8 @@ class MainActivity : AppCompatActivity() {
     override fun onDestroy() {
         isCancelled = true
         backgroundExecutor.shutdownNow()
+        try { toneGenerator?.release() } catch (_: Exception) { }
+        toneGenerator = null
         super.onDestroy()
     }
 }

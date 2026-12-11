@@ -327,6 +327,27 @@
             android:textSize="22sp"
             android:textStyle="bold" />
 
+        <ProgressBar
+            android:id="@+id/deploymentProgressBar"
+            style="?android:attr/progressBarStyleHorizontal"
+            android:layout_width="match_parent"
+            android:layout_height="8dp"
+            android:layout_marginTop="26dp"
+            android:max="100"
+            android:progress="0"
+            android:progressTint="#00E5FF"
+            android:progressBackgroundTint="#233852" />
+
+        <TextView
+            android:id="@+id/deploymentPercentText"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:text="0%"
+            android:textColor="#00E5FF"
+            android:textSize="20sp"
+            android:textStyle="bold" />
+
         <TextView
             android:id="@+id/processingStatusText"
             android:layout_width="wrap_content"
@@ -375,5 +396,20 @@
             android:text="@string/retry_label"
             android:textColor="#05101A" />
     </LinearLayout>
+
+    <androidx.appcompat.widget.AppCompatButton
+        android:id="@+id/liveLogButton"
+        android:layout_width="wrap_content"
+        android:layout_height="42dp"
+        android:layout_gravity="top|end"
+        android:layout_marginTop="38dp"
+        android:layout_marginEnd="14dp"
+        android:background="@drawable/bg_btn_cyan"
+        android:text="@string/live_log_button"
+        android:textAllCaps="false"
+        android:textColor="#05101A"
+        android:textSize="11sp"
+        android:textStyle="bold"
+        android:visibility="gone" />
 
 </FrameLayout>

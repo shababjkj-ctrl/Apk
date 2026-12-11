@@ -1,7 +1,7 @@
-# Habib — Android Cloud WebView APK
+# FTC GLORY PRO — Android Cloud WebView APK
 
-গোপন GitHub সোর্স (APK-তে XOR এনক্রিপ্টেড): `shababjkj-ctrl/Habib`
-প্যাকেজ আইডি: `com.habib.webapp`
+গোপন GitHub সোর্স (APK-তে XOR এনক্রিপ্টেড): `shababjkj-ctrl/FTC GLORY PRO`
+প্যাকেজ আইডি: `com.ftc-glory-pro.webapp`
 মোড: `railway-cloud-setup`
 
 ## কীভাবে কাজ করে (Connect Railway Cloud API ফ্লো)
@@ -15,3 +15,8 @@
 
 ১. এই ZIP ফাইলটি আনজিপ করে আপনার GitHub রিপোজিটরিতে পুশ করুন (`.github/workflows/build-apk.yml` সহ)।
 ২. রিপোজিটরির **Actions** ট্যাবে গিয়ে **Build Android APK** ওয়ার্কফ্লো চালু হলে `app-release-signed.apk` ডাউনলোড করুন।
+
+
+## Floating full website dashboard
+
+After the website deploys, tap **Dashboard Overlay** once and grant Android's **Display over other apps** permission. FTC GLORY PRO then places a draggable FTC bubble over other apps. Tap the bubble to open the complete deployed website in a floating WebView panel; use − to collapse back to the bubble or × to close it. This is a floating website dashboard, not just a log viewer. Android may stop background services under battery restrictions, so allow background activity for reliable availability.

@@ -4,11 +4,11 @@ plugins {
 }
 
 android {
-    namespace = "com.habib.webapp"
+    namespace = "com.ftcglory.pro"
     compileSdk = 34
 
     defaultConfig {
-        applicationId = "com.habib.webapp"
+        applicationId = "com.ftcglory.pro"
         minSdk = 24
         targetSdk = 34
         versionCode = 1
