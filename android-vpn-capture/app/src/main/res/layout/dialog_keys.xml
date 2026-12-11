@@ -1,0 +1,107 @@
+<?xml version="1.0" encoding="utf-8"?>
+<ScrollView
+    xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content">
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="vertical"
+        android:padding="16dp">
+
+        <TextView
+            android:id="@+id/tvKeysStatus"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:background="@drawable/bg_stat_tile"
+            android:fontFamily="monospace"
+            android:padding="10dp"
+            android:text="Waiting for Session / UDP keys..."
+            android:textColor="#CBD5E1"
+            android:textIsSelectable="true"
+            android:textSize="11sp" />
+
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="10dp"
+            android:fontFamily="monospace"
+            android:text="Quick Import session_keys.json (for Lobby TCP)"
+            android:textColor="#22D3EE"
+            android:textSize="11sp"
+            android:textStyle="bold" />
+
+        <EditText
+            android:id="@+id/etSessionJsonPaste"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="6dp"
+            android:fontFamily="monospace"
+            android:gravity="top|start"
+            android:hint="Paste session_keys.json ({key_hex, iv_hex} or {key_b64, iv_b64})"
+            android:inputType="textMultiLine|textNoSuggestions"
+            android:maxLines="4"
+            android:minLines="2"
+            android:textSize="11sp" />
+
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="10dp"
+            android:text="Manual Keys (Hex or Base64)"
+            android:textColor="#94A3B8"
+            android:textSize="12sp" />
+
+        <EditText
+            android:id="@+id/etAesKeyHex"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="6dp"
+            android:fontFamily="monospace"
+            android:hint="Lobby TCP Session Key (32 hex or Base64)"
+            android:inputType="textNoSuggestions"
+            android:textSize="12sp" />
+
+        <EditText
+            android:id="@+id/etAesIvHex"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:fontFamily="monospace"
+            android:hint="Lobby TCP Session IV (32 hex or Base64)"
+            android:inputType="textNoSuggestions"
+            android:textSize="12sp" />
+
+        <EditText
+            android:id="@+id/etTeaKeyHex"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:fontFamily="monospace"
+            android:hint="UDP TEA Key (32 hex chars, optional)"
+            android:inputType="textNoSuggestions"
+            android:textSize="12sp" />
+
+        <EditText
+            android:id="@+id/etUdpMask"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:fontFamily="monospace"
+            android:hint="RUDP Header Layout Mask (5 digits e.g. 01234)"
+            android:inputType="number"
+            android:maxLength="5"
+            android:textSize="12sp" />
+
+        <com.google.android.material.switchmaterial.SwitchMaterial
+            android:id="@+id/switchAutoExtract"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="10dp"
+            android:checked="true"
+            android:text="Auto-detect RUDP XOR + layout &amp; plain Protobuf"
+            android:textSize="12sp" />
+
+    </LinearLayout>
+</ScrollView>
