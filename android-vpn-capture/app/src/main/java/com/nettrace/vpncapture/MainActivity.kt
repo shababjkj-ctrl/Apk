@@ -53,7 +53,11 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import org.json.JSONObject
 import java.io.File
+import java.io.FileOutputStream
+import java.net.HttpURLConnection
+import java.net.URL
 
 class MainActivity : AppCompatActivity() {
 
@@ -67,13 +71,19 @@ class MainActivity : AppCompatActivity() {
     private var isDetailDialogOpen = false
     private var pendingFeedUpdate: List<DecodedPacket>? = null
     private var pendingDownloadFile: File? = null
+    private var pendingInstallApk: File? = null
     private var statusPulseAnim: ObjectAnimator? = null
+
+    private val updaterPrefs by lazy {
+        getSharedPreferences("nettrace_updater", Context.MODE_PRIVATE)
+    }
 
     private enum class FilterMode(val label: String) {
         ALL("All"),
         MOVE("Move"),
         FIRE("Fire"),
         DAMAGE("Damage"),
+        SKILL("Skill"),
         ZONE("Zone"),
         EVENTS("Events"),
         LOBBY("Lobby"),
@@ -149,11 +159,26 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private val unknownSourcesLauncher = registerForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) {
+        val apk = pendingInstallApk
+        pendingInstallApk = null
+        if (apk != null && apk.exists()) {
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O || packageManager.canRequestPackageInstalls()) {
+                launchApkInstaller(apk)
+            } else {
+                Toast.makeText(this, "Enable 'Install unknown apps' to install updates", Toast.LENGTH_LONG).show()
+            }
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         CaptureStore.init(this)
         binding = ActivityMainBinding.inflate(layoutInflater)
         setContentView(binding.root)
+        cleanupOldUpdateFilesOnLaunch()
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
             ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS)
@@ -195,6 +220,7 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
+        binding.btnUpdateApp.setOnClickListener { handleUpdateAppClick() }
         binding.btnOverlay.setOnClickListener { toggleOverlayButton() }
         binding.btnSavedFiles.setOnClickListener { showCaptureFilesDialog() }
         binding.btnDownloadAll.setOnClickListener { showCaptureFilesDialog() }
@@ -251,6 +277,7 @@ class MainActivity : AppCompatActivity() {
                 R.id.chipMove -> FilterMode.MOVE
                 R.id.chipFire -> FilterMode.FIRE
                 R.id.chipDamage -> FilterMode.DAMAGE
+                R.id.chipSkill -> FilterMode.SKILL
                 R.id.chipZone -> FilterMode.ZONE
                 R.id.chipEvents -> FilterMode.EVENTS
                 R.id.chipLobby -> FilterMode.LOBBY
@@ -371,8 +398,8 @@ class MainActivity : AppCompatActivity() {
     private fun updateFilterChipStyles(selectedId: Int) {
         val chips = listOf(
             binding.chipAll, binding.chipMove, binding.chipFire, binding.chipDamage,
-            binding.chipZone, binding.chipEvents, binding.chipLobby, binding.chipControl,
-            binding.chipUdp, binding.chipTcp, binding.chipDecoded
+            binding.chipSkill, binding.chipZone, binding.chipEvents, binding.chipLobby,
+            binding.chipControl, binding.chipUdp, binding.chipTcp, binding.chipDecoded
         )
         for (chip in chips) {
             val active = chip.id == selectedId
@@ -409,6 +436,7 @@ class MainActivity : AppCompatActivity() {
             FilterMode.MOVE -> list.filter { it.category == "MOVE" }
             FilterMode.FIRE -> list.filter { it.category == "FIRE" }
             FilterMode.DAMAGE -> list.filter { it.category == "DAMAGE" }
+            FilterMode.SKILL -> list.filter { it.category == "SKILL" }
             FilterMode.ZONE -> list.filter { it.category == "ZONE" }
             FilterMode.EVENTS -> list.filter { it.category == "GAME_EVENT" }
             FilterMode.LOBBY -> list.filter { it.category == "LOBBY_TCP" }
@@ -743,13 +771,23 @@ class MainActivity : AppCompatActivity() {
             }.toTypedArray()
 
             AlertDialog.Builder(this@MainActivity)
-                .setTitle("Captured Files (Tap to Download)")
+                .setTitle("Captured Files (Tap File to Download / Delete)")
                 .setItems(labels) { _, idx ->
                     val chosen = entries[idx]
                     showSingleFileActionDialog(chosen)
                 }
                 .setPositiveButton("Download All (${entries.size})") { _, _ ->
                     requestDownloadAll()
+                }
+                .setNeutralButton("Delete All") { _, _ ->
+                    lifecycleScope.launch {
+                        val count = withContext(Dispatchers.IO) {
+                            CaptureStore.deleteAllCaptureFiles(this@MainActivity)
+                        }
+                        ProtocolDecoder.resetSessionHints()
+                        pendingFeedUpdate = null
+                        Toast.makeText(this@MainActivity, "Deleted $count capture files", Toast.LENGTH_SHORT).show()
+                    }
                 }
                 .setNegativeButton("Close", null)
                 .show()
@@ -772,8 +810,320 @@ class MainActivity : AppCompatActivity() {
                 }
                 startActivity(Intent.createChooser(i, "Share ${entry.fileName}"))
             }
+            .setNegativeButton("Delete") { _, _ ->
+                lifecycleScope.launch {
+                    withContext(Dispatchers.IO) {
+                        CaptureStore.deleteSingleCaptureFile(this@MainActivity, entry.fileName)
+                    }
+                    Toast.makeText(this@MainActivity, "Deleted ${entry.fileName}", Toast.LENGTH_SHORT).show()
+                    showCaptureFilesDialog()
+                }
+            }
+            .show()
+    }
+
+    private fun cleanupOldUpdateFilesOnLaunch() {
+        lifecycleScope.launch(Dispatchers.IO) {
+            val updatesDir = File(cacheDir, "updates")
+            if (updatesDir.exists()) {
+                updatesDir.listFiles()?.forEach { f ->
+                    if (f.name.endsWith(".apk", ignoreCase = true)) {
+                        f.delete()
+                    }
+                }
+            }
+            val exportsDir = File(cacheDir, "exports")
+            if (exportsDir.exists()) {
+                exportsDir.listFiles()?.forEach { f ->
+                    if (f.name.endsWith(".apk", ignoreCase = true)) {
+                        f.delete()
+                    }
+                }
+            }
+            val prevCode = updaterPrefs.getInt("last_version_code", -1)
+            if (prevCode != -1 && prevCode < BuildConfig.VERSION_CODE) {
+                updaterPrefs.edit().putInt("last_version_code", BuildConfig.VERSION_CODE).apply()
+                withContext(Dispatchers.Main) {
+                    Toast.makeText(
+                        this@MainActivity,
+                        "Updated to v${BuildConfig.VERSION_NAME} · Permissions preserved",
+                        Toast.LENGTH_LONG
+                    ).show()
+                }
+            } else if (prevCode == -1) {
+                updaterPrefs.edit().putInt("last_version_code", BuildConfig.VERSION_CODE).apply()
+            }
+        }
+    }
+
+    private fun normalizeGithubRepo(raw: String): String? {
+        var s = raw.trim()
+            .removePrefix("https://github.com/")
+            .removePrefix("http://github.com/")
+            .removePrefix("github.com/")
+            .removeSuffix(".git")
+            .trim('/')
+        val parts = s.split("/").filter { it.isNotBlank() }
+        return if (parts.size >= 2) "${parts[0]}/${parts[1]}" else null
+    }
+
+    private fun handleUpdateAppClick() {
+        val savedRepo = updaterPrefs.getString("github_repo", null)
+        if (savedRepo.isNullOrBlank()) {
+            showGithubRepoInputDialog()
+        } else {
+            checkGithubUpdate(savedRepo)
+        }
+    }
+
+    private fun showGithubRepoInputDialog() {
+        val current = updaterPrefs.getString("github_repo", "").orEmpty()
+        val input = EditText(this).apply {
+            hint = "username/repo (or full GitHub URL)"
+            setText(current)
+            setSingleLine(true)
+        }
+        AlertDialog.Builder(this)
+            .setTitle("GitHub Repo for 1-Click Update")
+            .setMessage("Current: v${BuildConfig.VERSION_NAME} (build ${BuildConfig.VERSION_CODE})\n\nEnter your GitHub repository where Actions builds NetTrace-VPN.apk:")
+            .setView(input)
+            .setPositiveButton("Check Update") { _, _ ->
+                val normalized = normalizeGithubRepo(input.text.toString())
+                if (normalized == null) {
+                    Toast.makeText(this, "Invalid format. Use username/repo", Toast.LENGTH_SHORT).show()
+                } else {
+                    updaterPrefs.edit().putString("github_repo", normalized).apply()
+                    checkGithubUpdate(normalized)
+                }
+            }
             .setNegativeButton("Cancel", null)
             .show()
+    }
+
+    private fun checkGithubUpdate(repo: String) {
+        val checkingDialog = AlertDialog.Builder(this)
+            .setTitle("Checking GitHub ($repo)")
+            .setMessage("Contacting GitHub Releases for latest NetTrace-VPN.apk...\nCurrent: v${BuildConfig.VERSION_NAME} (#${BuildConfig.VERSION_CODE})")
+            .setNeutralButton("Change Repo") { d, _ ->
+                d.dismiss()
+                showGithubRepoInputDialog()
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+
+        lifecycleScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                fetchLatestGithubRelease(repo)
+            }
+            if (!checkingDialog.isShowing) return@launch
+            checkingDialog.dismiss()
+
+            result.onSuccess { rel ->
+                val isNewer = rel.remoteBuild > BuildConfig.VERSION_CODE
+                val statusLine = if (isNewer) {
+                    "New update available!"
+                } else {
+                    "You are already on the latest version (or reinstall anyway)."
+                }
+                AlertDialog.Builder(this@MainActivity)
+                    .setTitle(rel.title)
+                    .setMessage(
+                        "$statusLine\n\n" +
+                            "Installed: v${BuildConfig.VERSION_NAME} (#${BuildConfig.VERSION_CODE})\n" +
+                            "GitHub: ${rel.title} (${rel.sizeMb})\n\n" +
+                            "Note: Updating in-place keeps Overlay, VPN & saved configs, and deletes old temp APK files automatically."
+                    )
+                    .setPositiveButton(if (isNewer) "Update Now" else "Reinstall APK") { _, _ ->
+                        downloadAndInstallApk(rel.downloadUrl)
+                    }
+                    .setNeutralButton("Change Repo") { _, _ ->
+                        showGithubRepoInputDialog()
+                    }
+                    .setNegativeButton("Close", null)
+                    .show()
+            }.onFailure { err ->
+                AlertDialog.Builder(this@MainActivity)
+                    .setTitle("Update Check Failed")
+                    .setMessage(
+                        "Repo: $repo\nError: ${err.message}\n\n" +
+                            "Make sure the GitHub repository is public and 'Build Android VPN APK' workflow has published the 'latest' release."
+                    )
+                    .setPositiveButton("Change Repo") { _, _ ->
+                        showGithubRepoInputDialog()
+                    }
+                    .setNegativeButton("Close", null)
+                    .show()
+            }
+        }
+    }
+
+    private data class ReleaseInfo(
+        val title: String,
+        val downloadUrl: String,
+        val remoteBuild: Int,
+        val sizeMb: String
+    )
+
+    private fun fetchLatestGithubRelease(repo: String): Result<ReleaseInfo> {
+        return try {
+            val conn = (URL("https://api.github.com/repos/$repo/releases/latest").openConnection() as HttpURLConnection).apply {
+                connectTimeout = 10000
+                readTimeout = 10000
+                setRequestProperty("Accept", "application/vnd.github+json")
+                setRequestProperty("User-Agent", "NetTraceVPN-Updater")
+            }
+            val code = conn.responseCode
+            val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+            val bodyText = stream?.bufferedReader()?.use { it.readText() }.orEmpty()
+            conn.disconnect()
+            if (code !in 200..299) {
+                val msg = runCatching { JSONObject(bodyText).optString("message") }.getOrNull().orEmpty()
+                return Result.failure(IllegalStateException("HTTP $code ${msg.ifBlank { "No release found" }}"))
+            }
+            val obj = JSONObject(bodyText)
+            val assets = obj.optJSONArray("assets")
+            var apkAsset: JSONObject? = null
+            if (assets != null) {
+                for (i in 0 until assets.length()) {
+                    val a = assets.optJSONObject(i) ?: continue
+                    val name = a.optString("name", "")
+                    if (name.endsWith(".apk", ignoreCase = true)) {
+                        apkAsset = a
+                        if (name.equals("NetTrace-VPN.apk", ignoreCase = true)) break
+                    }
+                }
+            }
+            if (apkAsset == null) {
+                return Result.failure(IllegalStateException("No .apk file attached to latest release"))
+            }
+            val title = obj.optString("name", obj.optString("tag_name", "Latest"))
+            val body = obj.optString("body", "")
+            val remoteBuild = Regex("""1\.0\.(\d+)""").find(title)?.groupValues?.getOrNull(1)?.toIntOrNull()
+                ?: Regex("""#(\d+)""").find(body)?.groupValues?.getOrNull(1)?.toIntOrNull()
+                ?: 0
+            val sizeBytes = apkAsset.optLong("size", 0L)
+            val sizeMb = if (sizeBytes > 0L) "%.2f MB".format(sizeBytes / (1024.0 * 1024.0)) else "APK"
+            Result.success(
+                ReleaseInfo(
+                    title = title,
+                    downloadUrl = apkAsset.getString("browser_download_url"),
+                    remoteBuild = remoteBuild,
+                    sizeMb = sizeMb
+                )
+            )
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    private fun downloadAndInstallApk(downloadUrl: String) {
+        val statusTv = TextView(this).apply {
+            text = "Preparing download & clearing old update files..."
+            setPadding(48, 28, 48, 20)
+            setTextColor(Color.parseColor("#E2E8F0"))
+            textSize = 13f
+        }
+        val dlg = AlertDialog.Builder(this)
+            .setTitle("Downloading Update")
+            .setView(statusTv)
+            .setCancelable(false)
+            .show()
+
+        lifecycleScope.launch {
+            val res = withContext(Dispatchers.IO) {
+                try {
+                    val dir = File(cacheDir, "updates").apply { mkdirs() }
+                    dir.listFiles()?.forEach { it.delete() }
+                    val outFile = File(dir, "NetTrace-VPN-update.apk")
+
+                    var currentUrl = downloadUrl
+                    var conn: HttpURLConnection? = null
+                    for (hop in 0 until 5) {
+                        val c = (URL(currentUrl).openConnection() as HttpURLConnection).apply {
+                            instanceFollowRedirects = false
+                            connectTimeout = 15000
+                            readTimeout = 30000
+                            setRequestProperty("User-Agent", "NetTraceVPN-Updater")
+                        }
+                        val status = c.responseCode
+                        if (status in 300..399) {
+                            val next = c.getHeaderField("Location")
+                            c.disconnect()
+                            if (next.isNullOrBlank()) throw IllegalStateException("Redirect missing location")
+                            currentUrl = next
+                            continue
+                        }
+                        conn = c
+                        break
+                    }
+                    val activeConn = conn ?: throw IllegalStateException("Too many redirects")
+                    if (activeConn.responseCode !in 200..299) {
+                        val rc = activeConn.responseCode
+                        activeConn.disconnect()
+                        throw IllegalStateException("Download HTTP $rc")
+                    }
+                    val total = activeConn.contentLengthLong.coerceAtLeast(1L)
+                    activeConn.inputStream.use { inp ->
+                        FileOutputStream(outFile).use { out ->
+                            val buf = ByteArray(16 * 1024)
+                            var readSum = 0L
+                            var lastUiMs = 0L
+                            while (true) {
+                                val n = inp.read(buf)
+                                if (n <= 0) break
+                                out.write(buf, 0, n)
+                                readSum += n
+                                val now = System.currentTimeMillis()
+                                if (now - lastUiMs > 180L) {
+                                    lastUiMs = now
+                                    val pct = ((readSum * 100) / total).toInt().coerceIn(0, 100)
+                                    val mb = readSum / (1024.0 * 1024.0)
+                                    withContext(Dispatchers.Main) {
+                                        if (dlg.isShowing) {
+                                            statusTv.text = "Downloading NetTrace-VPN.apk... $pct% (%.2f MB)".format(mb)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    activeConn.disconnect()
+                    Result.success(outFile)
+                } catch (e: Exception) {
+                    Result.failure(e)
+                }
+            }
+            if (dlg.isShowing) dlg.dismiss()
+
+            res.onSuccess { apkFile ->
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !packageManager.canRequestPackageInstalls()) {
+                    pendingInstallApk = apkFile
+                    Toast.makeText(
+                        this@MainActivity,
+                        "Allow 'Install unknown apps' once for 1-click updates",
+                        Toast.LENGTH_LONG
+                    ).show()
+                    val permIntent = Intent(
+                        Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                        Uri.parse("package:$packageName")
+                    )
+                    unknownSourcesLauncher.launch(permIntent)
+                } else {
+                    launchApkInstaller(apkFile)
+                }
+            }.onFailure { err ->
+                Toast.makeText(this@MainActivity, "Download failed: ${err.message}", Toast.LENGTH_LONG).show()
+            }
+        }
+    }
+
+    private fun launchApkInstaller(apkFile: File) {
+        val uri = FileProvider.getUriForFile(this, "${packageName}.fileprovider", apkFile)
+        val intent = Intent(Intent.ACTION_VIEW).apply {
+            setDataAndType(uri, "application/vnd.android.package-archive")
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        startActivity(intent)
     }
 
     private fun requestDownloadSingle(file: File) {
@@ -906,13 +1256,14 @@ class MainActivity : AppCompatActivity() {
             "MOVE (Movement / Joystick)",
             "FIRE (Shoot / Weapon Action)",
             "DAMAGE (HP Loss / Hit)",
+            "SKILL (Character Skill / Ability)",
             "SAFEZONE (Zone / Circle State)",
             "LOOT (Item / Pickup)",
             "EMOTE (Emote / Social)",
             "Custom Label...",
             "Clear Custom Label"
         )
-        val tags = arrayOf("MOVE", "FIRE", "DAMAGE", "SAFEZONE", "LOOT", "EMOTE")
+        val tags = arrayOf("MOVE", "FIRE", "DAMAGE", "SKILL", "SAFEZONE", "LOOT", "EMOTE")
 
         AlertDialog.Builder(this)
             .setTitle("Pin Label for CMD $cmd")
@@ -922,7 +1273,7 @@ class MainActivity : AppCompatActivity() {
                         CaptureStore.setCmdLabel(this, cmd, tags[which])
                         Toast.makeText(this, "CMD $cmd tagged as ${tags[which]}", Toast.LENGTH_SHORT).show()
                     }
-                    which == 6 -> {
+                    which == 7 -> {
                         val input = EditText(this).apply {
                             hint = "e.g. RELOAD, GLOO_WALL, REVIVE"
                         }
@@ -938,7 +1289,7 @@ class MainActivity : AppCompatActivity() {
                             .setNegativeButton("Cancel", null)
                             .show()
                     }
-                    which == 7 -> {
+                    which == 8 -> {
                         CaptureStore.removeCmdLabel(this, cmd)
                         Toast.makeText(this, "Custom label cleared for CMD $cmd", Toast.LENGTH_SHORT).show()
                     }
@@ -1021,6 +1372,7 @@ class MainActivity : AppCompatActivity() {
                     hasIdentity -> "#EC4899"
                     item.category == "FIRE" -> "#F97316"
                     item.category == "DAMAGE" -> "#EF4444"
+                    item.category == "SKILL" -> "#E879F9"
                     item.category == "ZONE" -> "#A855F7"
                     item.category == "LOBBY_TCP" -> "#22D3EE"
                     else -> if (item.protocol == ProtocolType.UDP) "#10B981" else "#38BDF8"

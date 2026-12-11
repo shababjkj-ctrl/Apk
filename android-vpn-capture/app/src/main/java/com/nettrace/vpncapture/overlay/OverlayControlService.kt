@@ -71,6 +71,7 @@ class OverlayControlService : Service() {
                 tag == "MOVE" || tag == "C2S_MOVE?" || tag.startsWith("S2C_SYNC") -> "#064E3B" to "#6EE7B7"
                 tag == "FIRE" || tag == "C2S_ACT" || tag.startsWith("C2S_") -> "#7C2D12" to "#FDBA74"
                 tag == "DAMAGE" || tag.startsWith("DMG") -> "#7F1D1D" to "#FCA5A5"
+                tag == "SKILL" || tag.startsWith("SKILL_") || tag == "ABILITY" -> "#581C87" to "#F0ABFC"
                 tag == "SESSION_KEY" -> "#065F46" to "#FDE047"
                 tag == "TLS_HTTPS" -> "#334155" to "#FCD34D"
                 tag == "SAFEZONE" || tag == "ZONE" || tag.startsWith("ZONE_") ||
@@ -161,7 +162,7 @@ class OverlayControlService : Service() {
         }
     }
 
-    private enum class OvFilter { ALL, MOVE, FIRE, DAMAGE, ZONE, EVENTS, LOBBY, CONTROL, UDP, TCP, DECODED }
+    private enum class OvFilter { ALL, MOVE, FIRE, DAMAGE, SKILL, ZONE, EVENTS, LOBBY, CONTROL, UDP, TCP, DECODED }
 
     private var windowManager: WindowManager? = null
     private var overlayView: View? = null
@@ -185,6 +186,7 @@ class OverlayControlService : Service() {
     private var tabMove: TextView? = null
     private var tabFire: TextView? = null
     private var tabDmg: TextView? = null
+    private var tabSkill: TextView? = null
     private var tabZone: TextView? = null
     private var tabEvt: TextView? = null
     private var tabLobby: TextView? = null
@@ -281,6 +283,7 @@ class OverlayControlService : Service() {
         tabMove = view.findViewById(R.id.tabOvMove)
         tabFire = view.findViewById(R.id.tabOvFire)
         tabDmg = view.findViewById(R.id.tabOvDmg)
+        tabSkill = view.findViewById(R.id.tabOvSkill)
         tabZone = view.findViewById(R.id.tabOvZone)
         tabEvt = view.findViewById(R.id.tabOvEvt)
         tabLobby = view.findViewById(R.id.tabOvLobby)
@@ -380,6 +383,7 @@ class OverlayControlService : Service() {
         view.findViewById<View>(R.id.btnOvTagMove).setOnClickListener { quickTagSelected("MOVE") }
         view.findViewById<View>(R.id.btnOvTagFire).setOnClickListener { quickTagSelected("FIRE") }
         view.findViewById<View>(R.id.btnOvTagDmg).setOnClickListener { quickTagSelected("DAMAGE") }
+        view.findViewById<View>(R.id.btnOvTagSkill).setOnClickListener { quickTagSelected("SKILL") }
         view.findViewById<View>(R.id.btnOvTagZone).setOnClickListener { quickTagSelected("SAFEZONE") }
         view.findViewById<View>(R.id.btnOvTagReset).setOnClickListener {
             val cmd = selectedPacket?.udpHeader?.cmd ?: return@setOnClickListener
@@ -407,6 +411,7 @@ class OverlayControlService : Service() {
         tabMove?.setOnClickListener { setFilter(OvFilter.MOVE) }
         tabFire?.setOnClickListener { setFilter(OvFilter.FIRE) }
         tabDmg?.setOnClickListener { setFilter(OvFilter.DAMAGE) }
+        tabSkill?.setOnClickListener { setFilter(OvFilter.SKILL) }
         tabZone?.setOnClickListener { setFilter(OvFilter.ZONE) }
         tabEvt?.setOnClickListener { setFilter(OvFilter.EVENTS) }
         tabLobby?.setOnClickListener { setFilter(OvFilter.LOBBY) }
@@ -486,6 +491,7 @@ class OverlayControlService : Service() {
         styleTab(tabMove, filter == OvFilter.MOVE, "#6EE7B7")
         styleTab(tabFire, filter == OvFilter.FIRE, "#FDBA74")
         styleTab(tabDmg, filter == OvFilter.DAMAGE, "#FCA5A5")
+        styleTab(tabSkill, filter == OvFilter.SKILL, "#F0ABFC")
         styleTab(tabZone, filter == OvFilter.ZONE, "#DDD6FE")
         styleTab(tabEvt, filter == OvFilter.EVENTS, "#93C5FD")
         styleTab(tabLobby, filter == OvFilter.LOBBY, "#7DD3FC")
@@ -613,6 +619,7 @@ class OverlayControlService : Service() {
             OvFilter.MOVE -> feed.filter { it.category == "MOVE" }
             OvFilter.FIRE -> feed.filter { it.category == "FIRE" }
             OvFilter.DAMAGE -> feed.filter { it.category == "DAMAGE" }
+            OvFilter.SKILL -> feed.filter { it.category == "SKILL" }
             OvFilter.ZONE -> feed.filter { it.category == "ZONE" }
             OvFilter.EVENTS -> feed.filter { it.category == "GAME_EVENT" }
             OvFilter.LOBBY -> feed.filter { it.category == "LOBBY_TCP" }
@@ -839,6 +846,7 @@ class OverlayControlService : Service() {
                     hasIdentity -> "#EC4899"
                     item.category == "FIRE" -> "#F97316"
                     item.category == "DAMAGE" -> "#EF4444"
+                    item.category == "SKILL" -> "#E879F9"
                     item.category == "ZONE" -> "#A855F7"
                     item.category == "LOBBY_TCP" -> "#22D3EE"
                     else -> if (item.protocol == ProtocolType.UDP) "#10B981" else "#38BDF8"

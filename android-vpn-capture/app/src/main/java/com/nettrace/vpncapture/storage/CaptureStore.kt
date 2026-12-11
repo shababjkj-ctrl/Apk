@@ -125,6 +125,7 @@ object CaptureStore {
         val tag = actionTag.uppercase(Locale.US)
         return when {
             tag == "DAMAGE" || tag.startsWith("DMG") -> "DAMAGE"
+            tag == "SKILL" || tag.startsWith("SKILL_") || tag == "ABILITY" -> "SKILL"
             tag == "SAFEZONE" || tag == "ZONE" || tag.startsWith("ZONE_") ||
                 tag == "WORLD_SYNC" || tag == "SERVER_STATE" || tag == "BULK_SYNC" -> "ZONE"
             tag == "MOVE" || tag == "C2S_MOVE?" || tag == "S2C_SYNC" || tag == "C2S_STRM" -> "MOVE"
@@ -714,6 +715,99 @@ object CaptureStore {
         return saved
     }
 
+    fun deleteSingleCaptureFile(context: Context, fileName: String): Boolean {
+        init(context)
+        val dir = synchronized(lock) { captureDir } ?: return false
+        synchronized(lock) {
+            when (fileName) {
+                "Udp_PaCkets.json" -> {
+                    clearJsonArray(udpRawJson)
+                    packets.removeAll { it.protocol == ProtocolType.UDP }
+                }
+                "Tcp_PaCket.json" -> {
+                    clearJsonArray(tcpRawJson)
+                    packets.removeAll { it.protocol == ProtocolType.TCP }
+                }
+                "Udp_DeCoded_DaTa.json" -> clearJsonArray(udpDecodedJson)
+                "Tcp_DeCoded_DaTa.json" -> clearJsonArray(tcpDecodedJson)
+                "UdpxKey.json" -> {
+                    clearJsonArray(udpKeysJson)
+                    udpKeyCount.value = 0
+                }
+                "session_keys.json" -> {
+                    clearJsonArray(sessionKeysJson)
+                    sessionKeyCount.value = 0
+                }
+                "Packet_Categories.json" -> {
+                    clearJsonArray(udpRawJson)
+                    clearJsonArray(tcpRawJson)
+                    clearJsonArray(udpDecodedJson)
+                    clearJsonArray(tcpDecodedJson)
+                    packets.clear()
+                }
+            }
+            _stats.value = CaptureStats(
+                tcpCount = tcpRawJson.length().toLong(),
+                udpCount = udpRawJson.length().toLong(),
+                decodedCount = (tcpDecodedJson.length() + udpDecodedJson.length()).toLong(),
+                totalBytes = _stats.value.totalBytes
+            )
+            _packetFeed.value = packets.toList()
+            dirty = true
+        }
+        flushToDisk()
+        val internal = File(dir, fileName)
+        if (internal.exists() && fileName == "Packet_Categories.json") {
+            writeAtomicText(internal, buildCategoriesJsonLockedSafe())
+        }
+        deleteFromDownloads(context, fileName)
+        return true
+    }
+
+    fun deleteAllCaptureFiles(context: Context): Int {
+        val entries = getCaptureFiles(context)
+        clear()
+        for (entry in entries) {
+            deleteFromDownloads(context, entry.fileName)
+        }
+        return entries.size
+    }
+
+    private fun buildCategoriesJsonLockedSafe(): String = synchronized(lock) {
+        buildCategoriesJsonLocked()
+    }
+
+    private fun deleteFromDownloads(context: Context, displayName: String) {
+        val subFolder = "NetTraceVPN"
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            findExistingDownloadUri(context, displayName, subFolder)?.let { uri ->
+                try {
+                    context.contentResolver.delete(uri, null, null)
+                } catch (_: Exception) {
+                }
+            }
+            try {
+                context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS)?.let { extDir ->
+                    File(File(extDir, subFolder), displayName).delete()
+                }
+            } catch (_: Exception) {
+            }
+        } else {
+            try {
+                @Suppress("DEPRECATION")
+                val dlFile = File(
+                    File(
+                        Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
+                        subFolder
+                    ),
+                    displayName
+                )
+                if (dlFile.exists()) dlFile.delete()
+            } catch (_: Exception) {
+            }
+        }
+    }
+
     private fun findExistingDownloadUri(context: Context, displayName: String, subFolder: String): Uri? {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return null
         val projection = arrayOf(MediaStore.Downloads._ID)
@@ -780,6 +874,7 @@ object CaptureStore {
             "MOVE",
             "FIRE",
             "DAMAGE",
+            "SKILL",
             "GAME_EVENT",
             "LOBBY_TCP",
             "MATCH_CONTROL",

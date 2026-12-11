@@ -16,9 +16,9 @@
         android:letterSpacing="0.06"
         android:text="NETTRACE // HUD"
         android:textColor="#F8FAFC"
-        android:textSize="18sp"
+        android:textSize="17sp"
         android:textStyle="bold"
-        app:layout_constraintEnd_toStartOf="@id/btnSavedFiles"
+        app:layout_constraintEnd_toStartOf="@id/btnUpdateApp"
         app:layout_constraintStart_toStartOf="parent"
         app:layout_constraintTop_toTopOf="parent" />
 
@@ -32,9 +32,28 @@
         android:text="PASSIVE VPN TELEMETRY · FREE FIRE"
         android:textColor="#22D3EE"
         android:textSize="10sp"
-        app:layout_constraintEnd_toStartOf="@id/btnSavedFiles"
+        app:layout_constraintEnd_toStartOf="@id/btnUpdateApp"
         app:layout_constraintStart_toStartOf="parent"
         app:layout_constraintTop_toBottomOf="@id/tvTitle" />
+
+    <TextView
+        android:id="@+id/btnUpdateApp"
+        android:layout_width="wrap_content"
+        android:layout_height="34dp"
+        android:layout_marginEnd="6dp"
+        android:background="@drawable/bg_cyber_outline"
+        android:clickable="true"
+        android:focusable="true"
+        android:fontFamily="monospace"
+        android:gravity="center"
+        android:paddingStart="9dp"
+        android:paddingEnd="9dp"
+        android:text="UPD"
+        android:textColor="#C084FC"
+        android:textSize="11sp"
+        android:textStyle="bold"
+        app:layout_constraintEnd_toStartOf="@id/btnSavedFiles"
+        app:layout_constraintTop_toTopOf="parent" />
 
     <TextView
         android:id="@+id/btnSavedFiles"
@@ -46,8 +65,8 @@
         android:focusable="true"
         android:fontFamily="monospace"
         android:gravity="center"
-        android:paddingStart="11dp"
-        android:paddingEnd="11dp"
+        android:paddingStart="9dp"
+        android:paddingEnd="9dp"
         android:text="FILES"
         android:textColor="#34D399"
         android:textSize="11sp"
@@ -64,8 +83,8 @@
         android:focusable="true"
         android:fontFamily="monospace"
         android:gravity="center"
-        android:paddingStart="11dp"
-        android:paddingEnd="11dp"
+        android:paddingStart="9dp"
+        android:paddingEnd="9dp"
         android:text="KEYS"
         android:textColor="#E2E8F0"
         android:textSize="11sp"
@@ -425,6 +444,19 @@
                     android:layout_width="wrap_content"
                     android:layout_height="34dp"
                     android:text="Damage"
+                    android:textSize="11sp"
+                    app:checkedIconVisible="false"
+                    app:chipBackgroundColor="#060D1A"
+                    app:chipCornerRadius="8dp"
+                    app:chipStrokeColor="#162C4A"
+                    app:chipStrokeWidth="1dp" />
+
+                <com.google.android.material.chip.Chip
+                    android:id="@+id/chipSkill"
+                    style="@style/Widget.Material3.Chip.Filter"
+                    android:layout_width="wrap_content"
+                    android:layout_height="34dp"
+                    android:text="Skill"
                     android:textSize="11sp"
                     app:checkedIconVisible="false"
                     app:chipBackgroundColor="#060D1A"

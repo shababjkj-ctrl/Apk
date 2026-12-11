@@ -110,6 +110,9 @@ object ProtocolDecoder {
     @Volatile
     private var lastC2sActionMs: Long = 0L
 
+    @Volatile
+    private var lastC2sSkillMs: Long = 0L
+
     fun updateConfig(newConfig: DecoderConfig) {
         config = newConfig
         if (newConfig.teaKeyHex.isNotBlank()) {
@@ -137,6 +140,7 @@ object ProtocolDecoder {
         discoveredSessionIv = null
         confirmedBruteKey = null
         lastC2sActionMs = 0L
+        lastC2sSkillMs = 0L
         cadenceMap.clear()
         tcpFlows.clear()
         synchronized(bruteVotes) { bruteVotes.clear() }
@@ -871,6 +875,7 @@ object ProtocolDecoder {
         var nestedCount = 0
         var hasUidField = false
         var smallCombatVarints = 0
+        var skillIdVarints = 0
         fun inspectProto(fields: List<ProtoField>) {
             for (f in fields) {
                 when (f.wireType) {
@@ -878,6 +883,7 @@ object ProtocolDecoder {
                         val v = f.value.toLongOrNull()
                         if (v != null) {
                             if (v in 10_000_000L..99_999_999_999L) hasUidField = true
+                            else if (v in 1000L..999_999L) skillIdVarints++
                             else if (v in 1L..500L) smallCombatVarints++
                         }
                     }
@@ -919,6 +925,13 @@ object ProtocolDecoder {
             }
             if (reliable && payloadLen in 20..185) {
                 lastC2sActionMs = timestampMs
+                val looksLikeSkill = (skillIdVarints >= 1 && intervalMs >= 700.0) ||
+                    (intervalMs >= 1100.0 && payloadLen >= 42) ||
+                    (count <= 2 && payloadLen >= 48)
+                if (looksLikeSkill) {
+                    lastC2sSkillMs = timestampMs
+                    return Classification("SKILL_ACT?", "Character skill/ability trigger (CMD ${hdr.cmd}, ${payloadLen}B)", "auto_analysis")
+                }
                 return Classification("C2S_ACT", "Reliable C2S shot/action (CMD ${hdr.cmd}, order=${hdr.orderId ?: "-"})", "auto_analysis")
             }
             if ((count >= 5 && intervalMs < 200.0 && !reliable && avgLen in 18.0..135.0) ||
@@ -934,12 +947,21 @@ object ProtocolDecoder {
             return Classification("C2S_IN", "C2S gameplay packet (CMD ${hdr.cmd}, ${payloadLen}B)", "auto_analysis")
         } else {
             val withinCombatWindow = (timestampMs - lastC2sActionMs) in 0L..750L
+            val withinSkillWindow = (timestampMs - lastC2sSkillMs) in 0L..650L
 
             if ((floatLikeCount >= 2 && intervalMs >= 950.0 && payloadLen >= 48) ||
                 (payloadLen >= 130 && intervalMs >= 1400.0 && !reliable) ||
                 (tree.size >= 4 && intervalMs >= 1400.0 && payloadLen >= 110)
             ) {
                 return Classification("ZONE_SYNC?", "Periodic S2C zone/world update (CMD ${hdr.cmd}, ${payloadLen}B)", "auto_analysis")
+            }
+            if (withinSkillWindow && payloadLen in 22..210 && (
+                    skillIdVarints >= 1 ||
+                    (floatLikeCount >= 2 && reliable) ||
+                    (reliable && payloadLen >= 44 && smallCombatVarints == 0)
+                )
+            ) {
+                return Classification("SKILL_FX?", "Character skill effect/buff sync (CMD ${hdr.cmd}, ${payloadLen}B)", "auto_analysis")
             }
             if (payloadLen in 18..220 && (
                     (hasUidField && smallCombatVarints >= 1) ||

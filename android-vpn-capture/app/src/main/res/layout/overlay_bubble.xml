@@ -269,6 +269,21 @@
                     <Space android:layout_width="4dp" android:layout_height="1dp" />
 
                     <TextView
+                        android:id="@+id/tabOvSkill"
+                        android:layout_width="wrap_content"
+                        android:layout_height="26dp"
+                        android:background="@drawable/bg_tab_unselected"
+                        android:fontFamily="monospace"
+                        android:gravity="center"
+                        android:paddingStart="8dp"
+                        android:paddingEnd="8dp"
+                        android:text="SKILL"
+                        android:textColor="#94A3B8"
+                        android:textSize="9sp" />
+
+                    <Space android:layout_width="4dp" android:layout_height="1dp" />
+
+                    <TextView
                         android:id="@+id/tabOvZone"
                         android:layout_width="wrap_content"
                         android:layout_height="26dp"
@@ -503,6 +518,20 @@
                     android:gravity="center"
                     android:text="DMG"
                     android:textColor="#FCA5A5"
+                    android:textSize="9sp"
+                    android:textStyle="bold" />
+
+                <TextView
+                    android:id="@+id/btnOvTagSkill"
+                    android:layout_width="0dp"
+                    android:layout_height="24dp"
+                    android:layout_marginStart="3dp"
+                    android:layout_weight="1"
+                    android:background="@drawable/bg_tab_unselected"
+                    android:fontFamily="monospace"
+                    android:gravity="center"
+                    android:text="SKILL"
+                    android:textColor="#F0ABFC"
                     android:textSize="9sp"
                     android:textStyle="bold" />
 

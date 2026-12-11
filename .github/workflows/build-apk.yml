@@ -10,6 +10,9 @@ on:
     branches: [ main, master ]
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
   build-apk:
     runs-on: ubuntu-latest
@@ -29,20 +32,67 @@ jobs:
         with:
           gradle-version: '8.7'
 
-      - name: Build Debug & Release APKs
-        working-directory: android-vpn-capture
-        run: gradle assembleDebug assembleRelease --no-daemon
+      - name: Cache Persistent Signing Keystore
+        uses: actions/cache@v4
+        with:
+          path: ~/.android/nettrace-release.jks
+          key: nettrace-release-jks-${{ github.repository_id }}-v1
+          restore-keys: |
+            nettrace-release-jks-${{ github.repository_id }}-
 
-      - name: Upload Debug APK (Installable)
+      - name: Ensure Persistent Keystore (Keeps Overlay & VPN Permissions on Update)
+        env:
+          KEYSTORE_B64: ${{ secrets.NETTRACE_KEYSTORE_B64 }}
+        run: |
+          mkdir -p ~/.android
+          if [ -n "$KEYSTORE_B64" ]; then
+            echo "$KEYSTORE_B64" | base64 -d > ~/.android/nettrace-release.jks
+            echo "Restored signing keystore from secret"
+          elif [ ! -f ~/.android/nettrace-release.jks ]; then
+            keytool -genkeypair -v \
+              -keystore ~/.android/nettrace-release.jks \
+              -storetype PKCS12 \
+              -alias nettrace \
+              -keyalg RSA -keysize 2048 -validity 10000 \
+              -storepass nettracepass -keypass nettracepass \
+              -dname "CN=NetTrace, OU=HUD, O=NetTrace, L=Local, ST=NA, C=US"
+            echo "Generated persistent signing keystore"
+          else
+            echo "Reusing cached persistent signing keystore"
+          fi
+
+      - name: Build Single Signed Release APK
+        working-directory: android-vpn-capture
+        env:
+          NETTRACE_KEYSTORE_PATH: ${{ env.HOME }}/.android/nettrace-release.jks
+          NETTRACE_KEYSTORE_PASS: nettracepass
+          NETTRACE_KEY_ALIAS: nettrace
+          NETTRACE_KEY_PASS: nettracepass
+        run: |
+          gradle assembleRelease -PversionCode=${{ github.run_number }} -PversionName=1.0.${{ github.run_number }} --no-daemon
+          cp app/build/outputs/apk/release/app-release.apk app/build/outputs/apk/release/NetTrace-VPN.apk
+
+      - name: Upload Single APK Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: nettrace-vpn-debug-apk
-          path: android-vpn-capture/app/build/outputs/apk/debug/*.apk
+          name: nettrace-vpn-apk
+          path: android-vpn-capture/app/build/outputs/apk/release/NetTrace-VPN.apk
           if-no-files-found: error
 
-      - name: Upload Release APK (Unsigned)
-        uses: actions/upload-artifact@v4
+      - name: Point 'latest' Tag to Current Commit
+        if: github.event_name != 'pull_request'
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git tag -f latest
+          git push -f origin latest
+
+      - name: Publish Latest GitHub Release (For In-App Update)
+        if: github.event_name != 'pull_request'
+        uses: softprops/action-gh-release@v2
         with:
-          name: nettrace-vpn-release-apk
-          path: android-vpn-capture/app/build/outputs/apk/release/*.apk
-          if-no-files-found: warn
+          tag_name: latest
+          name: NetTrace VPN v1.0.${{ github.run_number }}
+          body: Automated build #${{ github.run_number }} (in-place update keeps Overlay & VPN permissions).
+          make_latest: true
+          files: android-vpn-capture/app/build/outputs/apk/release/NetTrace-VPN.apk

@@ -3,6 +3,9 @@ plugins {
     id("org.jetbrains.kotlin.android")
 }
 
+val propVersionCode = (project.findProperty("versionCode") as String?)?.toIntOrNull() ?: 1
+val propVersionName = (project.findProperty("versionName") as String?) ?: "1.0.0"
+
 android {
     namespace = "com.nettrace.vpncapture"
     compileSdk = 34
@@ -11,20 +14,32 @@ android {
         applicationId = "com.nettrace.vpncapture"
         minSdk = 24
         targetSdk = 34
-        versionCode = 1
-        versionName = "1.0.0"
+        versionCode = propVersionCode
+        versionName = propVersionName
+    }
+
+    val ksPath = System.getenv("NETTRACE_KEYSTORE_PATH")
+    val ksFile = if (!ksPath.isNullOrBlank()) file(ksPath) else null
+
+    signingConfigs {
+        if (ksFile != null && ksFile.exists()) {
+            create("release") {
+                storeFile = ksFile
+                storePassword = System.getenv("NETTRACE_KEYSTORE_PASS") ?: "nettracepass"
+                keyAlias = System.getenv("NETTRACE_KEY_ALIAS") ?: "nettrace"
+                keyPassword = System.getenv("NETTRACE_KEY_PASS") ?: "nettracepass"
+            }
+        }
     }
 
     buildTypes {
         release {
             isMinifyEnabled = false
+            signingConfig = signingConfigs.findByName("release") ?: signingConfigs.getByName("debug")
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
             )
-        }
-        debug {
-            applicationIdSuffix = ".debug"
         }
     }
 
@@ -37,6 +52,7 @@ android {
     }
     buildFeatures {
         viewBinding = true
+        buildConfig = true
     }
 }
 

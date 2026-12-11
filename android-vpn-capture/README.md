@@ -12,4 +12,4 @@ Low-latency Android `VpnService` packet capture and protocol decoder engineered 
 1. Push this repository to GitHub (`main` or `master` branch).
 2. Open the **Actions** tab in your GitHub repository.
 3. Run **Build Android VPN APK** (or let it trigger automatically on push).
-4. Download the `nettrace-vpn-debug-apk` artifact and install `app-debug.apk` on your Android device.
+4. Download the `nettrace-vpn-apk` artifact (or `latest` GitHub Release) and install `NetTrace-VPN.apk` on your Android device. Future builds can be updated directly via the in-app **UPD** button without losing Overlay/VPN permissions.
