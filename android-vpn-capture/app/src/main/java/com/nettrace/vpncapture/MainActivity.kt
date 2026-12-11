@@ -397,6 +397,7 @@ class MainActivity : AppCompatActivity() {
         updateAutoStopUi()
         updateOverlayButtonUi()
         updateKeysButtonUi()
+        resumePendingApkInstallIfReady()
     }
 
     private fun updateKeysButtonUi() {
@@ -969,10 +970,15 @@ class MainActivity : AppCompatActivity() {
 
     private fun cleanupOldUpdateFilesOnLaunch() {
         lifecycleScope.launch(Dispatchers.IO) {
+            val pendingPath = updaterPrefs.getString("pending_apk_path", null)
+            val prevCode = updaterPrefs.getInt("last_version_code", -1)
+            val didUpgrade = prevCode != -1 && prevCode < BuildConfig.VERSION_CODE
+
             val updatesDir = File(cacheDir, "updates")
             if (updatesDir.exists()) {
                 updatesDir.listFiles()?.forEach { f ->
-                    if (f.name.endsWith(".apk", ignoreCase = true)) {
+                    val keepPending = !didUpgrade && pendingPath != null && f.absolutePath == pendingPath
+                    if (!keepPending && f.name.endsWith(".apk", ignoreCase = true)) {
                         f.delete()
                     }
                 }
@@ -985,9 +991,11 @@ class MainActivity : AppCompatActivity() {
                     }
                 }
             }
-            val prevCode = updaterPrefs.getInt("last_version_code", -1)
-            if (prevCode != -1 && prevCode < BuildConfig.VERSION_CODE) {
-                updaterPrefs.edit().putInt("last_version_code", BuildConfig.VERSION_CODE).apply()
+            if (didUpgrade) {
+                updaterPrefs.edit()
+                    .putInt("last_version_code", BuildConfig.VERSION_CODE)
+                    .remove("pending_apk_path")
+                    .apply()
                 withContext(Dispatchers.Main) {
                     Toast.makeText(
                         this@MainActivity,
@@ -1001,8 +1009,22 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun resumePendingApkInstallIfReady() {
+        val pendingPath = updaterPrefs.getString("pending_apk_path", null) ?: return
+        val apk = File(pendingPath)
+        if (!apk.exists() || apk.length() < 100_000L) {
+            updaterPrefs.edit().remove("pending_apk_path").apply()
+            return
+        }
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O || packageManager.canRequestPackageInstalls()) {
+            updaterPrefs.edit().remove("pending_apk_path").apply()
+            pendingInstallApk = null
+            launchApkInstaller(apk)
+        }
+    }
+
     private fun normalizeGithubRepo(raw: String): String? {
-        var s = raw.trim()
+        val s = raw.trim()
             .removePrefix("https://github.com/")
             .removePrefix("http://github.com/")
             .removePrefix("github.com/")
@@ -1022,7 +1044,8 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun showGithubRepoInputDialog() {
-        val current = updaterPrefs.getString("github_repo", "").orEmpty()
+        val current = updaterPrefs.getString("github_repo", null)
+            .takeUnless { it.isNullOrBlank() } ?: "shababjkj-ctrl/Apk"
         val input = EditText(this).apply {
             hint = "username/repo (or full GitHub URL)"
             setText(current)
@@ -1048,7 +1071,7 @@ class MainActivity : AppCompatActivity() {
     private fun checkGithubUpdate(repo: String) {
         val checkingDialog = AlertDialog.Builder(this)
             .setTitle("Checking GitHub ($repo)")
-            .setMessage("Contacting GitHub Releases for latest NetTrace-VPN.apk...\nCurrent: v${BuildConfig.VERSION_NAME} (#${BuildConfig.VERSION_CODE})")
+            .setMessage("Checking latest NetTrace-VPN.apk on GitHub Releases...\nCurrent: v${BuildConfig.VERSION_NAME} (#${BuildConfig.VERSION_CODE})")
             .setNeutralButton("Change Repo") { d, _ ->
                 d.dismiss()
                 showGithubRepoInputDialog()
@@ -1065,10 +1088,10 @@ class MainActivity : AppCompatActivity() {
 
             result.onSuccess { rel ->
                 val isNewer = rel.remoteBuild > BuildConfig.VERSION_CODE
-                val statusLine = if (isNewer) {
-                    "New update available!"
-                } else {
-                    "You are already on the latest version (or reinstall anyway)."
+                val statusLine = when {
+                    isNewer -> "New update available!"
+                    rel.remoteBuild == 0 -> "Latest NetTrace-VPN.apk found on GitHub!"
+                    else -> "You are already on the latest version (or reinstall anyway)."
                 }
                 AlertDialog.Builder(this@MainActivity)
                     .setTitle(rel.title)
@@ -1076,9 +1099,9 @@ class MainActivity : AppCompatActivity() {
                         "$statusLine\n\n" +
                             "Installed: v${BuildConfig.VERSION_NAME} (#${BuildConfig.VERSION_CODE})\n" +
                             "GitHub: ${rel.title} (${rel.sizeMb})\n\n" +
-                            "Note: Updating in-place keeps Overlay, VPN & saved configs, and deletes old temp APK files automatically."
+                            "Note: Updating in-place keeps Overlay & VPN permissions (if package fails with signature conflict once, uninstall old debug APK once and install this signed release)."
                     )
-                    .setPositiveButton(if (isNewer) "Update Now" else "Reinstall APK") { _, _ ->
+                    .setPositiveButton(if (isNewer || rel.remoteBuild == 0) "Update Now" else "Reinstall APK") { _, _ ->
                         downloadAndInstallApk(rel.downloadUrl)
                     }
                     .setNeutralButton("Change Repo") { _, _ ->
@@ -1093,7 +1116,10 @@ class MainActivity : AppCompatActivity() {
                         "Repo: $repo\nError: ${err.message}\n\n" +
                             "Make sure the GitHub repository is public and 'Build Android VPN APK' workflow has published the 'latest' release."
                     )
-                    .setPositiveButton("Change Repo") { _, _ ->
+                    .setPositiveButton("Try Direct Download") { _, _ ->
+                        downloadAndInstallApk("https://github.com/$repo/releases/latest/download/NetTrace-VPN.apk")
+                    }
+                    .setNeutralButton("Change Repo") { _, _ ->
                         showGithubRepoInputDialog()
                     }
                     .setNegativeButton("Close", null)
@@ -1110,7 +1136,38 @@ class MainActivity : AppCompatActivity() {
     )
 
     private fun fetchLatestGithubRelease(repo: String): Result<ReleaseInfo> {
-        return try {
+        // 1. Direct release asset check (zero GitHub API rate limit!)
+        try {
+            val verUrl = "https://github.com/$repo/releases/latest/download/nettrace-version.json"
+            val vcConn = (URL(verUrl).openConnection() as HttpURLConnection).apply {
+                instanceFollowRedirects = true
+                connectTimeout = 10000
+                readTimeout = 10000
+                setRequestProperty("User-Agent", "NetTraceVPN-Updater")
+            }
+            val vcCode = vcConn.responseCode
+            val vcBody = if (vcCode in 200..299) vcConn.inputStream.bufferedReader().use { it.readText() } else ""
+            vcConn.disconnect()
+            if (vcCode in 200..299 && vcBody.isNotBlank()) {
+                val obj = JSONObject(vcBody)
+                val vCode = obj.optInt("versionCode", 0)
+                val vName = obj.optString("versionName", "1.0.$vCode")
+                val apkName = obj.optString("apkName", "NetTrace-VPN.apk")
+                val directApkUrl = "https://github.com/$repo/releases/latest/download/$apkName"
+                return Result.success(
+                    ReleaseInfo(
+                        title = "NetTrace VPN v$vName (#$vCode)",
+                        downloadUrl = directApkUrl,
+                        remoteBuild = vCode,
+                        sizeMb = "Direct Release APK"
+                    )
+                )
+            }
+        } catch (_: Exception) {
+        }
+
+        // 2. GitHub Releases REST API fallback
+        try {
             val conn = (URL("https://api.github.com/repos/$repo/releases/latest").openConnection() as HttpURLConnection).apply {
                 connectTimeout = 10000
                 readTimeout = 10000
@@ -1121,41 +1178,81 @@ class MainActivity : AppCompatActivity() {
             val stream = if (code in 200..299) conn.inputStream else conn.errorStream
             val bodyText = stream?.bufferedReader()?.use { it.readText() }.orEmpty()
             conn.disconnect()
-            if (code !in 200..299) {
-                val msg = runCatching { JSONObject(bodyText).optString("message") }.getOrNull().orEmpty()
-                return Result.failure(IllegalStateException("HTTP $code ${msg.ifBlank { "No release found" }}"))
-            }
-            val obj = JSONObject(bodyText)
-            val assets = obj.optJSONArray("assets")
-            var apkAsset: JSONObject? = null
-            if (assets != null) {
-                for (i in 0 until assets.length()) {
-                    val a = assets.optJSONObject(i) ?: continue
-                    val name = a.optString("name", "")
-                    if (name.endsWith(".apk", ignoreCase = true)) {
-                        apkAsset = a
-                        if (name.equals("NetTrace-VPN.apk", ignoreCase = true)) break
+            if (code in 200..299) {
+                val obj = JSONObject(bodyText)
+                val assets = obj.optJSONArray("assets")
+                var apkAsset: JSONObject? = null
+                if (assets != null) {
+                    for (i in 0 until assets.length()) {
+                        val a = assets.optJSONObject(i) ?: continue
+                        val name = a.optString("name", "")
+                        if (name.endsWith(".apk", ignoreCase = true)) {
+                            apkAsset = a
+                            if (name.equals("NetTrace-VPN.apk", ignoreCase = true)) break
+                        }
                     }
                 }
+                if (apkAsset != null) {
+                    val title = obj.optString("name", obj.optString("tag_name", "Latest"))
+                    val body = obj.optString("body", "")
+                    val remoteBuild = Regex("""1\.0\.(\d+)""").find(title)?.groupValues?.getOrNull(1)?.toIntOrNull()
+                        ?: Regex("""#(\d+)""").find(body)?.groupValues?.getOrNull(1)?.toIntOrNull()
+                        ?: 0
+                    val sizeBytes = apkAsset.optLong("size", 0L)
+                    val sizeMb = if (sizeBytes > 0L) "%.2f MB".format(sizeBytes / (1024.0 * 1024.0)) else "APK"
+                    return Result.success(
+                        ReleaseInfo(
+                            title = title,
+                            downloadUrl = apkAsset.getString("browser_download_url"),
+                            remoteBuild = remoteBuild,
+                            sizeMb = sizeMb
+                        )
+                    )
+                }
             }
-            if (apkAsset == null) {
-                return Result.failure(IllegalStateException("No .apk file attached to latest release"))
+        } catch (_: Exception) {
+        }
+
+        // 3. Direct APK URL probe fallback (works even if GitHub API hits 403 rate limit on mobile CGNAT)
+        return try {
+            val directApkUrl = "https://github.com/$repo/releases/latest/download/NetTrace-VPN.apk"
+            var probeUrl = directApkUrl
+            var finalCode = 0
+            var len = 0L
+            for (hop in 0 until 5) {
+                val c = (URL(probeUrl).openConnection() as HttpURLConnection).apply {
+                    requestMethod = "HEAD"
+                    instanceFollowRedirects = false
+                    connectTimeout = 10000
+                    readTimeout = 10000
+                    setRequestProperty("User-Agent", "NetTraceVPN-Updater")
+                }
+                val rc = c.responseCode
+                if (rc in 300..399) {
+                    val loc = c.getHeaderField("Location")
+                    c.disconnect()
+                    if (loc.isNullOrBlank()) break
+                    probeUrl = loc
+                    continue
+                }
+                finalCode = rc
+                len = c.contentLengthLong
+                c.disconnect()
+                break
             }
-            val title = obj.optString("name", obj.optString("tag_name", "Latest"))
-            val body = obj.optString("body", "")
-            val remoteBuild = Regex("""1\.0\.(\d+)""").find(title)?.groupValues?.getOrNull(1)?.toIntOrNull()
-                ?: Regex("""#(\d+)""").find(body)?.groupValues?.getOrNull(1)?.toIntOrNull()
-                ?: 0
-            val sizeBytes = apkAsset.optLong("size", 0L)
-            val sizeMb = if (sizeBytes > 0L) "%.2f MB".format(sizeBytes / (1024.0 * 1024.0)) else "APK"
-            Result.success(
-                ReleaseInfo(
-                    title = title,
-                    downloadUrl = apkAsset.getString("browser_download_url"),
-                    remoteBuild = remoteBuild,
-                    sizeMb = sizeMb
+            if (finalCode in 200..299) {
+                val sizeMb = if (len > 0L) "%.2f MB".format(len / (1024.0 * 1024.0)) else "Direct APK"
+                Result.success(
+                    ReleaseInfo(
+                        title = "NetTrace-VPN.apk (Latest)",
+                        downloadUrl = directApkUrl,
+                        remoteBuild = 0,
+                        sizeMb = sizeMb
+                    )
                 )
-            )
+            } else {
+                Result.failure(IllegalStateException("Release APK not reachable (HTTP $finalCode)"))
+            }
         } catch (e: Exception) {
             Result.failure(e)
         }
@@ -1183,7 +1280,7 @@ class MainActivity : AppCompatActivity() {
 
                     var currentUrl = downloadUrl
                     var conn: HttpURLConnection? = null
-                    for (hop in 0 until 5) {
+                    for (hop in 0 until 6) {
                         val c = (URL(currentUrl).openConnection() as HttpURLConnection).apply {
                             instanceFollowRedirects = false
                             connectTimeout = 15000
@@ -1233,6 +1330,9 @@ class MainActivity : AppCompatActivity() {
                         }
                     }
                     activeConn.disconnect()
+                    if (!outFile.exists() || outFile.length() < 100_000L) {
+                        throw IllegalStateException("Downloaded APK is incomplete (${outFile.length()}B)")
+                    }
                     Result.success(outFile)
                 } catch (e: Exception) {
                     Result.failure(e)
@@ -1243,9 +1343,10 @@ class MainActivity : AppCompatActivity() {
             res.onSuccess { apkFile ->
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !packageManager.canRequestPackageInstalls()) {
                     pendingInstallApk = apkFile
+                    updaterPrefs.edit().putString("pending_apk_path", apkFile.absolutePath).apply()
                     Toast.makeText(
                         this@MainActivity,
-                        "Allow 'Install unknown apps' once for 1-click updates",
+                        "Allow 'Install unknown apps' once — installer will open automatically when you return!",
                         Toast.LENGTH_LONG
                     ).show()
                     val permIntent = Intent(
@@ -1263,12 +1364,32 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun launchApkInstaller(apkFile: File) {
-        val uri = FileProvider.getUriForFile(this, "${packageName}.fileprovider", apkFile)
-        val intent = Intent(Intent.ACTION_VIEW).apply {
-            setDataAndType(uri, "application/vnd.android.package-archive")
-            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+        if (!apkFile.exists() || apkFile.length() < 100_000L) {
+            Toast.makeText(this, "Update APK missing, please tap UPD again", Toast.LENGTH_LONG).show()
+            return
         }
-        startActivity(intent)
+        val uri = FileProvider.getUriForFile(this, "${packageName}.fileprovider", apkFile)
+        val viewIntent = Intent(Intent.ACTION_VIEW).apply {
+            setDataAndType(uri, "application/vnd.android.package-archive")
+            clipData = ClipData.newRawUri("apk", uri)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        try {
+            startActivity(viewIntent)
+        } catch (_: Exception) {
+            try {
+                @Suppress("DEPRECATION")
+                val installIntent = Intent(Intent.ACTION_INSTALL_PACKAGE).apply {
+                    data = uri
+                    clipData = ClipData.newRawUri("apk", uri)
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    putExtra(Intent.EXTRA_NOT_UNKNOWN_SOURCE, true)
+                }
+                startActivity(installIntent)
+            } catch (e: Exception) {
+                Toast.makeText(this, "Could not open Android installer: ${e.message}", Toast.LENGTH_LONG).show()
+            }
+        }
     }
 
     private fun requestDownloadSingle(file: File) {

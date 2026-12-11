@@ -71,6 +71,7 @@ jobs:
         run: |
           gradle assembleRelease -PversionCode=${{ github.run_number }} -PversionName=1.0.${{ github.run_number }} --no-daemon
           cp app/build/outputs/apk/release/app-release.apk app/build/outputs/apk/release/NetTrace-VPN.apk
+          printf '{"versionCode":%s,"versionName":"1.0.%s","apkName":"NetTrace-VPN.apk"}\n' "${{ github.run_number }}" "${{ github.run_number }}" > app/build/outputs/apk/release/nettrace-version.json
 
       - name: Upload Single APK Artifact
         uses: actions/upload-artifact@v4
@@ -95,4 +96,6 @@ jobs:
           name: NetTrace VPN v1.0.${{ github.run_number }}
           body: Automated build #${{ github.run_number }} (in-place update keeps Overlay & VPN permissions).
           make_latest: true
-          files: android-vpn-capture/app/build/outputs/apk/release/NetTrace-VPN.apk
+          files: |
+            android-vpn-capture/app/build/outputs/apk/release/NetTrace-VPN.apk
+            android-vpn-capture/app/build/outputs/apk/release/nettrace-version.json
