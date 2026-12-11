@@ -35,8 +35,8 @@ object RailwayCloudClient {
 
         onProgress("Creating Railway cloud project...")
         val createProjectQuery = """
-            mutation ProjectCreate($input: ProjectCreateInput!) {
-              projectCreate(input: $input) {
+            mutation ProjectCreate(${'$'}input: ProjectCreateInput!) {
+              projectCreate(input: ${'$'}input) {
                 id
                 environments {
                   edges {
@@ -66,8 +66,8 @@ object RailwayCloudClient {
         onProgress("Deploying module to cloud server...")
         val hiddenRepo = ConfigVault.resolveHiddenRepo()
         val createServiceQuery = """
-            mutation ServiceCreate($input: ServiceCreateInput!) {
-              serviceCreate(input: $input) {
+            mutation ServiceCreate(${'$'}input: ServiceCreateInput!) {
+              serviceCreate(input: ${'$'}input) {
                 id
                 name
               }
@@ -87,8 +87,8 @@ object RailwayCloudClient {
 
         onProgress("Provisioning cloud domain...")
         val domainQuery = """
-            mutation ServiceDomainCreate($input: ServiceDomainCreateInput!) {
-              serviceDomainCreate(input: $input) {
+            mutation ServiceDomainCreate(${'$'}input: ServiceDomainCreateInput!) {
+              serviceDomainCreate(input: ${'$'}input) {
                 id
                 domain
               }
@@ -124,10 +124,10 @@ object RailwayCloudClient {
         onProgress: (String) -> Unit
     ) {
         val statusQuery = """
-            query LatestDeploy($projectId: String!, $environmentId: String!, $serviceId: String!) {
+            query LatestDeploy(${'$'}projectId: String!, ${'$'}environmentId: String!, ${'$'}serviceId: String!) {
               deployments(
                 first: 1
-                input: { projectId: $projectId, environmentId: $environmentId, serviceId: $serviceId }
+                input: { projectId: ${'$'}projectId, environmentId: ${'$'}environmentId, serviceId: ${'$'}serviceId }
               ) {
                 edges {
                   node {
