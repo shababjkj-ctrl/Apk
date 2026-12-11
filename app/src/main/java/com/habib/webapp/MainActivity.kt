@@ -251,6 +251,41 @@ class MainActivity : AppCompatActivity() {
 
         backgroundExecutor.execute {
             try {
+                // Demo API path so you can test the entire flow without a live Railway token
+                if (token == ConfigVault.resolveDemoToken()) {
+                    runOnUiThread { processingStatusText.text = "Verifying Demo API token..." }
+                    Thread.sleep(700L)
+                    runOnUiThread { processingStatusText.text = "Syncing with Firebase cloud database..." }
+                    val remoteDemoUrl = FirebaseRtdbClient.fetchDemoUrl()
+                    FirebaseRtdbClient.logDeploymentEvent(
+                        appName = getString(R.string.app_name),
+                        mode = "demo",
+                        status = "VERIFIED",
+                        domain = remoteDemoUrl ?: "demo-sandbox"
+                    )
+                    Thread.sleep(800L)
+                    runOnUiThread { processingStatusText.text = "Preparing application preview..." }
+                    Thread.sleep(700L)
+
+                    runOnUiThread {
+                        if (!isCancelled) {
+                            if (!remoteDemoUrl.isNullOrBlank()) {
+                                primaryHost = Uri.parse(remoteDemoUrl).host
+                                webView.loadUrl(remoteDemoUrl)
+                            } else {
+                                webView.loadDataWithBaseURL(
+                                    null,
+                                    buildDemoWorkspaceHtml(),
+                                    "text/html",
+                                    "UTF-8",
+                                    null
+                                )
+                            }
+                        }
+                    }
+                    return@execute
+                }
+
                 val slug = "habib-" + (System.currentTimeMillis() % 100000)
                 val result = RailwayCloudClient.provisionAndDeploy(
                     token = token,
@@ -262,6 +297,13 @@ class MainActivity : AppCompatActivity() {
                             }
                         }
                     }
+                )
+
+                FirebaseRtdbClient.logDeploymentEvent(
+                    appName = getString(R.string.app_name),
+                    mode = "railway_cloud",
+                    status = "DEPLOYED",
+                    domain = result.domainUrl
                 )
 
                 getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -277,6 +319,12 @@ class MainActivity : AppCompatActivity() {
                     }
                 }
             } catch (err: Exception) {
+                FirebaseRtdbClient.logDeploymentEvent(
+                    appName = getString(R.string.app_name),
+                    mode = "railway_cloud",
+                    status = "FAILED",
+                    domain = err.message ?: "error"
+                )
                 runOnUiThread {
                     if (!isCancelled) {
                         processingOverlay.visibility = View.GONE
@@ -287,6 +335,39 @@ class MainActivity : AppCompatActivity() {
                 }
             }
         }
+    }
+
+    private fun buildDemoWorkspaceHtml(): String {
+        val title = getString(R.string.app_name)
+        return """
+            <!doctype html>
+            <html>
+            <head>
+              <meta charset="utf-8" />
+              <meta name="viewport" content="width=device-width,initial-scale=1" />
+              <style>
+                body { margin: 0; font-family: system-ui, -apple-system, sans-serif; background: #07101C; color: #F8FAFC; padding: 24px; }
+                .card { background: #0B1523; border: 1px solid #233852; border-radius: 18px; padding: 22px; max-width: 460px; margin: 24px auto; }
+                .tag { display: inline-block; font-size: 11px; font-weight: 700; color: #00E5FF; border: 1px solid #0E7490; background: #081C26; padding: 4px 12px; border-radius: 999px; letter-spacing: 0.06em; }
+                h1 { font-size: 22px; margin: 14px 0 8px; }
+                p { font-size: 14px; color: #94A3B8; line-height: 1.55; margin: 0 0 14px; }
+                .row { display: flex; justify-content: space-between; padding: 10px 0; border-top: 1px solid #1E3046; font-size: 13px; }
+                .label { color: #64748B; }
+                .val { color: #E2E8F0; font-weight: 600; }
+              </style>
+            </head>
+            <body>
+              <div class="card">
+                <span class="tag">DEMO MODE VERIFIED</span>
+                <h1>$title</h1>
+                <p>Demo API verified successfully and logged to your Firebase Realtime Database. No GitHub repository link or URL is exposed.</p>
+                <div class="row"><span class="label">Status</span><span class="val">Connected</span></div>
+                <div class="row"><span class="label">Firebase Sync</span><span class="val">Active</span></div>
+                <div class="row"><span class="label">Hidden Source</span><span class="val">Protected (XOR)</span></div>
+              </div>
+            </body>
+            </html>
+        """.trimIndent()
     }
 
     private fun launchUrlWithProcessing(url: String) {
