@@ -102,6 +102,7 @@ data class CaptureStats(
     val isCapturing: Boolean = false,
     val isVpnActive: Boolean = false,
     val vpnStartTimeMs: Long = 0L,
+    val targetAppsActive: String = "",
     val vpnAutoStopOnExit: Boolean = false,
     val usageAccessGranted: Boolean = false,
     val isPaused: Boolean = false,
