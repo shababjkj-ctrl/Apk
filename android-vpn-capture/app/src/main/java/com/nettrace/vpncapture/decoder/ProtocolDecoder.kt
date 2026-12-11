@@ -107,6 +107,9 @@ object ProtocolDecoder {
 
     private val cadenceMap = ConcurrentHashMap<String, CmdCadence>()
 
+    @Volatile
+    private var lastC2sActionMs: Long = 0L
+
     fun updateConfig(newConfig: DecoderConfig) {
         config = newConfig
         if (newConfig.teaKeyHex.isNotBlank()) {
@@ -133,6 +136,7 @@ object ProtocolDecoder {
         discoveredSessionKey = null
         discoveredSessionIv = null
         confirmedBruteKey = null
+        lastC2sActionMs = 0L
         cadenceMap.clear()
         tcpFlows.clear()
         synchronized(bruteVotes) { bruteVotes.clear() }
@@ -865,9 +869,28 @@ object ProtocolDecoder {
         var fixed32Count = 0
         var floatLikeCount = 0
         var nestedCount = 0
+        var hasUidField = false
+        var smallCombatVarints = 0
         fun inspectProto(fields: List<ProtoField>) {
             for (f in fields) {
                 when (f.wireType) {
+                    "VARINT" -> {
+                        val v = f.value.toLongOrNull()
+                        if (v != null) {
+                            if (v in 10_000_000L..99_999_999_999L) hasUidField = true
+                            else if (v in 1L..500L) smallCombatVarints++
+                        }
+                    }
+                    "FIXED64" -> {
+                        val v = f.value.toLongOrNull()
+                        if (v != null && v in 10_000_000L..99_999_999_999L) hasUidField = true
+                    }
+                    "STRING" -> {
+                        val s = f.value.trim()
+                        if (s.length in 8..11 && s.all { it in '0'..'9' } && !s.startsWith("0")) {
+                            hasUidField = true
+                        }
+                    }
                     "FIXED32" -> {
                         fixed32Count++
                         val rawBits = f.value.substringBefore(' ').toIntOrNull()
@@ -894,29 +917,48 @@ object ProtocolDecoder {
             if (payloadLen <= 22 && intervalMs >= 700.0) {
                 return Classification("HEARTBEAT", "Small periodic C2S keepalive", "auto_analysis")
             }
+            if (reliable && payloadLen in 20..185) {
+                lastC2sActionMs = timestampMs
+                return Classification("C2S_ACT", "Reliable C2S shot/action (CMD ${hdr.cmd}, order=${hdr.orderId ?: "-"})", "auto_analysis")
+            }
             if ((count >= 5 && intervalMs < 200.0 && !reliable && avgLen in 18.0..135.0) ||
                 (!reliable && (floatLikeCount >= 2 || fixed32Count >= 2) && payloadLen in 20..140)
             ) {
                 return Classification("C2S_MOVE?", "Fast C2S stream (~${hz} pkt/s, CMD ${hdr.cmd})", "auto_analysis")
             }
-            if (reliable && payloadLen in 20..170 && (intervalMs >= 260.0 || count <= 3)) {
-                return Classification("C2S_ACT", "Reliable C2S action (CMD ${hdr.cmd}, order=${hdr.orderId ?: "-"})", "auto_analysis")
-            }
             if (count >= 5 && intervalMs < 280.0) {
+                lastC2sActionMs = timestampMs
                 return Classification("C2S_STRM", "Continuous C2S input (~${hz} pkt/s, CMD ${hdr.cmd})", "auto_analysis")
             }
+            lastC2sActionMs = timestampMs
             return Classification("C2S_IN", "C2S gameplay packet (CMD ${hdr.cmd}, ${payloadLen}B)", "auto_analysis")
         } else {
+            val withinCombatWindow = (timestampMs - lastC2sActionMs) in 0L..750L
+
             if ((floatLikeCount >= 2 && intervalMs >= 950.0 && payloadLen >= 48) ||
-                (payloadLen >= 96 && intervalMs >= 1400.0 && !reliable) ||
-                (tree.size >= 4 && intervalMs >= 1400.0 && payloadLen >= 70)
+                (payloadLen >= 130 && intervalMs >= 1400.0 && !reliable) ||
+                (tree.size >= 4 && intervalMs >= 1400.0 && payloadLen >= 110)
             ) {
                 return Classification("ZONE_SYNC?", "Periodic S2C zone/world update (CMD ${hdr.cmd}, ${payloadLen}B)", "auto_analysis")
             }
-            if (payloadLen >= 175 || avgLen >= 175.0) {
+            if (payloadLen in 18..220 && (
+                    (hasUidField && smallCombatVarints >= 1) ||
+                    (nestedCount > 0 && smallCombatVarints >= 2 && intervalMs >= 140.0) ||
+                    (withinCombatWindow && (reliable || intervalMs >= 140.0)) ||
+                    (reliable && payloadLen in 20..185 && intervalMs in 160.0..2600.0)
+                )
+            ) {
+                val reason = when {
+                    hasUidField -> "UID+HP/hit"
+                    withinCombatWindow -> "post-shot hit"
+                    else -> "reliable combat evt"
+                }
+                return Classification("DMG_HIT?", "Combat damage/hit feedback ($reason · CMD ${hdr.cmd}, ${payloadLen}B)", "auto_analysis")
+            }
+            if (payloadLen >= 180 || avgLen >= 180.0) {
                 return Classification("WORLD_SYNC", "Large S2C world/zone broadcast (CMD ${hdr.cmd}, ${payloadLen}B)", "auto_analysis")
             }
-            if (reliable && payloadLen in 22..175 && (intervalMs >= 260.0 || nestedCount > 0)) {
+            if (reliable && payloadLen in 22..175) {
                 return Classification("S2C_EVT", "Reliable S2C match event (CMD ${hdr.cmd}, order=${hdr.orderId ?: "-"})", "auto_analysis")
             }
             if (count >= 4 && intervalMs < 250.0) {

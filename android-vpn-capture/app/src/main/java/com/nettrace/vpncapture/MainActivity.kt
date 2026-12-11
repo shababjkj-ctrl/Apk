@@ -5,11 +5,14 @@ import android.animation.PropertyValuesHolder
 import android.animation.ValueAnimator
 import android.Manifest
 import android.app.AppOpsManager
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.res.ColorStateList
 import android.graphics.Color
+import android.graphics.Typeface
 import android.net.Uri
 import android.net.VpnService
 import android.os.Build
@@ -17,9 +20,11 @@ import android.os.Bundle
 import android.os.Process
 import android.provider.Settings
 import android.view.LayoutInflater
+import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.widget.EditText
+import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
@@ -28,6 +33,7 @@ import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import androidx.lifecycle.lifecycleScope
+import androidx.recyclerview.widget.DiffUtil
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import com.google.android.material.switchmaterial.SwitchMaterial
@@ -56,7 +62,10 @@ class MainActivity : AppCompatActivity() {
     private val adapter = PacketAdapter { showPacketDetails(it) }
     private var currentFilter = FilterMode.ALL
     private var feedFrozen = false
-    private var lastSubmittedCount = 0
+    private var isRvTouching = false
+    private var isRvScrolling = false
+    private var isDetailDialogOpen = false
+    private var pendingFeedUpdate: List<DecodedPacket>? = null
     private var pendingDownloadFile: File? = null
     private var statusPulseAnim: ObjectAnimator? = null
 
@@ -156,7 +165,27 @@ class MainActivity : AppCompatActivity() {
         layoutManager = LinearLayoutManager(this)
         binding.rvPackets.layoutManager = layoutManager
         binding.rvPackets.itemAnimator = null
+        binding.rvPackets.setHasFixedSize(false)
         binding.rvPackets.adapter = adapter
+
+        binding.rvPackets.setOnTouchListener { _, ev ->
+            when (ev.actionMasked) {
+                MotionEvent.ACTION_DOWN, MotionEvent.ACTION_MOVE -> isRvTouching = true
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    isRvTouching = false
+                    flushPendingMainFeed()
+                }
+            }
+            false
+        }
+        binding.rvPackets.addOnScrollListener(object : RecyclerView.OnScrollListener() {
+            override fun onScrollStateChanged(recyclerView: RecyclerView, newState: Int) {
+                isRvScrolling = newState != RecyclerView.SCROLL_STATE_IDLE
+                if (!isRvScrolling) {
+                    flushPendingMainFeed()
+                }
+            }
+        })
 
         binding.btnToggleVpn.setOnClickListener {
             if (CaptureStore.isVpnRunning) {
@@ -176,7 +205,7 @@ class MainActivity : AppCompatActivity() {
             if (pinCount == 0) {
                 CaptureStore.clear()
                 ProtocolDecoder.resetSessionHints()
-                lastSubmittedCount = 0
+                pendingFeedUpdate = null
                 Toast.makeText(this, "Cleared all capture files", Toast.LENGTH_SHORT).show()
             } else {
                 AlertDialog.Builder(this)
@@ -185,14 +214,14 @@ class MainActivity : AppCompatActivity() {
                     .setPositiveButton("Clear Captures Only") { _, _ ->
                         CaptureStore.clear()
                         ProtocolDecoder.resetSessionHints()
-                        lastSubmittedCount = 0
+                        pendingFeedUpdate = null
                         Toast.makeText(this, "Cleared capture files", Toast.LENGTH_SHORT).show()
                     }
                     .setNeutralButton("Clear + Reset Pins") { _, _ ->
                         CaptureStore.clearCmdLabels(this)
                         CaptureStore.clear()
                         ProtocolDecoder.resetSessionHints()
-                        lastSubmittedCount = 0
+                        pendingFeedUpdate = null
                         Toast.makeText(this, "Cleared captures and pinned CMD tags", Toast.LENGTH_SHORT).show()
                     }
                     .setNegativeButton("Cancel", null)
@@ -357,7 +386,24 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun flushPendingMainFeed(force: Boolean = false) {
+        if (feedFrozen || isRvTouching || isRvScrolling || isDetailDialogOpen) return
+        val pending = pendingFeedUpdate
+        if (pending != null) {
+            pendingFeedUpdate = null
+            applyFilter(pending, forceReset = force)
+        } else if (force) {
+            applyFilter(CaptureStore.packetFeed.value, forceReset = true)
+        }
+    }
+
     private fun applyFilter(list: List<DecodedPacket>, forceReset: Boolean) {
+        if (!forceReset && (isRvTouching || isRvScrolling || isDetailDialogOpen)) {
+            pendingFeedUpdate = list
+            return
+        }
+        pendingFeedUpdate = null
+
         val filtered = when (currentFilter) {
             FilterMode.ALL -> list
             FilterMode.MOVE -> list.filter { it.category == "MOVE" }
@@ -383,15 +429,12 @@ class MainActivity : AppCompatActivity() {
         val firstPos = layoutManager.findFirstVisibleItemPosition()
         val firstView = if (firstPos != RecyclerView.NO_POSITION) layoutManager.findViewByPosition(firstPos) else null
         val topOffset = firstView?.top ?: 0
-        val addedCount = (filtered.size - lastSubmittedCount).coerceAtLeast(0)
 
         adapter.submit(filtered)
 
-        if (!forceReset && firstPos > 0 && filtered.isNotEmpty()) {
-            val targetPos = (firstPos + addedCount).coerceAtMost(filtered.lastIndex)
-            layoutManager.scrollToPositionWithOffset(targetPos, topOffset)
+        if ((forceReset || (firstPos == 0 && topOffset == 0)) && filtered.isNotEmpty()) {
+            layoutManager.scrollToPositionWithOffset(0, 0)
         }
-        lastSubmittedCount = filtered.size
     }
 
     private fun toggleOverlayButton() {
@@ -812,23 +855,50 @@ class MainActivity : AppCompatActivity() {
         sb.appendLine("\n[Wire Hex]")
         sb.appendLine(pkt.payloadHex.chunked(32).joinToString("\n"))
 
+        val detailSpannable = OverlayControlService.highlightDetailIdentities(
+            sb.toString(),
+            pkt.capturedUid,
+            pkt.capturedNickname
+        )
+        val dp = resources.displayMetrics.density
+        val pad = (16 * dp).toInt()
+        val detailTv = TextView(this).apply {
+            text = detailSpannable
+            typeface = Typeface.MONOSPACE
+            textSize = 11.5f
+            setTextColor(Color.parseColor("#E2E8F0"))
+            setLineSpacing(0f, 1.2f)
+            setPadding(pad, (10 * dp).toInt(), pad, pad)
+        }
+        val detailScroll = ScrollView(this).apply {
+            isVerticalScrollBarEnabled = true
+            isScrollbarFadingEnabled = false
+            overScrollMode = View.OVER_SCROLL_ALWAYS
+            addView(detailTv)
+        }
+
+        isDetailDialogOpen = true
         val builder = AlertDialog.Builder(this)
             .setTitle("[${pkt.actionTag}] ${pkt.protocol} #${pkt.seq}")
-            .setMessage(
-                OverlayControlService.highlightDetailIdentities(
-                    sb.toString(),
-                    pkt.capturedUid,
-                    pkt.capturedNickname
-                )
-            )
+            .setView(detailScroll)
             .setPositiveButton("Close", null)
+            .setNegativeButton("Copy") { _, _ ->
+                val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                cm.setPrimaryClip(ClipData.newPlainText("NetTrace Packet #${pkt.seq}", sb.toString()))
+                Toast.makeText(this, "Packet #${pkt.seq} copied", Toast.LENGTH_SHORT).show()
+            }
 
         pkt.udpHeader?.let { hdr ->
             builder.setNeutralButton("Tag CMD ${hdr.cmd}") { _, _ ->
                 showTagCmdDialog(hdr.cmd)
             }
         }
-        builder.show()
+        val dialog = builder.create()
+        dialog.setOnDismissListener {
+            isDetailDialogOpen = false
+            flushPendingMainFeed()
+        }
+        dialog.show()
     }
 
     private fun showTagCmdDialog(cmd: Int) {
@@ -895,9 +965,34 @@ class MainActivity : AppCompatActivity() {
 
         private var items: List<DecodedPacket> = emptyList()
 
+        init {
+            setHasStableIds(true)
+        }
+
+        override fun getItemId(position: Int): Long = items[position].seq
+
         fun submit(newItems: List<DecodedPacket>) {
+            val oldItems = items
+            if (oldItems === newItems) return
+            val diff = DiffUtil.calculateDiff(object : DiffUtil.Callback() {
+                override fun getOldListSize(): Int = oldItems.size
+                override fun getNewListSize(): Int = newItems.size
+                override fun areItemsTheSame(oldPos: Int, newPos: Int): Boolean =
+                    oldItems[oldPos].seq == newItems[newPos].seq
+                override fun areContentsTheSame(oldPos: Int, newPos: Int): Boolean {
+                    val o = oldItems[oldPos]
+                    val n = newItems[newPos]
+                    return o.actionTag == n.actionTag &&
+                        o.category == n.category &&
+                        o.decoded == n.decoded &&
+                        o.labelSource == n.labelSource &&
+                        o.summary == n.summary &&
+                        o.capturedUid == n.capturedUid &&
+                        o.capturedNickname == n.capturedNickname
+                }
+            }, false)
             items = newItems
-            notifyDataSetChanged()
+            diff.dispatchUpdatesTo(this)
         }
 
         override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): VH {

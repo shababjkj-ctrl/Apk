@@ -395,7 +395,11 @@
             android:id="@+id/rvOverlayPackets"
             android:layout_width="match_parent"
             android:layout_height="0dp"
-            android:layout_weight="1" />
+            android:layout_weight="1"
+            android:fadeScrollbars="false"
+            android:overScrollMode="always"
+            android:scrollbarStyle="insideOverlay"
+            android:scrollbars="vertical" />
 
         <!-- Inline Decoded Packet Detail Box + 1-Tap CMD Labeler -->
         <LinearLayout
@@ -406,16 +410,39 @@
             android:orientation="vertical"
             android:visibility="gone">
 
-            <TextView
-                android:id="@+id/btnOvDetailBack"
-                android:layout_width="wrap_content"
-                android:layout_height="26dp"
-                android:fontFamily="monospace"
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
                 android:gravity="center_vertical"
-                android:text="← Back to Packet List"
-                android:textColor="#22D3EE"
-                android:textSize="11sp"
-                android:textStyle="bold" />
+                android:orientation="horizontal"
+                android:paddingBottom="2dp">
+
+                <TextView
+                    android:id="@+id/btnOvDetailBack"
+                    android:layout_width="0dp"
+                    android:layout_height="28dp"
+                    android:layout_weight="1"
+                    android:fontFamily="monospace"
+                    android:gravity="center_vertical"
+                    android:text="← Back to Packet List"
+                    android:textColor="#22D3EE"
+                    android:textSize="11sp"
+                    android:textStyle="bold" />
+
+                <TextView
+                    android:id="@+id/btnOvDetailCopy"
+                    android:layout_width="wrap_content"
+                    android:layout_height="24dp"
+                    android:background="@drawable/bg_tab_unselected"
+                    android:fontFamily="monospace"
+                    android:gravity="center"
+                    android:paddingStart="9dp"
+                    android:paddingEnd="9dp"
+                    android:text="COPY"
+                    android:textColor="#34D399"
+                    android:textSize="9sp"
+                    android:textStyle="bold" />
+            </LinearLayout>
 
             <!-- 1-Tap Quick-Tag Bar for UDP CMDs -->
             <LinearLayout
@@ -507,18 +534,26 @@
             </LinearLayout>
 
             <ScrollView
+                android:id="@+id/ovDetailScroll"
                 android:layout_width="match_parent"
                 android:layout_height="0dp"
-                android:layout_weight="1">
+                android:layout_weight="1"
+                android:fadeScrollbars="false"
+                android:fillViewport="true"
+                android:overScrollMode="always"
+                android:scrollbarStyle="insideOverlay"
+                android:scrollbars="vertical">
 
                 <TextView
                     android:id="@+id/tvOvDetailBody"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:fontFamily="monospace"
+                    android:lineSpacingExtra="2dp"
+                    android:paddingEnd="6dp"
+                    android:paddingBottom="18dp"
                     android:textColor="#E2E8F0"
-                    android:textIsSelectable="true"
-                    android:textSize="10sp" />
+                    android:textSize="10.5sp" />
             </ScrollView>
         </LinearLayout>
     </LinearLayout>

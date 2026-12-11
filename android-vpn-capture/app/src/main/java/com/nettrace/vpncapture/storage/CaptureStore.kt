@@ -87,6 +87,8 @@ object CaptureStore {
     private var ioScope: CoroutineScope? = null
     private var dirty = false
     private var initialized = false
+    private var lastFeedEmitMs = 0L
+    private var pendingFeedSyncJob: Job? = null
 
     data class CaptureStats(
         val tcpCount: Long = 0,
@@ -533,7 +535,20 @@ object CaptureStore {
                 decodedCount = (tcpDecodedJson.length() + udpDecodedJson.length()).toLong(),
                 totalBytes = prev.totalBytes + pkt.payloadLength
             )
-            _packetFeed.value = packets.toList()
+            if (packets.size <= 15 || nowMs - lastFeedEmitMs >= 150L) {
+                lastFeedEmitMs = nowMs
+                pendingFeedSyncJob?.cancel()
+                pendingFeedSyncJob = null
+                _packetFeed.value = packets.toList()
+            } else if (pendingFeedSyncJob?.isActive != true) {
+                pendingFeedSyncJob = ioScope?.launch {
+                    delay(160L)
+                    synchronized(lock) {
+                        lastFeedEmitMs = System.currentTimeMillis()
+                        _packetFeed.value = packets.toList()
+                    }
+                }
+            }
         }
 
         _packetPulseFlow.tryEmit(

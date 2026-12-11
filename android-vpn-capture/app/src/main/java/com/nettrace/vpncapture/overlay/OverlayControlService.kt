@@ -9,6 +9,9 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.content.Intent
 import android.content.res.ColorStateList
 import android.graphics.Color
@@ -31,9 +34,12 @@ import android.view.ViewGroup
 import android.view.WindowManager
 import android.view.animation.DecelerateInterpolator
 import android.widget.LinearLayout
+import android.widget.ScrollView
 import android.widget.TextView
+import android.widget.Toast
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
+import androidx.recyclerview.widget.DiffUtil
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import com.nettrace.vpncapture.MainActivity
@@ -189,13 +195,17 @@ class OverlayControlService : Service() {
     private var rvPackets: RecyclerView? = null
     private var layoutManager: LinearLayoutManager? = null
     private var detailBox: LinearLayout? = null
+    private var ovDetailScroll: ScrollView? = null
+    private var btnOvDetailCopy: TextView? = null
     private var ovTagBar: LinearLayout? = null
     private var tvOvTagCmdLabel: TextView? = null
     private var tvDetailBody: TextView? = null
 
     private var currentFilter = OvFilter.ALL
     private var frozen = false
-    private var lastSubmittedSize = 0
+    private var isRvTouching = false
+    private var isRvScrolling = false
+    private var pendingFeedUpdate: List<DecodedPacket>? = null
     private var selectedPacket: DecodedPacket? = null
     private val adapter = OverlayPacketAdapter { pkt -> showOverlayDetail(pkt) }
 
@@ -280,6 +290,8 @@ class OverlayControlService : Service() {
         tabDec = view.findViewById(R.id.tabOvDec)
         rvPackets = view.findViewById(R.id.rvOverlayPackets)
         detailBox = view.findViewById(R.id.overlayDetailBox)
+        ovDetailScroll = view.findViewById(R.id.ovDetailScroll)
+        btnOvDetailCopy = view.findViewById(R.id.btnOvDetailCopy)
         ovTagBar = view.findViewById(R.id.ovTagBar)
         tvOvTagCmdLabel = view.findViewById(R.id.tvOvTagCmdLabel)
         tvDetailBody = view.findViewById(R.id.tvOvDetailBody)
@@ -287,7 +299,28 @@ class OverlayControlService : Service() {
         layoutManager = LinearLayoutManager(this)
         rvPackets?.layoutManager = layoutManager
         rvPackets?.itemAnimator = null
+        rvPackets?.setHasFixedSize(false)
+        rvPackets?.isNestedScrollingEnabled = false
         rvPackets?.adapter = adapter
+
+        rvPackets?.setOnTouchListener { _, ev ->
+            when (ev.actionMasked) {
+                MotionEvent.ACTION_DOWN, MotionEvent.ACTION_MOVE -> isRvTouching = true
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    isRvTouching = false
+                    flushPendingOverlayFeed()
+                }
+            }
+            false
+        }
+        rvPackets?.addOnScrollListener(object : RecyclerView.OnScrollListener() {
+            override fun onScrollStateChanged(recyclerView: RecyclerView, newState: Int) {
+                isRvScrolling = newState != RecyclerView.SCROLL_STATE_IDLE
+                if (!isRvScrolling) {
+                    flushPendingOverlayFeed()
+                }
+            }
+        })
 
         val btnCollapsedToggle = view.findViewById<View>(R.id.btnCollapsedToggle)
         attachDragAndClick(btnCollapsedToggle, params, view) { toggleVpnFromOverlay() }
@@ -316,6 +349,7 @@ class OverlayControlService : Service() {
             rvPackets?.visibility = View.VISIBLE
             expandedContainer?.visibility = View.GONE
             collapsedContainer?.visibility = View.VISIBLE
+            pendingFeedUpdate = null
         }
         view.findViewById<View>(R.id.btnOverlayClose).setOnClickListener { stopSelf() }
         view.findViewById<View>(R.id.btnExpClose).setOnClickListener { stopSelf() }
@@ -325,6 +359,21 @@ class OverlayControlService : Service() {
             selectedPacket = null
             detailBox?.visibility = View.GONE
             rvPackets?.visibility = View.VISIBLE
+            flushPendingOverlayFeed(force = true)
+        }
+
+        btnOvDetailCopy?.setOnClickListener {
+            val txt = tvDetailBody?.text?.toString().orEmpty()
+            if (txt.isNotEmpty()) {
+                val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                cm.setPrimaryClip(ClipData.newPlainText("NetTrace Packet", txt))
+                btnOvDetailCopy?.text = "COPIED"
+                Toast.makeText(this, "Packet copied", Toast.LENGTH_SHORT).show()
+                scope.launch {
+                    delay(1200L)
+                    btnOvDetailCopy?.text = "COPY"
+                }
+            }
         }
 
         // 1-tap CMD quick taggers inside overlay detail panel
@@ -540,7 +589,25 @@ class OverlayControlService : Service() {
         }
     }
 
+    private fun flushPendingOverlayFeed(force: Boolean = false) {
+        if (frozen || expandedContainer?.visibility != View.VISIBLE) return
+        if (isRvTouching || isRvScrolling || detailBox?.visibility == View.VISIBLE) return
+        val pending = pendingFeedUpdate
+        if (pending != null) {
+            pendingFeedUpdate = null
+            updatePacketList(pending, forceUpdate = force)
+        } else if (force) {
+            updatePacketList(CaptureStore.packetFeed.value, forceUpdate = true)
+        }
+    }
+
     private fun updatePacketList(feed: List<DecodedPacket>, forceUpdate: Boolean) {
+        if (!forceUpdate && (isRvTouching || isRvScrolling || detailBox?.visibility == View.VISIBLE)) {
+            pendingFeedUpdate = feed
+            return
+        }
+        pendingFeedUpdate = null
+
         val filtered = when (currentFilter) {
             OvFilter.ALL -> feed
             OvFilter.MOVE -> feed.filter { it.category == "MOVE" }
@@ -559,15 +626,13 @@ class OverlayControlService : Service() {
         val firstPos = lm?.findFirstVisibleItemPosition() ?: RecyclerView.NO_POSITION
         val firstView = if (firstPos != RecyclerView.NO_POSITION) lm?.findViewByPosition(firstPos) else null
         val topOffset = firstView?.top ?: 0
-        val addedCount = (filtered.size - lastSubmittedSize).coerceAtLeast(0)
 
         adapter.submit(filtered)
 
-        // Strictly NO AUTO-SCROLL: preserve user's scroll position when reading packets
-        if (!forceUpdate && firstPos > 0 && lm != null) {
-            lm.scrollToPositionWithOffset((firstPos + addedCount).coerceAtMost(filtered.lastIndex.coerceAtLeast(0)), topOffset)
+        // Keep pinned at top ONLY if user was resting at exact index 0; otherwise DiffUtil preserves reading offset smoothly
+        if ((forceUpdate || (firstPos == 0 && topOffset == 0)) && filtered.isNotEmpty() && lm != null) {
+            lm.scrollToPositionWithOffset(0, 0)
         }
-        lastSubmittedSize = filtered.size
     }
 
     private fun showOverlayDetail(pkt: DecodedPacket) {
@@ -607,9 +672,11 @@ class OverlayControlService : Service() {
         sb.appendLine("\n[Wire Hex]")
         sb.appendLine(pkt.payloadHex.chunked(28).joinToString("\n"))
 
+        btnOvDetailCopy?.text = "COPY"
         tvDetailBody?.text = highlightDetailIdentities(sb.toString(), pkt.capturedUid, pkt.capturedNickname)
         rvPackets?.visibility = View.GONE
         detailBox?.visibility = View.VISIBLE
+        ovDetailScroll?.post { ovDetailScroll?.scrollTo(0, 0) }
     }
 
     private fun formatProto(fields: List<ProtoField>, indent: String, out: StringBuilder) {
@@ -710,9 +777,34 @@ class OverlayControlService : Service() {
 
         private var items: List<DecodedPacket> = emptyList()
 
+        init {
+            setHasStableIds(true)
+        }
+
+        override fun getItemId(position: Int): Long = items[position].seq
+
         fun submit(newItems: List<DecodedPacket>) {
+            val oldItems = items
+            if (oldItems === newItems) return
+            val diff = DiffUtil.calculateDiff(object : DiffUtil.Callback() {
+                override fun getOldListSize(): Int = oldItems.size
+                override fun getNewListSize(): Int = newItems.size
+                override fun areItemsTheSame(oldPos: Int, newPos: Int): Boolean =
+                    oldItems[oldPos].seq == newItems[newPos].seq
+                override fun areContentsTheSame(oldPos: Int, newPos: Int): Boolean {
+                    val o = oldItems[oldPos]
+                    val n = newItems[newPos]
+                    return o.actionTag == n.actionTag &&
+                        o.category == n.category &&
+                        o.decoded == n.decoded &&
+                        o.labelSource == n.labelSource &&
+                        o.summary == n.summary &&
+                        o.capturedUid == n.capturedUid &&
+                        o.capturedNickname == n.capturedNickname
+                }
+            }, false)
             items = newItems
-            notifyDataSetChanged()
+            diff.dispatchUpdatesTo(this)
         }
 
         override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): VH {
