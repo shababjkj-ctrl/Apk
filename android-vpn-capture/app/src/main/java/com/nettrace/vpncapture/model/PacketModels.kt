@@ -59,6 +59,8 @@ data class DecodedPacket(
     val udpHeader: UdpHeaderInfo? = null,
     val plainHex: String? = null,
     val protobufTree: List<ProtoField>? = null,
+    val capturedUid: String? = null,
+    val capturedNickname: String? = null,
     val error: String? = null
 )
 

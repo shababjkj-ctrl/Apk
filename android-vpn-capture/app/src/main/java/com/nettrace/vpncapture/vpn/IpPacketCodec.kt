@@ -28,6 +28,7 @@ object IpPacketCodec {
         val tcpFlags: Int,
         val tcpSeq: Long,
         val tcpAck: Long,
+        val tcpWindow: Int,
         val payloadOffset: Int,
         val payloadLength: Int
     )
@@ -69,6 +70,7 @@ object IpPacketCodec {
                 tcpFlags = 0,
                 tcpSeq = 0L,
                 tcpAck = 0L,
+                tcpWindow = 0,
                 payloadOffset = payloadOffset,
                 payloadLength = payloadLength
             )
@@ -81,6 +83,7 @@ object IpPacketCodec {
             val dataOffset = ((packet[ihl + 12].toInt() ushr 4) and 0x0F) * 4
             if (dataOffset < 20 || effectiveLen < ihl + dataOffset) return null
             val tcpFlags = packet[ihl + 13].toInt() and 0x3F
+            val tcpWindow = ((packet[ihl + 14].toInt() and 0xFF) shl 8) or (packet[ihl + 15].toInt() and 0xFF)
             val payloadOffset = ihl + dataOffset
             val payloadLength = (effectiveLen - payloadOffset).coerceAtLeast(0)
             return ParsedIpPacket(
@@ -97,6 +100,7 @@ object IpPacketCodec {
                 tcpFlags = tcpFlags,
                 tcpSeq = tcpSeq,
                 tcpAck = tcpAck,
+                tcpWindow = tcpWindow,
                 payloadOffset = payloadOffset,
                 payloadLength = payloadLength
             )
@@ -180,15 +184,15 @@ object IpPacketCodec {
         buf.putInt(ackNum.toInt())
         buf.put(((tcpHeaderLen / 4) shl 4).toByte())
         buf.put((flags and 0x3F).toByte())
-        buf.putShort(window.toShort())
+        buf.putShort(window.coerceIn(0, 65535).toShort())
         buf.putShort(0) // Checksum placeholder
         buf.putShort(0) // Urgent pointer
 
         if (isSyn) {
-            // MSS = 1440 option (Kind=2, Len=4, MSS=1440)
+            // MSS = 1360 option (Kind=2, Len=4, MSS=1360)
             buf.put(0x02.toByte())
             buf.put(0x04.toByte())
-            buf.putShort(1440.toShort())
+            buf.putShort(1360.toShort())
         }
 
         if (payloadLen > 0) {

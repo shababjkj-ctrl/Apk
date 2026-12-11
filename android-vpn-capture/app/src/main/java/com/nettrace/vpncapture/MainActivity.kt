@@ -436,8 +436,8 @@ class MainActivity : AppCompatActivity() {
             val prefs = getSharedPreferences("nettrace_prefs", MODE_PRIVATE)
             if (!prefs.getBoolean("usage_prompt_dismissed", false)) {
                 AlertDialog.Builder(this)
-                    .setTitle("Enable Instant Game-Exit Stop?")
-                    .setMessage("Grant Usage Access so NetTrace VPN automatically stops the moment you leave Free Fire (otherwise it auto-stops after 12s of idle traffic).")
+                    .setTitle("Enable Auto Game-Exit Stop?")
+                    .setMessage("Grant Usage Access so NetTrace VPN automatically stops after you exit Free Fire (otherwise it auto-stops after 60s idle).")
                     .setPositiveButton("Enable Auto-Stop") { _, _ ->
                         startActivity(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS))
                     }
@@ -572,11 +572,8 @@ class MainActivity : AppCompatActivity() {
             statusSb.appendLine("SESSION KEY LOADED (${sessionKeys.size}) · ${latest.source}")
             statusSb.appendLine("KEY: ${latest.keyHex}")
             statusSb.appendLine("IV : ${latest.ivHex}")
-        } else if (tlsCount > 0) {
-            statusSb.appendLine("SESSION KEY: 0 auto-captured ($tlsCount TLS_HTTPS packets)")
-            statusSb.appendLine("Normal Free Fire /MajorLogin uses HTTPS (TLS), so paste session_keys.json below to decrypt Lobby TCP packets.")
         } else {
-            statusSb.appendLine("SESSION KEY: 0 loaded (paste session_keys.json below to decrypt Lobby TCP)")
+            statusSb.appendLine("SESSION KEY: 0 loaded (HTTP/HTTPS excluded from capture · paste session_keys.json below to decrypt Lobby TCP)")
         }
 
         if (udpKeys.isNotEmpty()) {
@@ -790,6 +787,8 @@ class MainActivity : AppCompatActivity() {
     private fun showPacketDetails(pkt: DecodedPacket) {
         val sb = StringBuilder()
         sb.appendLine("#${pkt.seq} · [${pkt.actionTag}] · ${pkt.protocol} ${pkt.direction}")
+        pkt.capturedUid?.let { sb.appendLine("UID: $it") }
+        pkt.capturedNickname?.let { sb.appendLine("NICK: $it") }
         sb.appendLine("Category: ${pkt.category} (${pkt.labelSource})")
         if (pkt.actionDetail.isNotBlank()) {
             sb.appendLine("Detected: ${pkt.actionDetail}")
@@ -815,7 +814,13 @@ class MainActivity : AppCompatActivity() {
 
         val builder = AlertDialog.Builder(this)
             .setTitle("[${pkt.actionTag}] ${pkt.protocol} #${pkt.seq}")
-            .setMessage(sb.toString())
+            .setMessage(
+                OverlayControlService.highlightDetailIdentities(
+                    sb.toString(),
+                    pkt.capturedUid,
+                    pkt.capturedNickname
+                )
+            )
             .setPositiveButton("Close", null)
 
         pkt.udpHeader?.let { hdr ->
@@ -916,11 +921,13 @@ class MainActivity : AppCompatActivity() {
                     b.tvProtoDir.setBackgroundResource(R.drawable.bg_tag_tcp)
                     b.tvProtoDir.setTextColor(Color.parseColor("#38BDF8"))
                 }
-                val stripColor = when (item.category) {
-                    "FIRE" -> "#F97316"
-                    "DAMAGE" -> "#EF4444"
-                    "ZONE" -> "#A855F7"
-                    "LOBBY_TCP" -> "#22D3EE"
+                val hasIdentity = !item.capturedUid.isNullOrBlank() || !item.capturedNickname.isNullOrBlank()
+                val stripColor = when {
+                    hasIdentity -> "#EC4899"
+                    item.category == "FIRE" -> "#F97316"
+                    item.category == "DAMAGE" -> "#EF4444"
+                    item.category == "ZONE" -> "#A855F7"
+                    item.category == "LOBBY_TCP" -> "#22D3EE"
                     else -> if (item.protocol == ProtocolType.UDP) "#10B981" else "#38BDF8"
                 }
                 b.viewRowStrip.setBackgroundColor(Color.parseColor(stripColor))
@@ -937,6 +944,15 @@ class MainActivity : AppCompatActivity() {
                     if (item.decoded) Color.parseColor("#FBBF24")
                     else Color.parseColor("#64748B")
                 )
+                if (hasIdentity) {
+                    b.tvIdentityBadge.visibility = View.VISIBLE
+                    b.tvIdentityBadge.text = OverlayControlService.formatIdentityBadge(
+                        item.capturedUid,
+                        item.capturedNickname
+                    )
+                } else {
+                    b.tvIdentityBadge.visibility = View.GONE
+                }
                 b.root.setOnClickListener { onClick(item) }
             }
         }

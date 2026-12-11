@@ -7,6 +7,7 @@ import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.nio.charset.CodingErrorAction
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import java.util.zip.GZIPInputStream
@@ -268,6 +269,7 @@ object ProtocolDecoder {
                         } else {
                             classifyTcp(prefix, frameBytes.size, tree, false)
                         }
+                        val (uidStr, nickStr) = extractPlayerIdentities(tree)
                         return DecodedPacket(
                             seq = seq,
                             timestampMs = event.timestampMs,
@@ -292,7 +294,9 @@ object ProtocolDecoder {
                             category = CaptureStore.resolveCategory(tag),
                             labelSource = src,
                             plainHex = body.toHex(),
-                            protobufTree = tree
+                            protobufTree = tree,
+                            capturedUid = uidStr,
+                            capturedNickname = nickStr
                         )
                     }
                 }
@@ -322,6 +326,10 @@ object ProtocolDecoder {
                 passivelyInspectMatchFrame(bodyTree)
             }
 
+            val httpUtf8 = if (decompressedBody.isNotEmpty() && bodyTree.isEmpty()) {
+                tryDecodePrintableUtf8(decompressedBody)
+            } else null
+            val (uidStr, nickStr) = extractPlayerIdentities(bodyTree.takeIf { it.isNotEmpty() }, httpUtf8)
             val tag = if (keyFound) "SESSION_KEY" else "HTTP_API"
             val detail = when {
                 keyFound -> "Captured Session Key + IV from ${httpMsg.firstLine.take(48)}"
@@ -348,7 +356,9 @@ object ProtocolDecoder {
                 category = CaptureStore.resolveCategory(tag),
                 labelSource = "known_cmd",
                 plainHex = if (decompressedBody.isNotEmpty()) decompressedBody.toHex() else data.toHex(),
-                protobufTree = bodyTree.takeIf { it.isNotEmpty() }
+                protobufTree = bodyTree.takeIf { it.isNotEmpty() },
+                capturedUid = uidStr,
+                capturedNickname = nickStr
             )
         }
 
@@ -363,6 +373,7 @@ object ProtocolDecoder {
                 } else {
                     classifyTcp(null, data.size, tree, false)
                 }
+                val (uidStr, nickStr) = extractPlayerIdentities(tree)
                 return DecodedPacket(
                     seq = seq,
                     timestampMs = event.timestampMs,
@@ -383,7 +394,9 @@ object ProtocolDecoder {
                     category = CaptureStore.resolveCategory(tag),
                     labelSource = src,
                     plainHex = data.toHex(),
-                    protobufTree = tree
+                    protobufTree = tree,
+                    capturedUid = uidStr,
+                    capturedNickname = nickStr
                 )
             }
         }
@@ -486,6 +499,7 @@ object ProtocolDecoder {
             } else {
                 classifyTcp(null, data.size, tree, false)
             }
+            val (uidStr, nickStr) = extractPlayerIdentities(tree)
             return DecodedPacket(
                 seq = seq,
                 timestampMs = event.timestampMs,
@@ -506,7 +520,9 @@ object ProtocolDecoder {
                 category = CaptureStore.resolveCategory(tag),
                 labelSource = src,
                 plainHex = pt.toHex(),
-                protobufTree = tree
+                protobufTree = tree,
+                capturedUid = uidStr,
+                capturedNickname = nickStr
             )
         }
         return null
@@ -607,6 +623,7 @@ object ProtocolDecoder {
                         bruteForced = false
                     )
                     val (tag, detail, src) = classifyUdp(event.timestampMs, event.direction, data.size, info, tree)
+                    val (uidStr, nickStr) = extractPlayerIdentities(tree)
                     return DecodedPacket(
                         seq = seq,
                         timestampMs = event.timestampMs,
@@ -628,7 +645,9 @@ object ProtocolDecoder {
                         labelSource = src,
                         udpHeader = info,
                         plainHex = content.toHex(),
-                        protobufTree = tree.takeIf { it.isNotEmpty() }
+                        protobufTree = tree.takeIf { it.isNotEmpty() },
+                        capturedUid = uidStr,
+                        capturedNickname = nickStr
                     )
                 }
             }
@@ -658,6 +677,7 @@ object ProtocolDecoder {
                     xorByte = xorByte
                 )
                 val (tag, detail, src) = classifyUdp(event.timestampMs, event.direction, data.size, info, tree)
+                val (uidStr, nickStr) = extractPlayerIdentities(tree)
                 return DecodedPacket(
                     seq = seq,
                     timestampMs = event.timestampMs,
@@ -680,6 +700,8 @@ object ProtocolDecoder {
                     udpHeader = info,
                     plainHex = if (!encrypted) body.toHex() else null,
                     protobufTree = tree.takeIf { it.isNotEmpty() },
+                    capturedUid = uidStr,
+                    capturedNickname = nickStr,
                     error = if (encrypted) "Header decoded; configure 16-byte TEA key to decrypt payload" else null
                 )
             }
@@ -1122,7 +1144,7 @@ object ProtocolDecoder {
                     if (len < 0 || off + len > data.size) break
                     val payload = data.copyOfRange(off, off + len)
                     off += len
-                    val text = tryDecodePrintableAscii(payload)
+                    val text = tryDecodePrintableUtf8(payload)
                     if (text != null) {
                         fields.add(ProtoField(fieldNum, "STRING", text))
                     } else {
@@ -1490,14 +1512,118 @@ object ProtocolDecoder {
             head.startsWith("HTTP/1.") || head.startsWith("CONNECT ")
     }
 
-    private fun tryDecodePrintableAscii(bytes: ByteArray): String? {
+    private fun tryDecodePrintableUtf8(bytes: ByteArray): String? {
         if (bytes.isEmpty()) return ""
-        val s = try { String(bytes, Charsets.UTF_8) } catch (_: Exception) { return null }
-        for (ch in s) {
-            val c = ch.code
-            if (!(c in 32..126 || ch == '\r' || ch == '\n' || ch == '\t')) return null
+        val s = try {
+            Charsets.UTF_8.newDecoder()
+                .onMalformedInput(CodingErrorAction.REPORT)
+                .onUnmappableCharacter(CodingErrorAction.REPORT)
+                .decode(ByteBuffer.wrap(bytes))
+                .toString()
+        } catch (_: Exception) {
+            return null
+        }
+        var hasNonAscii = false
+        var hasLetterOrDigit = false
+        var idx = 0
+        while (idx < s.length) {
+            val cp = s.codePointAt(idx)
+            idx += Character.charCount(cp)
+            if (cp > 127) hasNonAscii = true
+            if (cp == 0xFFFD) return null
+            if (cp < 32 && cp != '\r'.code && cp != '\n'.code && cp != '\t'.code) return null
+            if (Character.isISOControl(cp) && cp != '\r'.code && cp != '\n'.code && cp != '\t'.code) return null
+            if (!Character.isDefined(cp)) return null
+            val type = Character.getType(cp)
+            if (type == Character.PRIVATE_USE.toInt() || type == Character.SURROGATE.toInt()) return null
+            if (Character.isLetterOrDigit(cp)) hasLetterOrDigit = true
+        }
+        if (hasNonAscii && s.length >= 2 && !hasLetterOrDigit) {
+            // Allow short decorative symbol nicknames only if valid symbols, otherwise keep binary as BYTES
+            val allSimpleAsciiOrCommonSym = s.codePoints().allMatch { cp ->
+                cp in 32..126 || cp in 0x2000..0x2BFF || cp in 0x3000..0x30FF
+            }
+            if (!allSimpleAsciiOrCommonSym) return null
         }
         return s
+    }
+
+    private fun extractPlayerIdentities(
+        tree: List<ProtoField>?,
+        httpText: String? = null
+    ): Pair<String?, String?> {
+        val uids = LinkedHashSet<String>()
+        val nicknames = LinkedHashSet<String>()
+
+        fun isLikelyUid(raw: String): String? {
+            val trimmed = raw.trim()
+            if (trimmed.length !in 8..11) return null
+            if (!trimmed.all { it in '0'..'9' }) return null
+            if (trimmed.startsWith("0")) return null
+            val num = trimmed.toLongOrNull() ?: return null
+            if (num !in 10_000_000L..99_999_999_999L) return null
+            return trimmed
+        }
+
+        fun isLikelyNickname(raw: String): String? {
+            val s = raw.trim()
+            if (s.length !in 2..28) return null
+            if (s.any { it == '\n' || it == '\r' || it == '\t' }) return null
+            val lower = s.lowercase(Locale.US)
+            if (s.startsWith("http://", true) || s.startsWith("https://", true) ||
+                s.startsWith("/") || s.startsWith("{") || s.startsWith("[") ||
+                "://" in lower || ".com" in lower || ".net" in lower || ".io" in lower ||
+                ".garena" in lower || ".freefire" in lower || ".json" in lower ||
+                "bearer " in lower || "mozilla/" in lower || "application/" in lower ||
+                lower == "gzip" || lower == "utf-8" || lower == "android" || lower == "unity"
+            ) {
+                return null
+            }
+            if (Regex("""^\d{1,3}(\.\d{1,3}){3}(:\d{1,5})?$""").matches(s)) return null
+            if (Regex("""^[0-9a-fA-F]{16,}$""").matches(s)) return null
+            if (Regex("""^[0-4]{5}$""").matches(s)) return null
+            if (Regex("""^\d+$""").matches(s)) return null
+            if (Regex("""^\d+\.\d+(\.\d+)*$""").matches(s)) return null
+            if (Regex("""^\d{4}-\d{2}-\d{2}.*""").matches(s)) return null
+            if (s.length >= 20 && !s.contains(' ') && (s.endsWith("=") || s.contains('/'))) return null
+            val hasLetter = s.codePoints().anyMatch { Character.isLetter(it) }
+            if (!hasLetter) return null
+            return s
+        }
+
+        fun walk(fields: List<ProtoField>) {
+            for (f in fields) {
+                when (f.wireType) {
+                    "VARINT", "FIXED64" -> isLikelyUid(f.value)?.let { if (uids.size < 2) uids.add(it) }
+                    "STRING" -> {
+                        val uidHit = isLikelyUid(f.value)
+                        if (uidHit != null) {
+                            if (uids.size < 2) uids.add(uidHit)
+                        } else {
+                            isLikelyNickname(f.value)?.let { if (nicknames.size < 2) nicknames.add(it) }
+                        }
+                    }
+                    "MESSAGE" -> f.nested?.let { walk(it) }
+                }
+            }
+        }
+
+        if (tree != null) walk(tree)
+
+        if (!httpText.isNullOrBlank()) {
+            val uidRegex = Regex(""""(?:uid|account_id|player_id|user_id)"\s*:\s*"?([1-9]\d{7,10})"?""")
+            for (m in uidRegex.findAll(httpText)) {
+                isLikelyUid(m.groupValues[1])?.let { if (uids.size < 2) uids.add(it) }
+            }
+            val nickRegex = Regex(""""(?:nickname|nick_name|player_name|name)"\s*:\s*"([^"\r\n]{2,28})"""")
+            for (m in nickRegex.findAll(httpText)) {
+                isLikelyNickname(m.groupValues[1])?.let { if (nicknames.size < 2) nicknames.add(it) }
+            }
+        }
+
+        val uidOut = if (uids.isNotEmpty()) uids.joinToString(", ") else null
+        val nickOut = if (nicknames.isNotEmpty()) nicknames.joinToString(", ") else null
+        return uidOut to nickOut
     }
 
     private fun parseHexBytes(hexOrB64: String, expectedBytes: Int): ByteArray? {

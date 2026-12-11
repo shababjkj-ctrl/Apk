@@ -890,6 +890,8 @@ object CaptureStore {
             obj.put("cmd", it.cmd)
             obj.put("cmd_name", it.cmdName)
         }
+        pkt.capturedUid?.let { obj.put("uid", it) }
+        pkt.capturedNickname?.let { obj.put("nickname", it) }
         obj.put("packet_hex", pkt.payloadHex)
         if (includeDecoded) {
             obj.put("decoded", pkt.decoded)

@@ -9,7 +9,6 @@ import android.app.usage.UsageEvents
 import android.app.usage.UsageStatsManager
 import android.content.Context
 import android.content.Intent
-import android.content.pm.PackageManager
 import android.net.VpnService
 import android.os.Build
 import android.os.ParcelFileDescriptor
@@ -33,6 +32,7 @@ import java.nio.channels.DatagramChannel
 import java.nio.channels.SelectionKey
 import java.nio.channels.Selector
 import java.nio.channels.SocketChannel
+import java.util.TreeMap
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ConcurrentLinkedQueue
 
@@ -47,11 +47,30 @@ class NetTraceVpnService : VpnService() {
         private const val VPN_MTU = 1500
         private const val NOTIF_ID = 7071
         private const val CHANNEL_ID = "nettrace_vpn_channel"
+        private const val S2C_CHUNK_SIZE = 1360
 
         private val TARGET_PACKAGES = listOf(
             "com.dts.freefireth",
             "com.dts.freefiremax"
         )
+
+        // Auth / WebView / System overlays that briefly take foreground while logging into Free Fire
+        private val AUTH_HELPER_PACKAGES = setOf(
+            "com.google.android.gms",
+            "com.google.android.play.games",
+            "com.android.vending",
+            "com.facebook.katana",
+            "com.facebook.lite",
+            "com.facebook.orca",
+            "com.android.chrome",
+            "com.google.android.webview",
+            "com.android.systemui",
+            "com.vkontakte.android",
+            "com.twitter.android"
+        )
+
+        // Standard web/DNS ports forwarded seamlessly without logging into game capture feeds
+        private val EXCLUDED_CAPTURE_PORTS = setOf(53, 80, 443, 853)
     }
 
     private var tunInterface: ParcelFileDescriptor? = null
@@ -74,10 +93,17 @@ class NetTraceVpnService : VpnService() {
         val remoteIpBytes: ByteArray,
         val remoteIp: String,
         val remotePort: Int,
+        val excludeCapture: Boolean,
         @Volatile var lastActiveMs: Long = System.currentTimeMillis()
     )
 
     private enum class TcpState { SYN_RECEIVED, ESTABLISHED, CLOSING }
+
+    private data class UnackedChunk(
+        val seqStart: Long,
+        val data: ByteArray,
+        var lastSentMs: Long
+    )
 
     private data class TcpSession(
         val keyStr: String,
@@ -90,7 +116,21 @@ class NetTraceVpnService : VpnService() {
         @Volatile var state: TcpState,
         @Volatile var mySeq: Long,
         @Volatile var clientSeq: Long,
-        val pendingOut: ConcurrentLinkedQueue<ByteArray> = ConcurrentLinkedQueue(),
+        @Volatile var clientAckedSeq: Long,
+        @Volatile var clientWindow: Int = 65535,
+        @Volatile var dupAckCount: Int = 0,
+        @Volatile var clientFinReceived: Boolean = false,
+        @Volatile var outputShutDown: Boolean = false,
+        @Volatile var serverFinSent: Boolean = false,
+        @Volatile var serverFinAtMs: Long = 0L,
+        @Volatile var excludeCapture: Boolean = false,
+        @Volatile var readPausedForWindow: Boolean = false,
+        val outLock: Any = Any(),
+        val pendingOut: ArrayDeque<ByteBuffer> = ArrayDeque(),
+        val oooSegments: TreeMap<Long, ByteArray> = TreeMap(),
+        val s2cLock: Any = Any(),
+        val unackedS2c: ArrayDeque<UnackedChunk> = ArrayDeque(),
+        @Volatile var unackedBytes: Int = 0,
         @Volatile var lastActiveMs: Long = System.currentTimeMillis()
     )
 
@@ -135,6 +175,10 @@ class NetTraceVpnService : VpnService() {
             .addDnsServer("1.1.1.1")
             .addDnsServer("8.8.8.8")
             .setBlocking(true)
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            builder.setMetered(false)
+        }
 
         var added = 0
         for (pkg in TARGET_PACKAGES) {
@@ -185,15 +229,16 @@ class NetTraceVpnService : VpnService() {
             runTunReaderLoop()
         }
 
-        // 4. Periodic idle NAT cleanup & strict auto-stop when user exits Free Fire
+        // 4. Periodic TCP retransmit check, idle NAT cleanup & safe game-exit auto-stop
         scope.launch {
             var sawGameForeground = false
             var leftGameAtMs = 0L
 
             while (running) {
-                delay(1200)
+                delay(500)
                 val now = System.currentTimeMillis()
-                cleanupIdleSessions()
+                retransmitStalledS2c(now)
+                cleanupIdleSessions(now)
 
                 if (hasUsageStatsPermission()) {
                     val state = queryGameForegroundState()
@@ -203,13 +248,12 @@ class NetTraceVpnService : VpnService() {
                     } else if (state == GameFgState.LEFT_GAME && sawGameForeground) {
                         if (leftGameAtMs == 0L) {
                             leftGameAtMs = now
-                        } else if (now - leftGameAtMs >= 1500L) {
+                        } else if (now - leftGameAtMs >= 15_000L) {
                             stopVpn()
                             break
                         }
                     }
-                } else if (sawAnyGameTraffic && (now - lastTrafficMs >= 12_000L)) {
-                    // Fallback: if no real game packet for 12s, auto-stop capture
+                } else if (sawAnyGameTraffic && tcpSessions.isEmpty() && udpSessions.isEmpty() && (now - lastTrafficMs >= 60_000L)) {
                     stopVpn()
                     break
                 }
@@ -239,6 +283,34 @@ class NetTraceVpnService : VpnService() {
         }
     }
 
+    private fun isExcludedPort(port: Int): Boolean = port in EXCLUDED_CAPTURE_PORTS
+
+    private fun looksLikeTlsOrHttp(data: ByteArray): Boolean {
+        if (data.size >= 5) {
+            val ct = data[0].toInt() and 0xFF
+            val maj = data[1].toInt() and 0xFF
+            val min = data[2].toInt() and 0xFF
+            val recLen = ((data[3].toInt() and 0xFF) shl 8) or (data[4].toInt() and 0xFF)
+            if (ct in 0x14..0x17 && maj == 0x03 && min in 0x00..0x04 && recLen in 1..16640) {
+                return true
+            }
+        }
+        if (data.size >= 4) {
+            val head = String(data, 0, minOf(12, data.size), Charsets.US_ASCII)
+            if (head.startsWith("GET ") || head.startsWith("POST ") ||
+                head.startsWith("PUT ") || head.startsWith("HEAD ") ||
+                head.startsWith("OPTIONS ") || head.startsWith("DELETE ") ||
+                head.startsWith("PATCH ") || head.startsWith("CONNECT ") ||
+                head.startsWith("HTTP/1.") || head.startsWith("HTTP/2")
+            ) {
+                return true
+            }
+        }
+        return false
+    }
+
+    private fun seqDiff(a: Long, b: Long): Int = ((a - b) and 0xFFFFFFFFL).toInt()
+
     private fun handleC2SUdp(raw: ByteArray, rawLen: Int, pkt: IpPacketCodec.ParsedIpPacket) {
         val key = "${pkt.srcPort}->${pkt.dstIp}:${pkt.dstPort}"
         var session = udpSessions[key]
@@ -247,11 +319,18 @@ class NetTraceVpnService : VpnService() {
             try {
                 val ch = DatagramChannel.open()
                 ch.configureBlocking(false)
-                protect(ch.socket())
-                ch.socket().receiveBufferSize = 524288
-                ch.socket().sendBufferSize = 524288
+                if (!protect(ch.socket())) {
+                    ch.close()
+                    return
+                }
+                try {
+                    ch.socket().receiveBufferSize = 524288
+                    ch.socket().sendBufferSize = 524288
+                } catch (_: Exception) {
+                }
                 ch.connect(InetSocketAddress(pkt.dstIp, pkt.dstPort))
 
+                val exclude = isExcludedPort(pkt.dstPort) || isExcludedPort(pkt.srcPort)
                 session = UdpSession(
                     keyStr = key,
                     channel = ch,
@@ -259,14 +338,15 @@ class NetTraceVpnService : VpnService() {
                     clientPort = pkt.srcPort,
                     remoteIpBytes = pkt.dstIpBytes,
                     remoteIp = pkt.dstIp,
-                    remotePort = pkt.dstPort
+                    remotePort = pkt.dstPort,
+                    excludeCapture = exclude
                 )
                 udpSessions[key] = session
                 pendingRegistrations.add {
                     try {
                         ch.register(selector, SelectionKey.OP_READ, session)
                     } catch (_: Exception) {
-                        udpSessions.remove(key)
+                        closeUdpSession(session)
                     }
                 }
                 selector?.wakeup()
@@ -278,7 +358,7 @@ class NetTraceVpnService : VpnService() {
         session.lastActiveMs = System.currentTimeMillis()
         val payload = raw.copyOfRange(pkt.payloadOffset, pkt.payloadOffset + pkt.payloadLength)
 
-        // Immediate forward first -> zero game lag
+        // Forward immediately (including DNS port 53 & UDP 443 QUIC so game stays 100% online)
         if (payload.isNotEmpty()) {
             try {
                 session.channel.write(ByteBuffer.wrap(payload))
@@ -288,9 +368,9 @@ class NetTraceVpnService : VpnService() {
             }
         }
 
-        // Async capture snapshot
-        if (payload.isNotEmpty() && running) {
-            if (pkt.dstPort != 53 && pkt.srcPort != 53 && payload.size >= 16) {
+        // Capture ONLY non-HTTP/HTTPS/DNS Game UDP packets
+        if (payload.isNotEmpty() && running && !session.excludeCapture) {
+            if (payload.size >= 16) {
                 lastTrafficMs = System.currentTimeMillis()
                 sawAnyGameTraffic = true
             }
@@ -320,18 +400,34 @@ class NetTraceVpnService : VpnService() {
         }
 
         if ((flags and IpPacketCodec.TCP_SYN) != 0 && (flags and IpPacketCodec.TCP_ACK) == 0) {
-            // New TCP connection
-            tcpSessions.remove(key)?.let { closeTcpSession(it) }
+            val expectedClientSeq = (pkt.tcpSeq + 1L) and 0xFFFFFFFFL
+            val existing = tcpSessions[key]
+            if (existing != null && existing.state == TcpState.SYN_RECEIVED && existing.clientSeq == expectedClientSeq) {
+                // Ignore duplicate SYN retransmission while upstream socket is still connecting
+                existing.lastActiveMs = System.currentTimeMillis()
+                return
+            }
+
+            existing?.let { closeTcpSession(it) }
             try {
                 val ch = SocketChannel.open()
                 ch.configureBlocking(false)
-                protect(ch.socket())
-                ch.socket().tcpNoDelay = true
-                ch.socket().receiveBufferSize = 262144
-                ch.socket().sendBufferSize = 262144
-                ch.connect(InetSocketAddress(pkt.dstIp, pkt.dstPort))
+                if (!protect(ch.socket())) {
+                    ch.close()
+                    sendTcpReset(pkt)
+                    return
+                }
+                try {
+                    ch.socket().tcpNoDelay = true
+                    ch.socket().receiveBufferSize = 262144
+                    ch.socket().sendBufferSize = 262144
+                } catch (_: Exception) {
+                }
 
-                val initSeq = (System.nanoTime() and 0x7FFFFFFFL)
+                val connectedNow = ch.connect(InetSocketAddress(pkt.dstIp, pkt.dstPort))
+                val initSeq = ((System.nanoTime() xor (pkt.srcPort.toLong() shl 16)) and 0x7FFFFFFFL)
+                val exclude = isExcludedPort(pkt.dstPort) || isExcludedPort(pkt.srcPort)
+
                 val session = TcpSession(
                     keyStr = key,
                     channel = ch,
@@ -340,16 +436,45 @@ class NetTraceVpnService : VpnService() {
                     remoteIpBytes = pkt.dstIpBytes,
                     remoteIp = pkt.dstIp,
                     remotePort = pkt.dstPort,
-                    state = TcpState.SYN_RECEIVED,
-                    mySeq = initSeq,
-                    clientSeq = (pkt.tcpSeq + 1L) and 0xFFFFFFFFL
+                    state = if (connectedNow) TcpState.ESTABLISHED else TcpState.SYN_RECEIVED,
+                    mySeq = if (connectedNow) (initSeq + 1L) and 0xFFFFFFFFL else initSeq,
+                    clientSeq = expectedClientSeq,
+                    clientAckedSeq = if (connectedNow) (initSeq + 1L) and 0xFFFFFFFFL else initSeq,
+                    clientWindow = pkt.tcpWindow.coerceAtLeast(4096),
+                    excludeCapture = exclude
                 )
                 tcpSessions[key] = session
-                pendingRegistrations.add {
-                    try {
-                        ch.register(selector, SelectionKey.OP_CONNECT, session)
-                    } catch (_: Exception) {
-                        closeTcpSession(session)
+
+                if (connectedNow) {
+                    writeToTun(
+                        IpPacketCodec.buildTcpPacket(
+                            srcIp = session.remoteIpBytes,
+                            srcPort = session.remotePort,
+                            dstIp = session.clientIpBytes,
+                            dstPort = session.clientPort,
+                            seqNum = initSeq,
+                            ackNum = session.clientSeq,
+                            flags = IpPacketCodec.TCP_SYN or IpPacketCodec.TCP_ACK
+                        )
+                    )
+                    pendingRegistrations.add {
+                        try {
+                            if (tcpSessions[key] === session) {
+                                ch.register(selector, SelectionKey.OP_READ, session)
+                            }
+                        } catch (_: Exception) {
+                            closeTcpSession(session)
+                        }
+                    }
+                } else {
+                    pendingRegistrations.add {
+                        try {
+                            if (tcpSessions[key] === session) {
+                                ch.register(selector, SelectionKey.OP_CONNECT, session)
+                            }
+                        } catch (_: Exception) {
+                            closeTcpSession(session)
+                        }
                     }
                 }
                 selector?.wakeup()
@@ -359,68 +484,126 @@ class NetTraceVpnService : VpnService() {
             return
         }
 
-        val session = tcpSessions[key] ?: return
+        val session = tcpSessions[key]
+        if (session == null) {
+            // Send RST for orphaned TCP packets (excluding pure FIN/ACK ack-probes) so client doesn't stall
+            if (pkt.payloadLength > 0 || (flags and IpPacketCodec.TCP_FIN) != 0) {
+                sendTcpReset(pkt)
+            }
+            return
+        }
         session.lastActiveMs = System.currentTimeMillis()
+        session.clientWindow = pkt.tcpWindow.coerceAtLeast(1400)
 
-        if (pkt.payloadLength > 0) {
-            val payload = raw.copyOfRange(pkt.payloadOffset, pkt.payloadOffset + pkt.payloadLength)
-            val expectedSeq = session.clientSeq
-            if (pkt.tcpSeq == expectedSeq) {
-                session.clientSeq = (pkt.tcpSeq + pkt.payloadLength.toLong()) and 0xFFFFFFFFL
-                session.pendingOut.add(payload)
-                requestTcpWrite(session)
+        // 1. Process incoming ACK -> advance S2C send window & fast-retransmit on dup-ACK
+        if ((flags and IpPacketCodec.TCP_ACK) != 0 && session.state != TcpState.SYN_RECEIVED) {
+            var retransmitChunk: UnackedChunk? = null
+            var resumeRead = false
 
-                // ACK client immediately so TCP window stays wide open
+            synchronized(session.s2cLock) {
+                val adv = seqDiff(pkt.tcpAck, session.clientAckedSeq)
+                if (adv > 0 && adv <= 512 * 1024) {
+                    session.clientAckedSeq = pkt.tcpAck
+                    session.dupAckCount = 0
+                    while (session.unackedS2c.isNotEmpty()) {
+                        val head = session.unackedS2c.first()
+                        val endSeq = (head.seqStart + head.data.size.toLong()) and 0xFFFFFFFFL
+                        val pastHead = seqDiff(pkt.tcpAck, endSeq)
+                        if (pastHead >= 0) {
+                            session.unackedS2c.removeFirst()
+                            session.unackedBytes = (session.unackedBytes - head.data.size).coerceAtLeast(0)
+                        } else {
+                            val ackedWithin = seqDiff(pkt.tcpAck, head.seqStart)
+                            if (ackedWithin > 0 && ackedWithin < head.data.size) {
+                                session.unackedS2c.removeFirst()
+                                val rem = head.data.copyOfRange(ackedWithin, head.data.size)
+                                session.unackedS2c.addFirst(UnackedChunk(pkt.tcpAck, rem, head.lastSentMs))
+                                session.unackedBytes = (session.unackedBytes - ackedWithin).coerceAtLeast(0)
+                            }
+                            break
+                        }
+                    }
+                    if (session.readPausedForWindow && session.unackedBytes < 32768) {
+                        session.readPausedForWindow = false
+                        resumeRead = true
+                    }
+                } else if (adv == 0 && pkt.payloadLength == 0 && session.unackedS2c.isNotEmpty() &&
+                    (flags and IpPacketCodec.TCP_FIN) == 0
+                ) {
+                    session.dupAckCount++
+                    if (session.dupAckCount == 2 || session.dupAckCount == 4) {
+                        retransmitChunk = session.unackedS2c.firstOrNull()?.also {
+                            it.lastSentMs = System.currentTimeMillis()
+                        }
+                    }
+                }
+            }
+
+            retransmitChunk?.let { chunk ->
                 writeToTun(
                     IpPacketCodec.buildTcpPacket(
                         srcIp = session.remoteIpBytes,
                         srcPort = session.remotePort,
                         dstIp = session.clientIpBytes,
                         dstPort = session.clientPort,
-                        seqNum = session.mySeq,
+                        seqNum = chunk.seqStart,
                         ackNum = session.clientSeq,
-                        flags = IpPacketCodec.TCP_ACK
-                    )
-                )
-
-                if (payload.size >= 40) {
-                    lastTrafficMs = System.currentTimeMillis()
-                    sawAnyGameTraffic = true
-                }
-                if (running) {
-                    captureQueue.trySend(
-                    RawPacketEvent(
-                        timestampMs = System.currentTimeMillis(),
-                        protocol = ProtocolType.TCP,
-                        direction = Direction.C2S,
-                        srcIp = pkt.srcIp,
-                        srcPort = pkt.srcPort,
-                        dstIp = pkt.dstIp,
-                        dstPort = pkt.dstPort,
-                        ipPacket = raw.copyOf(rawLen),
-                        payload = payload
-                    )
-                )
-                }
-            } else {
-                // Re-ACK expected seq on duplicate/out-of-order segment
-                writeToTun(
-                    IpPacketCodec.buildTcpPacket(
-                        srcIp = session.remoteIpBytes,
-                        srcPort = session.remotePort,
-                        dstIp = session.clientIpBytes,
-                        dstPort = session.clientPort,
-                        seqNum = session.mySeq,
-                        ackNum = session.clientSeq,
-                        flags = IpPacketCodec.TCP_ACK
+                        flags = IpPacketCodec.TCP_PSH or IpPacketCodec.TCP_ACK,
+                        payload = chunk.data
                     )
                 )
             }
+            if (resumeRead) {
+                requestTcpRead(session)
+            }
         }
 
-        if ((flags and IpPacketCodec.TCP_FIN) != 0) {
-            session.clientSeq = (session.clientSeq + 1L) and 0xFFFFFFFFL
-            session.state = TcpState.CLOSING
+        // 2. Process C2S payload with exact sequence reassembly + head-preserving outbound queue
+        if (pkt.payloadLength > 0 && !session.clientFinReceived) {
+            val payload = raw.copyOfRange(pkt.payloadOffset, pkt.payloadOffset + pkt.payloadLength)
+            val orderedChunks = ArrayList<ByteArray>(4)
+
+            synchronized(session.outLock) {
+                val diff = seqDiff(pkt.tcpSeq, session.clientSeq)
+                if (diff == 0) {
+                    orderedChunks.add(payload)
+                    session.clientSeq = (session.clientSeq + payload.size.toLong()) and 0xFFFFFFFFL
+                } else if (diff < 0) {
+                    val overlap = diff + payload.size
+                    if (overlap > 0) {
+                        val slice = payload.copyOfRange(-diff, payload.size)
+                        orderedChunks.add(slice)
+                        session.clientSeq = (session.clientSeq + slice.size.toLong()) and 0xFFFFFFFFL
+                    }
+                } else if (diff <= 65535 && session.oooSegments.size < 32) {
+                    session.oooSegments[pkt.tcpSeq] = payload
+                }
+
+                // Drain contiguous out-of-order segments if any are now ready
+                while (session.oooSegments.isNotEmpty()) {
+                    val readyKey = session.oooSegments.keys.firstOrNull { seqDiff(it, session.clientSeq) <= 0 } ?: break
+                    val seg = session.oooSegments.remove(readyKey) ?: break
+                    val segDiff = seqDiff(readyKey, session.clientSeq)
+                    if (segDiff == 0) {
+                        orderedChunks.add(seg)
+                        session.clientSeq = (session.clientSeq + seg.size.toLong()) and 0xFFFFFFFFL
+                    } else if (segDiff < 0 && segDiff + seg.size > 0) {
+                        val slice = seg.copyOfRange(-segDiff, seg.size)
+                        orderedChunks.add(slice)
+                        session.clientSeq = (session.clientSeq + slice.size.toLong()) and 0xFFFFFFFFL
+                    }
+                }
+
+                for (chunk in orderedChunks) {
+                    session.pendingOut.addLast(ByteBuffer.wrap(chunk))
+                }
+            }
+
+            if (orderedChunks.isNotEmpty()) {
+                requestTcpWrite(session)
+            }
+
+            // Immediate ACK for client segment (or dup-ACK if segment was OOO/duplicate)
             writeToTun(
                 IpPacketCodec.buildTcpPacket(
                     srcIp = session.remoteIpBytes,
@@ -429,16 +612,64 @@ class NetTraceVpnService : VpnService() {
                     dstPort = session.clientPort,
                     seqNum = session.mySeq,
                     ackNum = session.clientSeq,
-                    flags = IpPacketCodec.TCP_FIN or IpPacketCodec.TCP_ACK
+                    flags = IpPacketCodec.TCP_ACK
                 )
             )
-            closeTcpSession(session)
+
+            for (chunk in orderedChunks) {
+                if (!session.excludeCapture && looksLikeTlsOrHttp(chunk)) {
+                    session.excludeCapture = true
+                }
+                if (running && !session.excludeCapture) {
+                    if (chunk.size >= 40) {
+                        lastTrafficMs = System.currentTimeMillis()
+                        sawAnyGameTraffic = true
+                    }
+                    captureQueue.trySend(
+                        RawPacketEvent(
+                            timestampMs = System.currentTimeMillis(),
+                            protocol = ProtocolType.TCP,
+                            direction = Direction.C2S,
+                            srcIp = pkt.srcIp,
+                            srcPort = pkt.srcPort,
+                            dstIp = pkt.dstIp,
+                            dstPort = pkt.dstPort,
+                            ipPacket = raw.copyOf(rawLen),
+                            payload = chunk
+                        )
+                    )
+                }
+            }
+        }
+
+        // 3. Proper TCP half-close on FIN: flush outbound then shutdownOutput, KEEP OP_READ open for response!
+        if ((flags and IpPacketCodec.TCP_FIN) != 0) {
+            val finSeqEnd = (pkt.tcpSeq + pkt.payloadLength.toLong()) and 0xFFFFFFFFL
+            if (!session.clientFinReceived && seqDiff(finSeqEnd, session.clientSeq) <= 0) {
+                session.clientFinReceived = true
+                session.clientSeq = (session.clientSeq + 1L) and 0xFFFFFFFFL
+                writeToTun(
+                    IpPacketCodec.buildTcpPacket(
+                        srcIp = session.remoteIpBytes,
+                        srcPort = session.remotePort,
+                        dstIp = session.clientIpBytes,
+                        dstPort = session.clientPort,
+                        seqNum = session.mySeq,
+                        ackNum = session.clientSeq,
+                        flags = IpPacketCodec.TCP_ACK
+                    )
+                )
+                requestTcpWrite(session)
+            }
+            if (session.serverFinSent && session.clientFinReceived) {
+                closeTcpSession(session)
+            }
         }
     }
 
     private fun runSelectorLoop() {
         val sel = selector ?: return
-        val readBuf = ByteBuffer.allocate(32768)
+        val readBuf = ByteBuffer.allocate(8192)
 
         while (running) {
             while (true) {
@@ -482,19 +713,22 @@ class NetTraceVpnService : VpnService() {
                                     payload = payload
                                 )
                                 writeToTun(ipPkt)
-                                captureQueue.trySend(
-                                    RawPacketEvent(
-                                        timestampMs = System.currentTimeMillis(),
-                                        protocol = ProtocolType.UDP,
-                                        direction = Direction.S2C,
-                                        srcIp = att.remoteIp,
-                                        srcPort = att.remotePort,
-                                        dstIp = VPN_ADDR,
-                                        dstPort = att.clientPort,
-                                        ipPacket = ipPkt,
-                                        payload = payload
+
+                                if (!att.excludeCapture) {
+                                    captureQueue.trySend(
+                                        RawPacketEvent(
+                                            timestampMs = System.currentTimeMillis(),
+                                            protocol = ProtocolType.UDP,
+                                            direction = Direction.S2C,
+                                            srcIp = att.remoteIp,
+                                            srcPort = att.remotePort,
+                                            dstIp = VPN_ADDR,
+                                            dstPort = att.clientPort,
+                                            ipPacket = ipPkt,
+                                            payload = payload
+                                        )
                                     )
-                                )
+                                }
                             }
                         }
                     }
@@ -504,18 +738,21 @@ class NetTraceVpnService : VpnService() {
                             try {
                                 if (att.channel.finishConnect()) {
                                     att.state = TcpState.ESTABLISHED
+                                    val synSeq = att.mySeq
+                                    att.mySeq = (synSeq + 1L) and 0xFFFFFFFFL
+                                    att.clientAckedSeq = att.mySeq
                                     val synAck = IpPacketCodec.buildTcpPacket(
                                         srcIp = att.remoteIpBytes,
                                         srcPort = att.remotePort,
                                         dstIp = att.clientIpBytes,
                                         dstPort = att.clientPort,
-                                        seqNum = att.mySeq,
+                                        seqNum = synSeq,
                                         ackNum = att.clientSeq,
                                         flags = IpPacketCodec.TCP_SYN or IpPacketCodec.TCP_ACK
                                     )
-                                    att.mySeq = (att.mySeq + 1L) and 0xFFFFFFFFL
                                     writeToTun(synAck)
-                                    key.interestOps(SelectionKey.OP_READ or if (att.pendingOut.isNotEmpty()) SelectionKey.OP_WRITE else 0)
+                                    val hasOut = synchronized(att.outLock) { att.pendingOut.isNotEmpty() }
+                                    key.interestOps(SelectionKey.OP_READ or if (hasOut) SelectionKey.OP_WRITE else 0)
                                 }
                             } catch (_: Exception) {
                                 writeToTun(
@@ -536,77 +773,133 @@ class NetTraceVpnService : VpnService() {
                             flushTcpPending(att, key)
                         }
                         if (key.isValid && key.isReadable) {
+                            val maxInFlight = att.clientWindow.coerceIn(4096, 32768)
+                            val avail = maxInFlight - att.unackedBytes
+                            if (avail < S2C_CHUNK_SIZE) {
+                                att.readPausedForWindow = true
+                                key.interestOps(key.interestOps() and SelectionKey.OP_READ.inv())
+                                continue
+                            }
+
                             readBuf.clear()
+                            readBuf.limit(minOf(readBuf.capacity(), avail))
                             val n = try {
                                 att.channel.read(readBuf)
                             } catch (_: Exception) {
                                 -1
                             }
+
                             if (n > 0) {
-                                att.lastActiveMs = System.currentTimeMillis()
+                                val now = System.currentTimeMillis()
+                                att.lastActiveMs = now
                                 val payload = ByteArray(n)
                                 readBuf.flip()
                                 readBuf.get(payload)
 
-                                // Split into MSS chunks (1400B) so TUN never exceeds MTU
+                                if (!att.excludeCapture && looksLikeTlsOrHttp(payload)) {
+                                    att.excludeCapture = true
+                                }
+
                                 var offset = 0
                                 while (offset < payload.size) {
-                                    val chunkLen = minOf(1400, payload.size - offset)
+                                    val chunkLen = minOf(S2C_CHUNK_SIZE, payload.size - offset)
                                     val chunk = payload.copyOfRange(offset, offset + chunkLen)
+                                    val chunkSeq: Long
+                                    synchronized(att.s2cLock) {
+                                        chunkSeq = att.mySeq
+                                        att.mySeq = (chunkSeq + chunkLen.toLong()) and 0xFFFFFFFFL
+                                        att.unackedS2c.addLast(UnackedChunk(chunkSeq, chunk, now))
+                                        att.unackedBytes += chunkLen
+                                    }
+
                                     val ipPkt = IpPacketCodec.buildTcpPacket(
                                         srcIp = att.remoteIpBytes,
                                         srcPort = att.remotePort,
                                         dstIp = att.clientIpBytes,
                                         dstPort = att.clientPort,
-                                        seqNum = att.mySeq,
+                                        seqNum = chunkSeq,
                                         ackNum = att.clientSeq,
                                         flags = IpPacketCodec.TCP_PSH or IpPacketCodec.TCP_ACK,
                                         payload = chunk
                                     )
-                                    att.mySeq = (att.mySeq + chunkLen.toLong()) and 0xFFFFFFFFL
                                     writeToTun(ipPkt)
+
+                                    if (!att.excludeCapture) {
+                                        captureQueue.trySend(
+                                            RawPacketEvent(
+                                                timestampMs = now,
+                                                protocol = ProtocolType.TCP,
+                                                direction = Direction.S2C,
+                                                srcIp = att.remoteIp,
+                                                srcPort = att.remotePort,
+                                                dstIp = VPN_ADDR,
+                                                dstPort = att.clientPort,
+                                                ipPacket = ipPkt,
+                                                payload = chunk
+                                            )
+                                        )
+                                    }
                                     offset += chunkLen
                                 }
-
-                                captureQueue.trySend(
-                                    RawPacketEvent(
-                                        timestampMs = System.currentTimeMillis(),
-                                        protocol = ProtocolType.TCP,
-                                        direction = Direction.S2C,
-                                        srcIp = att.remoteIp,
-                                        srcPort = att.remotePort,
-                                        dstIp = VPN_ADDR,
-                                        dstPort = att.clientPort,
-                                        ipPacket = IpPacketCodec.buildTcpPacket(
+                            } else if (n < 0) {
+                                if (!att.serverFinSent) {
+                                    att.serverFinSent = true
+                                    att.serverFinAtMs = System.currentTimeMillis()
+                                    val finSeq: Long
+                                    synchronized(att.s2cLock) {
+                                        finSeq = att.mySeq
+                                        att.mySeq = (finSeq + 1L) and 0xFFFFFFFFL
+                                    }
+                                    writeToTun(
+                                        IpPacketCodec.buildTcpPacket(
                                             srcIp = att.remoteIpBytes,
                                             srcPort = att.remotePort,
                                             dstIp = att.clientIpBytes,
                                             dstPort = att.clientPort,
-                                            seqNum = att.mySeq,
+                                            seqNum = finSeq,
                                             ackNum = att.clientSeq,
-                                            flags = IpPacketCodec.TCP_PSH or IpPacketCodec.TCP_ACK,
-                                            payload = payload
-                                        ),
-                                        payload = payload
+                                            flags = IpPacketCodec.TCP_FIN or IpPacketCodec.TCP_ACK
+                                        )
                                     )
-                                )
-                            } else if (n < 0) {
-                                writeToTun(
-                                    IpPacketCodec.buildTcpPacket(
-                                        srcIp = att.remoteIpBytes,
-                                        srcPort = att.remotePort,
-                                        dstIp = att.clientIpBytes,
-                                        dstPort = att.clientPort,
-                                        seqNum = att.mySeq,
-                                        ackNum = att.clientSeq,
-                                        flags = IpPacketCodec.TCP_FIN or IpPacketCodec.TCP_ACK
-                                    )
-                                )
-                                closeTcpSession(att)
+                                }
+                                if (key.isValid) {
+                                    key.interestOps(key.interestOps() and SelectionKey.OP_READ.inv())
+                                }
+                                if (att.clientFinReceived) {
+                                    closeTcpSession(att)
+                                }
                             }
                         }
                     }
                 }
+            }
+        }
+    }
+
+    private fun retransmitStalledS2c(now: Long) {
+        for (session in tcpSessions.values) {
+            if (session.state != TcpState.ESTABLISHED) continue
+            var chunkToSend: UnackedChunk? = null
+            synchronized(session.s2cLock) {
+                val head = session.unackedS2c.firstOrNull()
+                if (head != null && now - head.lastSentMs >= 800L) {
+                    head.lastSentMs = now
+                    chunkToSend = head
+                }
+            }
+            chunkToSend?.let { chunk ->
+                writeToTun(
+                    IpPacketCodec.buildTcpPacket(
+                        srcIp = session.remoteIpBytes,
+                        srcPort = session.remotePort,
+                        dstIp = session.clientIpBytes,
+                        dstPort = session.clientPort,
+                        seqNum = chunk.seqStart,
+                        ackNum = session.clientSeq,
+                        flags = IpPacketCodec.TCP_PSH or IpPacketCodec.TCP_ACK,
+                        payload = chunk.data
+                    )
+                )
             }
         }
     }
@@ -622,25 +915,44 @@ class NetTraceVpnService : VpnService() {
         selector?.wakeup()
     }
 
+    private fun requestTcpRead(session: TcpSession) {
+        pendingRegistrations.add {
+            val sel = selector ?: return@add
+            val key = session.channel.keyFor(sel)
+            if (key != null && key.isValid && session.state == TcpState.ESTABLISHED && !session.serverFinSent) {
+                key.interestOps(key.interestOps() or SelectionKey.OP_READ)
+            }
+        }
+        selector?.wakeup()
+    }
+
     private fun flushTcpPending(session: TcpSession, key: SelectionKey) {
         try {
-            while (true) {
-                val next = session.pendingOut.peek() ?: break
-                val buf = ByteBuffer.wrap(next)
-                session.channel.write(buf)
-                if (buf.hasRemaining()) {
-                    // Partial write: replace head with remaining slice
-                    session.pendingOut.poll()
-                    val rem = ByteArray(buf.remaining())
-                    buf.get(rem)
-                    session.pendingOut.add(rem)
-                    return
-                } else {
-                    session.pendingOut.poll()
+            var emptyNow: Boolean
+            synchronized(session.outLock) {
+                while (true) {
+                    val head = session.pendingOut.firstOrNull() ?: break
+                    session.channel.write(head)
+                    if (head.hasRemaining()) {
+                        // Leave partially-written ByteBuffer at HEAD so byte stream stays strictly ordered
+                        return
+                    }
+                    session.pendingOut.removeFirst()
                 }
+                emptyNow = session.pendingOut.isEmpty()
             }
-            if (key.isValid) {
-                key.interestOps(key.interestOps() and SelectionKey.OP_WRITE.inv())
+
+            if (emptyNow) {
+                if (key.isValid) {
+                    key.interestOps(key.interestOps() and SelectionKey.OP_WRITE.inv())
+                }
+                if (session.clientFinReceived && !session.outputShutDown) {
+                    session.outputShutDown = true
+                    try {
+                        session.channel.shutdownOutput()
+                    } catch (_: Exception) {
+                    }
+                }
             }
         } catch (_: Exception) {
             closeTcpSession(session)
@@ -663,8 +975,8 @@ class NetTraceVpnService : VpnService() {
                 srcPort = pkt.dstPort,
                 dstIp = pkt.srcIpBytes,
                 dstPort = pkt.srcPort,
-                seqNum = 0L,
-                ackNum = (pkt.tcpSeq + 1L) and 0xFFFFFFFFL,
+                seqNum = if ((pkt.tcpFlags and IpPacketCodec.TCP_ACK) != 0) pkt.tcpAck else 0L,
+                ackNum = (pkt.tcpSeq + pkt.payloadLength.toLong() + if ((pkt.tcpFlags and (IpPacketCodec.TCP_SYN or IpPacketCodec.TCP_FIN)) != 0) 1L else 0L) and 0xFFFFFFFFL,
                 flags = IpPacketCodec.TCP_RST or IpPacketCodec.TCP_ACK
             )
         )
@@ -680,10 +992,12 @@ class NetTraceVpnService : VpnService() {
         try { session.channel.close() } catch (_: Exception) {}
     }
 
-    private fun cleanupIdleSessions() {
-        val now = System.currentTimeMillis()
-        udpSessions.values.filter { now - it.lastActiveMs > 120_000 }.forEach { closeUdpSession(it) }
-        tcpSessions.values.filter { now - it.lastActiveMs > 180_000 }.forEach { closeTcpSession(it) }
+    private fun cleanupIdleSessions(now: Long) {
+        udpSessions.values.filter { now - it.lastActiveMs > 120_000L }.forEach { closeUdpSession(it) }
+        tcpSessions.values.filter { s ->
+            (now - s.lastActiveMs > 180_000L) ||
+                (s.serverFinSent && s.serverFinAtMs > 0L && now - s.serverFinAtMs > 8_000L)
+        }.forEach { closeTcpSession(it) }
     }
 
     private fun stopVpn() {
@@ -749,7 +1063,9 @@ class NetTraceVpnService : VpnService() {
                 ev.eventType == UsageEvents.Event.MOVE_TO_BACKGROUND
 
             if (isResumed) {
-                lastPkg = pkg
+                if (pkg !in AUTH_HELPER_PACKAGES) {
+                    lastPkg = pkg
+                }
                 if (pkg in TARGET_PACKAGES) {
                     lastGamePaused = false
                 }
@@ -759,7 +1075,7 @@ class NetTraceVpnService : VpnService() {
         }
 
         if (lastPkg == null) return GameFgState.UNKNOWN
-        return if (lastPkg in TARGET_PACKAGES && !lastGamePaused) {
+        return if (lastPkg in TARGET_PACKAGES || !lastGamePaused) {
             GameFgState.IN_GAME
         } else {
             GameFgState.LEFT_GAME

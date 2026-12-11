@@ -96,6 +96,23 @@
             android:text="MATCH_LOADING (448) · CRC7 OK"
             android:textColor="#FBBF24"
             android:textSize="9sp" />
+
+        <TextView
+            android:id="@+id/tvOvIdentity"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="4dp"
+            android:background="@drawable/bg_identity_badge"
+            android:ellipsize="end"
+            android:fontFamily="monospace"
+            android:maxLines="1"
+            android:paddingStart="6dp"
+            android:paddingTop="2dp"
+            android:paddingEnd="6dp"
+            android:paddingBottom="2dp"
+            android:textColor="#F472B6"
+            android:textSize="9sp"
+            android:visibility="gone" />
     </LinearLayout>
 
 </LinearLayout>

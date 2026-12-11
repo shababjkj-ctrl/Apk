@@ -13,10 +13,16 @@ import android.content.Intent
 import android.content.res.ColorStateList
 import android.graphics.Color
 import android.graphics.PixelFormat
+import android.graphics.Typeface
 import android.net.VpnService
 import android.os.Build
 import android.os.IBinder
 import android.provider.Settings
+import android.text.Spannable
+import android.text.SpannableStringBuilder
+import android.text.style.BackgroundColorSpan
+import android.text.style.ForegroundColorSpan
+import android.text.style.StyleSpan
 import android.view.Gravity
 import android.view.LayoutInflater
 import android.view.MotionEvent
@@ -71,6 +77,81 @@ class OverlayControlService : Service() {
             }
             tv.backgroundTintList = ColorStateList.valueOf(Color.parseColor(bgHex))
             tv.setTextColor(Color.parseColor(fgHex))
+        }
+
+        fun formatIdentityBadge(uid: String?, nickname: String?): SpannableStringBuilder {
+            val ssb = SpannableStringBuilder()
+            if (!uid.isNullOrBlank()) {
+                val labelStart = ssb.length
+                ssb.append("UID ")
+                ssb.setSpan(ForegroundColorSpan(Color.parseColor("#22D3EE")), labelStart, ssb.length, Spannable.SPAN_EXCLUSIVE_EXCLUSIVE)
+                ssb.setSpan(StyleSpan(Typeface.BOLD), labelStart, ssb.length, Spannable.SPAN_EXCLUSIVE_EXCLUSIVE)
+
+                val valStart = ssb.length
+                ssb.append(uid)
+                ssb.setSpan(ForegroundColorSpan(Color.parseColor("#FDE047")), valStart, ssb.length, Spannable.SPAN_EXCLUSIVE_EXCLUSIVE)
+                ssb.setSpan(StyleSpan(Typeface.BOLD), valStart, ssb.length, Spannable.SPAN_EXCLUSIVE_EXCLUSIVE)
+            }
+            if (!uid.isNullOrBlank() && !nickname.isNullOrBlank()) {
+                val sepStart = ssb.length
+                ssb.append("  ·  ")
+                ssb.setSpan(ForegroundColorSpan(Color.parseColor("#64748B")), sepStart, ssb.length, Spannable.SPAN_EXCLUSIVE_EXCLUSIVE)
+            }
+            if (!nickname.isNullOrBlank()) {
+                val labelStart = ssb.length
+                ssb.append("NICK ")
+                ssb.setSpan(ForegroundColorSpan(Color.parseColor("#F472B6")), labelStart, ssb.length, Spannable.SPAN_EXCLUSIVE_EXCLUSIVE)
+                ssb.setSpan(StyleSpan(Typeface.BOLD), labelStart, ssb.length, Spannable.SPAN_EXCLUSIVE_EXCLUSIVE)
+
+                val valStart = ssb.length
+                ssb.append(nickname)
+                ssb.setSpan(ForegroundColorSpan(Color.parseColor("#A7F3D0")), valStart, ssb.length, Spannable.SPAN_EXCLUSIVE_EXCLUSIVE)
+                ssb.setSpan(StyleSpan(Typeface.BOLD), valStart, ssb.length, Spannable.SPAN_EXCLUSIVE_EXCLUSIVE)
+            }
+            return ssb
+        }
+
+        fun highlightDetailIdentities(
+            raw: String,
+            uid: String?,
+            nickname: String?
+        ): SpannableStringBuilder {
+            val ssb = SpannableStringBuilder(raw)
+
+            fun highlightAllTokens(tokenList: String?, fgHex: String, bgHex: String) {
+                if (tokenList.isNullOrBlank()) return
+                val fg = Color.parseColor(fgHex)
+                val bg = Color.parseColor(bgHex)
+                for (rawTok in tokenList.split(",")) {
+                    val tok = rawTok.trim()
+                    if (tok.length < 2) continue
+                    var idx = raw.indexOf(tok)
+                    while (idx >= 0) {
+                        val end = idx + tok.length
+                        ssb.setSpan(BackgroundColorSpan(bg), idx, end, Spannable.SPAN_EXCLUSIVE_EXCLUSIVE)
+                        ssb.setSpan(ForegroundColorSpan(fg), idx, end, Spannable.SPAN_EXCLUSIVE_EXCLUSIVE)
+                        ssb.setSpan(StyleSpan(Typeface.BOLD), idx, end, Spannable.SPAN_EXCLUSIVE_EXCLUSIVE)
+                        idx = raw.indexOf(tok, end)
+                    }
+                }
+            }
+
+            fun highlightPrefix(prefix: String, fgHex: String) {
+                val fg = Color.parseColor(fgHex)
+                var idx = raw.indexOf(prefix)
+                while (idx >= 0) {
+                    val end = idx + prefix.length
+                    ssb.setSpan(ForegroundColorSpan(fg), idx, end, Spannable.SPAN_EXCLUSIVE_EXCLUSIVE)
+                    ssb.setSpan(StyleSpan(Typeface.BOLD), idx, end, Spannable.SPAN_EXCLUSIVE_EXCLUSIVE)
+                    idx = raw.indexOf(prefix, end)
+                }
+            }
+
+            highlightPrefix("UID:", "#22D3EE")
+            highlightPrefix("NICK:", "#F472B6")
+            highlightAllTokens(uid, "#FDE047", "#1E3A5F")
+            highlightAllTokens(nickname, "#F472B6", "#3B0764")
+            return ssb
         }
     }
 
@@ -502,6 +583,8 @@ class OverlayControlService : Service() {
 
         val sb = StringBuilder()
         sb.appendLine("#${pkt.seq} · [${pkt.actionTag}] · ${pkt.protocol} ${pkt.direction} · ${pkt.payloadLength}B")
+        pkt.capturedUid?.let { sb.appendLine("UID: $it") }
+        pkt.capturedNickname?.let { sb.appendLine("NICK: $it") }
         sb.appendLine("Category: ${pkt.category} (${pkt.labelSource})")
         if (pkt.actionDetail.isNotBlank()) {
             sb.appendLine("Type: ${pkt.actionDetail}")
@@ -524,7 +607,7 @@ class OverlayControlService : Service() {
         sb.appendLine("\n[Wire Hex]")
         sb.appendLine(pkt.payloadHex.chunked(28).joinToString("\n"))
 
-        tvDetailBody?.text = sb.toString()
+        tvDetailBody?.text = highlightDetailIdentities(sb.toString(), pkt.capturedUid, pkt.capturedNickname)
         rvPackets?.visibility = View.GONE
         detailBox?.visibility = View.VISIBLE
     }
@@ -647,6 +730,7 @@ class OverlayControlService : Service() {
             private val tvEndpoint: TextView = itemView.findViewById(R.id.tvOvEndpoint)
             private val tvSize: TextView = itemView.findViewById(R.id.tvOvSize)
             private val tvSummary: TextView = itemView.findViewById(R.id.tvOvSummary)
+            private val tvIdentity: TextView = itemView.findViewById(R.id.tvOvIdentity)
 
             fun bind(item: DecodedPacket) {
                 tvProto.text = "${item.protocol} ${item.direction}"
@@ -658,11 +742,13 @@ class OverlayControlService : Service() {
                     tvProto.setTextColor(Color.parseColor("#38BDF8"))
                 }
 
-                val stripColor = when (item.category) {
-                    "FIRE" -> "#F97316"
-                    "DAMAGE" -> "#EF4444"
-                    "ZONE" -> "#A855F7"
-                    "LOBBY_TCP" -> "#22D3EE"
+                val hasIdentity = !item.capturedUid.isNullOrBlank() || !item.capturedNickname.isNullOrBlank()
+                val stripColor = when {
+                    hasIdentity -> "#EC4899"
+                    item.category == "FIRE" -> "#F97316"
+                    item.category == "DAMAGE" -> "#EF4444"
+                    item.category == "ZONE" -> "#A855F7"
+                    item.category == "LOBBY_TCP" -> "#22D3EE"
                     else -> if (item.protocol == ProtocolType.UDP) "#10B981" else "#38BDF8"
                 }
                 strip.setBackgroundColor(Color.parseColor(stripColor))
@@ -678,6 +764,12 @@ class OverlayControlService : Service() {
                 tvSummary.setTextColor(
                     if (item.decoded) Color.parseColor("#FBBF24") else Color.parseColor("#64748B")
                 )
+                if (hasIdentity) {
+                    tvIdentity.visibility = View.VISIBLE
+                    tvIdentity.text = formatIdentityBadge(item.capturedUid, item.capturedNickname)
+                } else {
+                    tvIdentity.visibility = View.GONE
+                }
                 itemView.setOnClickListener { onClick(item) }
             }
         }
