@@ -807,20 +807,10 @@ class MainActivity : AppCompatActivity() {
             items.add("Pick Folder via SAF ($pkg/files)")
             actions.add {
                 pendingSafPackage = pkg
-                val safIntent = Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).apply {
-                    addFlags(
-                        Intent.FLAG_GRANT_READ_URI_PERMISSION or
-                            Intent.FLAG_GRANT_WRITE_URI_PERMISSION or
-                            Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION
-                    )
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                        val initial = Uri.parse(
-                            "content://com.android.externalstorage.documents/document/primary%3AAndroid%2Fdata%2F$pkg%2Ffiles"
-                        )
-                        putExtra(DocumentsContract.EXTRA_INITIAL_URI, initial)
-                    }
-                }
-                safTreeLauncher.launch(safIntent)
+                val initial = Uri.parse(
+                    "content://com.android.externalstorage.documents/document/primary%3AAndroid%2Fdata%2F$pkg%2Ffiles"
+                )
+                safTreeLauncher.launch(initial)
             }
         }
         items.add("Copy localconfig.json to Clipboard")
