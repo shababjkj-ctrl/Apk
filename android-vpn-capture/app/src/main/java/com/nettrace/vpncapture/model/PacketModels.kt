@@ -1,6 +1,6 @@
 package com.nettrace.vpncapture.model
 
-enum class ProtocolType { TCP, UDP }
+enum class ProtocolType { TCP, UDP, HTTP }
 enum class Direction { C2S, S2C }
 
 data class RawPacketEvent(
@@ -61,6 +61,7 @@ data class DecodedPacket(
     val protobufTree: List<ProtoField>? = null,
     val capturedUid: String? = null,
     val capturedNickname: String? = null,
+    val httpHeaders: String? = null,
     val error: String? = null
 )
 

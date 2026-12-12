@@ -36,6 +36,7 @@ object CaptureStore {
     private val tcpDecodedJson = JSONArray()
     private val udpRawJson = JSONArray()
     private val udpDecodedJson = JSONArray()
+    private val httpJson = JSONArray()
     private val udpKeysJson = JSONArray()
     private val sessionKeysJson = JSONArray()
 
@@ -59,6 +60,7 @@ object CaptureStore {
 
     val lastError = MutableStateFlow<String?>(null)
     val isOverlayRunning = MutableStateFlow(false)
+    val isHttpProxyRunning = MutableStateFlow(false)
     val vpnRunningState = MutableStateFlow(false)
     val cmdLabelsFlow = MutableStateFlow<Map<Int, String>>(emptyMap())
     val tlsFlowCount = MutableStateFlow(0L)
@@ -95,6 +97,7 @@ object CaptureStore {
     data class CaptureStats(
         val tcpCount: Long = 0,
         val udpCount: Long = 0,
+        val httpCount: Long = 0,
         val decodedCount: Long = 0,
         val totalBytes: Long = 0
     )
@@ -159,15 +162,17 @@ object CaptureStore {
             val sanitizedAny = loadArrayInto(File(dir, "Udp_PaCkets.json"), udpRawJson, sanitizeLegacy = true) or
                 loadArrayInto(File(dir, "Tcp_PaCket.json"), tcpRawJson, sanitizeLegacy = true) or
                 loadArrayInto(File(dir, "Udp_DeCoded_DaTa.json"), udpDecodedJson, sanitizeLegacy = true) or
-                loadArrayInto(File(dir, "Tcp_DeCoded_DaTa.json"), tcpDecodedJson, sanitizeLegacy = true)
+                loadArrayInto(File(dir, "Tcp_DeCoded_DaTa.json"), tcpDecodedJson, sanitizeLegacy = true) or
+                loadArrayInto(File(dir, "Https.json"), httpJson, sanitizeLegacy = true)
             loadArrayInto(File(dir, "UdpxKey.json"), udpKeysJson, sanitizeLegacy = false)
             loadArrayInto(File(dir, "session_keys.json"), sessionKeysJson, sanitizeLegacy = false)
 
-            // Ensure all 7 fixed files exist on disk from the start
+            // Ensure all 8 fixed files exist on disk from the start
             ensureFileExists(File(dir, "Udp_PaCkets.json"), udpRawJson.toString(2))
             ensureFileExists(File(dir, "Tcp_PaCket.json"), tcpRawJson.toString(2))
             ensureFileExists(File(dir, "Udp_DeCoded_DaTa.json"), udpDecodedJson.toString(2))
             ensureFileExists(File(dir, "Tcp_DeCoded_DaTa.json"), tcpDecodedJson.toString(2))
+            ensureFileExists(File(dir, "Https.json"), httpJson.toString(2))
             ensureFileExists(File(dir, "UdpxKey.json"), udpKeysJson.toString(2))
             ensureFileExists(File(dir, "session_keys.json"), sessionKeysJson.toString(2))
 
@@ -204,7 +209,8 @@ object CaptureStore {
             _stats.value = CaptureStats(
                 tcpCount = tcpRawJson.length().toLong(),
                 udpCount = udpRawJson.length().toLong(),
-                decodedCount = (tcpDecodedJson.length() + udpDecodedJson.length()).toLong(),
+                httpCount = httpJson.length().toLong(),
+                decodedCount = (tcpDecodedJson.length() + udpDecodedJson.length() + httpJson.length()).toLong(),
                 totalBytes = 0L
             )
             sessionKeyCount.value = sessionKeysJson.length()
@@ -428,10 +434,10 @@ object CaptureStore {
                     updatedCount++
                     if (existingDecSeqs.add(nextPkt.seq)) {
                         val decObj = packetToJson(nextPkt, includeDecoded = true)
-                        if (nextPkt.protocol == ProtocolType.TCP) {
-                            tcpDecodedJson.put(decObj)
-                        } else {
-                            udpDecodedJson.put(decObj)
+                        when (nextPkt.protocol) {
+                            ProtocolType.TCP -> tcpDecodedJson.put(decObj)
+                            ProtocolType.UDP -> udpDecodedJson.put(decObj)
+                            ProtocolType.HTTP -> httpJson.put(decObj)
                         }
                     }
                 }
@@ -441,7 +447,7 @@ object CaptureStore {
                 _packetFeed.value = packets.toList()
                 val prev = _stats.value
                 _stats.value = prev.copy(
-                    decodedCount = (tcpDecodedJson.length() + udpDecodedJson.length()).toLong()
+                    decodedCount = (tcpDecodedJson.length() + udpDecodedJson.length() + httpJson.length()).toLong()
                 )
                 dirty = true
             }
@@ -522,12 +528,18 @@ object CaptureStore {
             }
             packets.addFirst(pkt)
 
-            if (pkt.protocol == ProtocolType.TCP) {
-                tcpRawJson.put(rawObj)
-                if (decObj != null) tcpDecodedJson.put(decObj)
-            } else {
-                udpRawJson.put(rawObj)
-                if (decObj != null) udpDecodedJson.put(decObj)
+            when (pkt.protocol) {
+                ProtocolType.TCP -> {
+                    tcpRawJson.put(rawObj)
+                    if (decObj != null) tcpDecodedJson.put(decObj)
+                }
+                ProtocolType.UDP -> {
+                    udpRawJson.put(rawObj)
+                    if (decObj != null) udpDecodedJson.put(decObj)
+                }
+                ProtocolType.HTTP -> {
+                    httpJson.put(decObj ?: rawObj)
+                }
             }
             dirty = true
 
@@ -553,7 +565,8 @@ object CaptureStore {
             _stats.value = CaptureStats(
                 tcpCount = tcpRawJson.length().toLong(),
                 udpCount = udpRawJson.length().toLong(),
-                decodedCount = (tcpDecodedJson.length() + udpDecodedJson.length()).toLong(),
+                httpCount = httpJson.length().toLong(),
+                decodedCount = (tcpDecodedJson.length() + udpDecodedJson.length() + httpJson.length()).toLong(),
                 totalBytes = prev.totalBytes + pkt.payloadLength
             )
             if (packets.size <= 15 || nowMs - lastFeedEmitMs >= 150L) {
@@ -591,6 +604,7 @@ object CaptureStore {
             clearJsonArray(tcpDecodedJson)
             clearJsonArray(udpRawJson)
             clearJsonArray(udpDecodedJson)
+            clearJsonArray(httpJson)
             clearJsonArray(udpKeysJson)
             clearJsonArray(sessionKeysJson)
             recentPulseWindow.clear()
@@ -613,6 +627,7 @@ object CaptureStore {
         val tcpRawText: String
         val udpDecText: String
         val tcpDecText: String
+        val httpText: String
         val udpKeyText: String
         val sessKeyText: String
         val categoriesText: String
@@ -625,6 +640,7 @@ object CaptureStore {
             tcpRawText = tcpRawJson.toString(2)
             udpDecText = udpDecodedJson.toString(2)
             tcpDecText = tcpDecodedJson.toString(2)
+            httpText = httpJson.toString(2)
             udpKeyText = udpKeysJson.toString(2)
             sessKeyText = sessionKeysJson.toString(2)
             categoriesText = buildCategoriesJsonLocked()
@@ -634,6 +650,7 @@ object CaptureStore {
         writeAtomicText(File(dir, "Tcp_PaCket.json"), tcpRawText)
         writeAtomicText(File(dir, "Udp_DeCoded_DaTa.json"), udpDecText)
         writeAtomicText(File(dir, "Tcp_DeCoded_DaTa.json"), tcpDecText)
+        writeAtomicText(File(dir, "Https.json"), httpText)
         writeAtomicText(File(dir, "Packet_Categories.json"), categoriesText)
         writeAtomicText(File(dir, "UdpxKey.json"), udpKeyText)
         writeAtomicText(File(dir, "session_keys.json"), sessKeyText)
@@ -644,9 +661,10 @@ object CaptureStore {
         flushToDisk()
         val dir = synchronized(lock) { captureDir } ?: return emptyList()
         return synchronized(lock) {
-            val totalCategorized = udpRawJson.length() + tcpRawJson.length()
+            val totalCategorized = udpRawJson.length() + tcpRawJson.length() + httpJson.length()
             listOf(
-                CaptureFileEntry("By Packet Type (Zone/Move/Fire/Dmg)", "Packet_Categories.json", File(dir, "Packet_Categories.json"), totalCategorized),
+                CaptureFileEntry("By Packet Type (Zone/Move/Fire/Dmg/Http)", "Packet_Categories.json", File(dir, "Packet_Categories.json"), totalCategorized),
+                CaptureFileEntry("HTTP / LocalConfig APIs", "Https.json", File(dir, "Https.json"), httpJson.length()),
                 CaptureFileEntry("UDP Raw", "Udp_PaCkets.json", File(dir, "Udp_PaCkets.json"), udpRawJson.length()),
                 CaptureFileEntry("TCP Raw", "Tcp_PaCket.json", File(dir, "Tcp_PaCket.json"), tcpRawJson.length()),
                 CaptureFileEntry("UDP Decoded", "Udp_DeCoded_DaTa.json", File(dir, "Udp_DeCoded_DaTa.json"), udpDecodedJson.length()),
@@ -750,6 +768,10 @@ object CaptureStore {
                 }
                 "Udp_DeCoded_DaTa.json" -> clearJsonArray(udpDecodedJson)
                 "Tcp_DeCoded_DaTa.json" -> clearJsonArray(tcpDecodedJson)
+                "Https.json" -> {
+                    clearJsonArray(httpJson)
+                    packets.removeAll { it.protocol == ProtocolType.HTTP }
+                }
                 "UdpxKey.json" -> {
                     clearJsonArray(udpKeysJson)
                     udpKeyCount.value = 0
@@ -763,13 +785,15 @@ object CaptureStore {
                     clearJsonArray(tcpRawJson)
                     clearJsonArray(udpDecodedJson)
                     clearJsonArray(tcpDecodedJson)
+                    clearJsonArray(httpJson)
                     packets.clear()
                 }
             }
             _stats.value = CaptureStats(
                 tcpCount = tcpRawJson.length().toLong(),
                 udpCount = udpRawJson.length().toLong(),
-                decodedCount = (tcpDecodedJson.length() + udpDecodedJson.length()).toLong(),
+                httpCount = httpJson.length().toLong(),
+                decodedCount = (tcpDecodedJson.length() + udpDecodedJson.length() + httpJson.length()).toLong(),
                 totalBytes = _stats.value.totalBytes
             )
             _packetFeed.value = packets.toList()
@@ -989,6 +1013,7 @@ object CaptureStore {
 
         ingest(udpRawJson)
         ingest(tcpRawJson)
+        ingest(httpJson)
 
         val root = JSONObject().apply {
             put("generated_at", SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss", Locale.US).format(Date()))
@@ -1049,6 +1074,7 @@ object CaptureStore {
         }
         pkt.capturedUid?.let { obj.put("uid", it) }
         pkt.capturedNickname?.let { obj.put("nickname", it) }
+        pkt.httpHeaders?.let { obj.put("http_headers", it) }
         obj.put("packet_hex", pkt.payloadHex)
         if (includeDecoded) {
             obj.put("decoded", pkt.decoded)

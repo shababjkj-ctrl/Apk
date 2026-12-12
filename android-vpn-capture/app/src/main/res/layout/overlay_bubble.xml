@@ -374,6 +374,21 @@
                     <Space android:layout_width="4dp" android:layout_height="1dp" />
 
                     <TextView
+                        android:id="@+id/tabOvHttp"
+                        android:layout_width="wrap_content"
+                        android:layout_height="26dp"
+                        android:background="@drawable/bg_tab_unselected"
+                        android:fontFamily="monospace"
+                        android:gravity="center"
+                        android:paddingStart="8dp"
+                        android:paddingEnd="8dp"
+                        android:text="HTTP"
+                        android:textColor="#94A3B8"
+                        android:textSize="9sp" />
+
+                    <Space android:layout_width="4dp" android:layout_height="1dp" />
+
+                    <TextView
                         android:id="@+id/tabOvDec"
                         android:layout_width="wrap_content"
                         android:layout_height="26dp"

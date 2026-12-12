@@ -21,15 +21,18 @@ import android.net.Uri
 import android.net.VpnService
 import android.os.Build
 import android.os.Bundle
+import android.os.Environment
 import android.os.Process
 import android.provider.Settings
 import android.text.Editable
 import android.text.TextWatcher
+import android.view.Gravity
 import android.view.LayoutInflater
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.widget.EditText
+import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
@@ -52,6 +55,8 @@ import com.nettrace.vpncapture.model.Direction
 import com.nettrace.vpncapture.model.ProtoField
 import com.nettrace.vpncapture.model.ProtocolType
 import com.nettrace.vpncapture.overlay.OverlayControlService
+import com.nettrace.vpncapture.proxy.LocalConfigManager
+import com.nettrace.vpncapture.proxy.LocalHttpProxyServer
 import com.nettrace.vpncapture.storage.CaptureStore
 import com.nettrace.vpncapture.ui.TelemetryScopeView
 import com.nettrace.vpncapture.vpn.NetTraceVpnService
@@ -162,6 +167,7 @@ class MainActivity : AppCompatActivity() {
         CONTROL("Control"),
         UDP("UDP"),
         TCP("TCP"),
+        HTTP("HTTP"),
         DECODED("Decoded")
     }
 
@@ -237,6 +243,16 @@ class MainActivity : AppCompatActivity() {
         consumePendingApkAndInstall(showDeniedToast = true)
     }
 
+    private val allFilesAccessLauncher = registerForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) {
+        updateLocalConfigButtonUi()
+        if (LocalConfigManager.hasStorageAccess(this)) {
+            Toast.makeText(this, "Storage access granted! You can now install localconfig.json", Toast.LENGTH_SHORT).show()
+            showLocalConfigDialog()
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         CaptureStore.init(this)
@@ -286,6 +302,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         binding.btnUpdateApp.setOnClickListener { handleUpdateAppClick() }
+        binding.btnLocalConfig.setOnClickListener { showLocalConfigDialog() }
         binding.btnOverlay.setOnClickListener { toggleOverlayButton() }
         binding.btnSavedFiles.setOnClickListener { showCaptureFilesDialog() }
         binding.btnDownloadAll.setOnClickListener { showCaptureFilesDialog() }
@@ -363,6 +380,7 @@ class MainActivity : AppCompatActivity() {
                 R.id.chipControl -> FilterMode.CONTROL
                 R.id.chipUdp -> FilterMode.UDP
                 R.id.chipTcp -> FilterMode.TCP
+                R.id.chipHttp -> FilterMode.HTTP
                 R.id.chipDecoded -> FilterMode.DECODED
                 else -> FilterMode.ALL
             }
@@ -407,6 +425,7 @@ class MainActivity : AppCompatActivity() {
             CaptureStore.stats.collectLatest { s ->
                 binding.tvStatUdp.text = s.udpCount.toString()
                 binding.tvStatTcp.text = s.tcpCount.toString()
+                binding.tvStatHttp.text = s.httpCount.toString()
                 binding.tvStatDecoded.text = s.decodedCount.toString()
                 binding.tvStatBytes.text = "%.1f KB".format(s.totalBytes / 1024.0)
             }
@@ -415,6 +434,12 @@ class MainActivity : AppCompatActivity() {
         lifecycleScope.launch {
             CaptureStore.isOverlayRunning.collectLatest {
                 updateOverlayButtonUi()
+            }
+        }
+
+        lifecycleScope.launch {
+            CaptureStore.isHttpProxyRunning.collectLatest {
+                updateLocalConfigButtonUi()
             }
         }
 
@@ -439,6 +464,7 @@ class MainActivity : AppCompatActivity() {
         updateToggleUi()
         updateAutoStopUi()
         updateOverlayButtonUi()
+        updateLocalConfigButtonUi()
 
         if (intent?.getBooleanExtra(OverlayControlService.EXTRA_AUTO_START_VPN, false) == true) {
             requestAndStartVpn()
@@ -457,6 +483,7 @@ class MainActivity : AppCompatActivity() {
         updateToggleUi()
         updateAutoStopUi()
         updateOverlayButtonUi()
+        updateLocalConfigButtonUi()
         updateKeysButtonUi()
         consumePendingApkAndInstall(showDeniedToast = false)
     }
@@ -492,7 +519,8 @@ class MainActivity : AppCompatActivity() {
         val chips = listOf(
             binding.chipAll, binding.chipMove, binding.chipFire, binding.chipDamage,
             binding.chipSkill, binding.chipZone, binding.chipEvents, binding.chipLobby,
-            binding.chipControl, binding.chipUdp, binding.chipTcp, binding.chipDecoded
+            binding.chipControl, binding.chipUdp, binding.chipTcp, binding.chipHttp,
+            binding.chipDecoded
         )
         for (chip in chips) {
             val active = chip.id == selectedId
@@ -536,6 +564,7 @@ class MainActivity : AppCompatActivity() {
             FilterMode.CONTROL -> list.filter { it.category == "MATCH_CONTROL" || it.category == "NOISE_CONTROL" }
             FilterMode.UDP -> list.filter { it.protocol == ProtocolType.UDP }
             FilterMode.TCP -> list.filter { it.protocol == ProtocolType.TCP }
+            FilterMode.HTTP -> list.filter { it.protocol == ProtocolType.HTTP }
             FilterMode.DECODED -> list.filter { it.decoded }
         }
         val filtered = if (searchQuery.isBlank()) {
@@ -549,7 +578,7 @@ class MainActivity : AppCompatActivity() {
                 searchQuery.isNotBlank() ->
                     "No packets matching \"$searchQuery\" in ${currentFilter.label}.\nTap ✕ to clear search or switch to All."
                 currentFilter == FilterMode.ALL ->
-                    "No Free Fire packets captured yet.\nTap Start Capture or launch Overlay Monitor to inspect live TCP & UDP traffic inside the game."
+                    "No Free Fire packets captured yet.\nTap Start Capture or configure LOCALCFG to inspect live TCP, UDP & HTTP traffic."
                 else ->
                     "No ${currentFilter.label} packets captured yet.\nSwitch tabs or play in a Free Fire match while VPN is active."
             }
@@ -593,13 +622,318 @@ class MainActivity : AppCompatActivity() {
 
     private fun updateOverlayButtonUi() {
         if (CaptureStore.isOverlayRunning.value) {
-            binding.btnOverlay.text = "HUD ACTIVE"
+            binding.btnOverlay.text = "HUD ON"
             binding.btnOverlay.setTextColor(Color.parseColor("#34D399"))
             binding.btnOverlay.setBackgroundResource(R.drawable.bg_tab_selected)
         } else {
-            binding.btnOverlay.text = "FLOATING HUD"
+            binding.btnOverlay.text = "HUD"
             binding.btnOverlay.setTextColor(Color.parseColor("#22D3EE"))
             binding.btnOverlay.setBackgroundResource(R.drawable.bg_cyber_outline)
+        }
+    }
+
+    private fun updateLocalConfigButtonUi() {
+        val proxyOn = CaptureStore.isHttpProxyRunning.value
+        val httpOn = LocalConfigManager.isHttpCaptureEnabled(this)
+        val hasCfg = try {
+            LocalConfigManager.findActiveLocalConfigPaths(this).isNotEmpty()
+        } catch (_: Exception) {
+            false
+        }
+        when {
+            proxyOn -> {
+                binding.btnLocalConfig.text = "HTTP ●"
+                binding.btnLocalConfig.setTextColor(Color.parseColor("#34D399"))
+                binding.btnLocalConfig.setBackgroundResource(R.drawable.bg_tab_selected)
+            }
+            hasCfg && httpOn -> {
+                binding.btnLocalConfig.text = "LOCALCFG ●"
+                binding.btnLocalConfig.setTextColor(Color.parseColor("#F472B6"))
+                binding.btnLocalConfig.setBackgroundResource(R.drawable.bg_tab_selected)
+            }
+            else -> {
+                binding.btnLocalConfig.text = "LOCALCFG"
+                binding.btnLocalConfig.setTextColor(Color.parseColor("#F472B6"))
+                binding.btnLocalConfig.setBackgroundResource(R.drawable.bg_cyber_outline)
+            }
+        }
+    }
+
+    private fun showLocalConfigDialog() {
+        val dp = resources.displayMetrics.density
+        val pad = (14 * dp).toInt()
+        val gap = (8 * dp).toInt()
+
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(pad, pad, pad, pad)
+            setBackgroundColor(Color.parseColor("#0B1324"))
+        }
+
+        val proxyActive = LocalHttpProxyServer.isRunning()
+        val storageOk = LocalConfigManager.hasStorageAccess(this)
+        val activeFiles = LocalConfigManager.findActiveLocalConfigPaths(this)
+        val installedPkgs = LocalConfigManager.getInstalledTargetPackages(this)
+        val portNow = LocalConfigManager.getProxyPort(this)
+
+        val tvStatus = TextView(this).apply {
+            typeface = Typeface.MONOSPACE
+            textSize = 11f
+            setTextColor(Color.parseColor("#93C5FD"))
+            setPadding((10 * dp).toInt(), (8 * dp).toInt(), (10 * dp).toInt(), (8 * dp).toInt())
+            setBackgroundResource(R.drawable.bg_stat_tile)
+            text = buildString {
+                appendLine("HTTP Proxy: ${if (proxyActive) "RUNNING (${LocalConfigManager.PROXY_HOST}:${LocalHttpProxyServer.getPort()})" else "STANDBY (${LocalConfigManager.PROXY_HOST}:$portNow)"}")
+                appendLine("Storage Permission: ${if (storageOk) "GRANTED" else "NOT GRANTED (needed to auto-write Android/data)"}")
+                appendLine("Free Fire Found: ${if (installedPkgs.isEmpty()) "None" else installedPkgs.joinToString(", ")}")
+                append("Active localconfig.json: ${if (activeFiles.isEmpty()) "Not installed" else activeFiles.joinToString("\n")}")
+            }
+        }
+        root.addView(tvStatus)
+
+        val swHttp = SwitchMaterial(this).apply {
+            text = "Enable HTTP + LocalConfig Capture (starts 127.0.0.1:$portNow with VPN)"
+            isChecked = LocalConfigManager.isHttpCaptureEnabled(this@MainActivity)
+            setTextColor(Color.parseColor("#E2E8F0"))
+            textSize = 12.5f
+            setPadding(0, gap, 0, gap)
+        }
+        root.addView(swHttp)
+
+        val lblHost = TextView(this).apply {
+            text = "Upstream Target HTTPS Host (for relative requests):"
+            textSize = 11f
+            setTextColor(Color.parseColor("#94A3B8"))
+        }
+        root.addView(lblHost)
+
+        val etHost = EditText(this).apply {
+            setText(LocalConfigManager.getUpstreamHost(this@MainActivity))
+            hint = LocalConfigManager.DEFAULT_UPSTREAM_HOST
+            setSingleLine(true)
+            typeface = Typeface.MONOSPACE
+            textSize = 12f
+            setTextColor(Color.parseColor("#F8FAFC"))
+            setHintTextColor(Color.parseColor("#64748B"))
+        }
+        root.addView(etHost)
+
+        val presetRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(0, 0, 0, gap)
+        }
+        fun makeActionBtn(label: String, textHex: String, onClick: () -> Unit): TextView {
+            return TextView(this).apply {
+                text = label
+                typeface = Typeface.MONOSPACE
+                textSize = 10.5f
+                setTextColor(Color.parseColor(textHex))
+                gravity = Gravity.CENTER
+                setBackgroundResource(R.drawable.bg_cyber_outline)
+                setPadding((10 * dp).toInt(), (7 * dp).toInt(), (10 * dp).toInt(), (7 * dp).toInt())
+                setOnClickListener { onClick() }
+            }
+        }
+
+        val btnPreset1 = makeActionBtn("loginbp.ggblueshark.com", "#38BDF8") {
+            etHost.setText("loginbp.ggblueshark.com")
+        }
+        val btnPreset2 = makeActionBtn("loginbp.common.ggbluefox.com", "#A78BFA") {
+            etHost.setText("loginbp.common.ggbluefox.com")
+        }
+        presetRow.addView(btnPreset1, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+            marginEnd = (6 * dp).toInt()
+        })
+        presetRow.addView(btnPreset2, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        root.addView(presetRow)
+
+        val lblPort = TextView(this).apply {
+            text = "Local HTTP Proxy Port:"
+            textSize = 11f
+            setTextColor(Color.parseColor("#94A3B8"))
+        }
+        root.addView(lblPort)
+
+        val etPort = EditText(this).apply {
+            setText(portNow.toString())
+            hint = "3030"
+            setSingleLine(true)
+            inputType = android.text.InputType.TYPE_CLASS_NUMBER
+            typeface = Typeface.MONOSPACE
+            textSize = 12f
+            setTextColor(Color.parseColor("#F8FAFC"))
+        }
+        root.addView(etPort)
+
+        val lblJson = TextView(this).apply {
+            text = "localconfig.json Content (Editable):"
+            textSize = 11f
+            setTextColor(Color.parseColor("#94A3B8"))
+            setPadding(0, gap, 0, (4 * dp).toInt())
+        }
+        root.addView(lblJson)
+
+        val etJson = EditText(this).apply {
+            setText(LocalConfigManager.getEffectiveConfigJson(this@MainActivity))
+            typeface = Typeface.MONOSPACE
+            textSize = 11f
+            minLines = 6
+            setTextColor(Color.parseColor("#6EE7B7"))
+            setBackgroundResource(R.drawable.bg_stat_tile)
+            setPadding((10 * dp).toInt(), (8 * dp).toInt(), (10 * dp).toInt(), (8 * dp).toInt())
+        }
+        root.addView(etJson)
+
+        fun persistInputs(): Int {
+            val portVal = etPort.text.toString().trim().toIntOrNull()?.coerceIn(1024, 65535)
+                ?: LocalConfigManager.DEFAULT_PROXY_PORT
+            LocalConfigManager.setHttpCaptureEnabled(this, swHttp.isChecked)
+            LocalConfigManager.setProxyPort(this, portVal)
+            LocalConfigManager.setUpstreamHost(this, etHost.text.toString())
+            val jsonText = etJson.text.toString().trim()
+            if (jsonText.isNotEmpty()) {
+                LocalConfigManager.setCustomConfigJson(this, jsonText)
+            }
+            return portVal
+        }
+
+        val actionRow1 = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(0, gap, 0, (6 * dp).toInt())
+        }
+        val btnInstall = makeActionBtn("INSTALL TO FF", "#34D399") {
+            persistInputs()
+            val res = LocalConfigManager.installToFreeFire(this)
+            updateLocalConfigButtonUi()
+            when {
+                res.writtenPaths.isNotEmpty() -> {
+                    Toast.makeText(
+                        this,
+                        "Installed localconfig.json:\n${res.writtenPaths.joinToString("\n")}",
+                        Toast.LENGTH_LONG
+                    ).show()
+                }
+                res.needsStoragePermission -> {
+                    requestStorageForLocalConfig()
+                }
+                else -> {
+                    val saved = LocalConfigManager.exportToDownloads(this)
+                    Toast.makeText(
+                        this,
+                        "Could not write Android/data directly (${res.failedMessages.firstOrNull()}). Exported to ${saved ?: "Downloads"} instead.",
+                        Toast.LENGTH_LONG
+                    ).show()
+                }
+            }
+        }
+        val btnRemove = makeActionBtn("REMOVE FROM FF", "#FCA5A5") {
+            val (removed, failed) = LocalConfigManager.removeFromFreeFire(this)
+            updateLocalConfigButtonUi()
+            Toast.makeText(
+                this,
+                when {
+                    removed > 0 -> "Removed $removed localconfig.json file(s)"
+                    failed > 0 -> "Permission needed to remove Android/data/localconfig.json"
+                    else -> "No localconfig.json found in Free Fire folder"
+                },
+                Toast.LENGTH_LONG
+            ).show()
+        }
+        actionRow1.addView(btnInstall, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+            marginEnd = (6 * dp).toInt()
+        })
+        actionRow1.addView(btnRemove, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        root.addView(actionRow1)
+
+        val actionRow2 = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(0, 0, 0, (6 * dp).toInt())
+        }
+        val btnExport = makeActionBtn("EXPORT DOWNLOADS", "#22D3EE") {
+            persistInputs()
+            val path = LocalConfigManager.exportToDownloads(this)
+            Toast.makeText(
+                this,
+                if (path != null) "Saved to $path" else "Could not export localconfig.json",
+                Toast.LENGTH_LONG
+            ).show()
+        }
+        val btnCopy = makeActionBtn("COPY JSON", "#FDE047") {
+            val txt = etJson.text.toString()
+            val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+            cm.setPrimaryClip(ClipData.newPlainText("localconfig.json", txt))
+            Toast.makeText(this, "localconfig.json copied", Toast.LENGTH_SHORT).show()
+        }
+        val btnResetJson = makeActionBtn("RESET JSON", "#94A3B8") {
+            val portVal = etPort.text.toString().trim().toIntOrNull()?.coerceIn(1024, 65535)
+                ?: LocalConfigManager.DEFAULT_PROXY_PORT
+            LocalConfigManager.resetCustomConfigJson(this)
+            etJson.setText(LocalConfigManager.buildDefaultConfigJson(portVal))
+        }
+        actionRow2.addView(btnExport, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.25f).apply {
+            marginEnd = (6 * dp).toInt()
+        })
+        actionRow2.addView(btnCopy, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 0.9f).apply {
+            marginEnd = (6 * dp).toInt()
+        })
+        actionRow2.addView(btnResetJson, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 0.9f))
+        root.addView(actionRow2)
+
+        if (!storageOk && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            val btnPerm = makeActionBtn("GRANT ALL FILES ACCESS (Android/data)", "#F472B6") {
+                requestStorageForLocalConfig()
+            }
+            root.addView(btnPerm)
+        }
+
+        val scroll = ScrollView(this).apply { addView(root) }
+
+        AlertDialog.Builder(this)
+            .setTitle("HTTP + localconfig.json Capture")
+            .setView(scroll)
+            .setPositiveButton("Save & Start Proxy") { _, _ ->
+                val portVal = persistInputs()
+                if (swHttp.isChecked) {
+                    val ok = LocalHttpProxyServer.start(this, portVal)
+                    Toast.makeText(
+                        this,
+                        if (ok) "HTTP Proxy listening on 127.0.0.1:$portVal · Captures saved to Https.json"
+                        else "Could not bind 127.0.0.1:$portVal",
+                        Toast.LENGTH_LONG
+                    ).show()
+                } else {
+                    LocalHttpProxyServer.stop()
+                    Toast.makeText(this, "HTTP + LocalConfig proxy stopped", Toast.LENGTH_SHORT).show()
+                }
+                updateLocalConfigButtonUi()
+            }
+            .setNeutralButton(if (proxyActive) "Stop Proxy" else "Save Only") { _, _ ->
+                persistInputs()
+                if (proxyActive) {
+                    LocalHttpProxyServer.stop()
+                    Toast.makeText(this, "HTTP Proxy stopped", Toast.LENGTH_SHORT).show()
+                } else {
+                    Toast.makeText(this, "LocalConfig settings saved", Toast.LENGTH_SHORT).show()
+                }
+                updateLocalConfigButtonUi()
+            }
+            .setNegativeButton("Close", null)
+            .show()
+    }
+
+    private fun requestStorageForLocalConfig() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            try {
+                val i = Intent(
+                    Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
+                    Uri.parse("package:$packageName")
+                )
+                allFilesAccessLauncher.launch(i)
+            } catch (_: Exception) {
+                allFilesAccessLauncher.launch(Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION))
+            }
+        } else {
+            legacyStorageLauncher.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE)
         }
     }
 
@@ -745,7 +1079,8 @@ class MainActivity : AppCompatActivity() {
             statusSb.appendLine("KEY: ${latest.keyHex}")
             statusSb.appendLine("IV : ${latest.ivHex}")
         } else {
-            statusSb.appendLine("SESSION KEY: 0 loaded (HTTP/HTTPS excluded from capture · paste session_keys.json below to decrypt Lobby TCP)")
+            val proxyInfo = if (CaptureStore.isHttpProxyRunning.value) "Proxy ACTIVE (127.0.0.1:${LocalHttpProxyServer.getPort()})" else "Open LOCALCFG to capture HTTP"
+            statusSb.appendLine("SESSION KEY: 0 loaded ($proxyInfo · /MajorLogin HTTP auto-extracts Session Key + IV)")
         }
 
         if (udpKeys.isNotEmpty()) {
@@ -1625,6 +1960,10 @@ class MainActivity : AppCompatActivity() {
             sb.appendLine("\n[Protobuf Fields]")
             formatProto(tree, "  ", sb)
         }
+        pkt.httpHeaders?.let { hdrs ->
+            sb.appendLine("\n[HTTP Headers]")
+            sb.appendLine(hdrs)
+        }
         pkt.plainHex?.let {
             sb.appendLine("\n[Decrypted Hex]")
             sb.appendLine(it.chunked(32).joinToString("\n"))
@@ -1800,16 +2139,24 @@ class MainActivity : AppCompatActivity() {
         ) : RecyclerView.ViewHolder(b.root) {
             fun bind(item: DecodedPacket) {
                 b.tvProtoDir.text = "${item.protocol} ${item.direction}"
-                if (item.protocol == ProtocolType.UDP) {
-                    b.tvProtoDir.setBackgroundResource(R.drawable.bg_tag_udp)
-                    b.tvProtoDir.setTextColor(Color.parseColor("#34D399"))
-                } else {
-                    b.tvProtoDir.setBackgroundResource(R.drawable.bg_tag_tcp)
-                    b.tvProtoDir.setTextColor(Color.parseColor("#38BDF8"))
+                when (item.protocol) {
+                    ProtocolType.UDP -> {
+                        b.tvProtoDir.setBackgroundResource(R.drawable.bg_tag_udp)
+                        b.tvProtoDir.setTextColor(Color.parseColor("#34D399"))
+                    }
+                    ProtocolType.HTTP -> {
+                        b.tvProtoDir.setBackgroundResource(R.drawable.bg_tag_tcp)
+                        b.tvProtoDir.setTextColor(Color.parseColor("#F472B6"))
+                    }
+                    ProtocolType.TCP -> {
+                        b.tvProtoDir.setBackgroundResource(R.drawable.bg_tag_tcp)
+                        b.tvProtoDir.setTextColor(Color.parseColor("#38BDF8"))
+                    }
                 }
                 val hasIdentity = !item.capturedUid.isNullOrBlank() || !item.capturedNickname.isNullOrBlank()
                 val stripColor = when {
                     hasIdentity -> "#EC4899"
+                    item.protocol == ProtocolType.HTTP -> "#F472B6"
                     item.category == "FIRE" -> "#F97316"
                     item.category == "DAMAGE" -> "#EF4444"
                     item.category == "SKILL" -> "#E879F9"

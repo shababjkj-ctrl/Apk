@@ -309,6 +309,83 @@ object ProtocolDecoder {
         return if (retried.decoded) retried else pkt
     }
 
+    fun decodeHttpPacket(
+        seq: Long,
+        timestampMs: Long,
+        direction: Direction,
+        srcIp: String,
+        srcPort: Int,
+        dstIp: String,
+        dstPort: Int,
+        firstLine: String,
+        headersText: String,
+        body: ByteArray,
+        rawBytes: ByteArray,
+        contentEncodingOverride: String = ""
+    ): DecodedPacket {
+        val enc = contentEncodingOverride.ifBlank { extractHeaderValue(headersText, "content-encoding") }
+        val decompressedBody = if (body.isNotEmpty()) decompressHttpBody(body, enc) else ByteArray(0)
+        val keyFound = tryExtractSessionKeys(
+            raw = decompressedBody,
+            contentEncoding = enc,
+            sourcePrefix = "proxy:${firstLine.take(40)}"
+        ) || (decompressedBody !== body && tryExtractSessionKeys(
+            raw = body,
+            contentEncoding = "",
+            sourcePrefix = "proxy_raw:${firstLine.take(40)}"
+        ))
+
+        val bodyTree = if (decompressedBody.isNotEmpty() && isValidProtobuf(decompressedBody)) {
+            decodeProtobufRecursive(decompressedBody)
+        } else emptyList()
+        if (bodyTree.isNotEmpty() && config.autoDetectRudp) {
+            passivelyInspectMatchFrame(bodyTree)
+        }
+
+        val httpUtf8 = if (decompressedBody.isNotEmpty() && bodyTree.isEmpty()) {
+            tryDecodePrintableUtf8(decompressedBody)
+        } else null
+        val (uidStr, nickStr) = extractPlayerIdentities(bodyTree.takeIf { it.isNotEmpty() }, httpUtf8)
+        val tag = if (keyFound) "SESSION_KEY" else "HTTP_API"
+        val detail = when {
+            keyFound -> "Captured Session Key + IV from ${firstLine.take(48)}"
+            httpUtf8 != null && httpUtf8.isNotBlank() -> "${firstLine.take(48)} · ${httpUtf8.take(96)}"
+            decompressedBody.isNotEmpty() -> "HTTP ${firstLine.take(48)} (body ${decompressedBody.size}B)"
+            else -> "LocalConfig HTTP: ${firstLine.take(56)}"
+        }
+        val cleanHeaders = headersText.trim().take(2048).ifBlank { null }
+        val plain = when {
+            decompressedBody.isNotEmpty() -> decompressedBody.toHex()
+            rawBytes.isNotEmpty() -> rawBytes.toHex()
+            else -> null
+        }
+        return DecodedPacket(
+            seq = seq,
+            timestampMs = timestampMs,
+            protocol = ProtocolType.HTTP,
+            direction = direction,
+            srcIp = srcIp,
+            srcPort = srcPort,
+            dstIp = dstIp,
+            dstPort = dstPort,
+            payloadLength = rawBytes.size.coerceAtLeast(body.size),
+            payloadHex = rawBytes.toHex(limit = 512),
+            ipPacket = ByteArray(0),
+            decoded = true,
+            decodeMethod = if (keyFound) "HTTP_KEY" else "HTTP_LOCAL",
+            summary = if (keyFound) "SESSION KEY + IV EXTRACTED · ${firstLine.take(60)}" else firstLine.take(96),
+            actionTag = tag,
+            actionDetail = detail,
+            category = CaptureStore.resolveCategory(tag),
+            labelSource = "known_cmd",
+            plainHex = plain,
+            protobufTree = bodyTree.takeIf { it.isNotEmpty() },
+            capturedUid = uidStr,
+            capturedNickname = nickStr,
+            httpHeaders = cleanHeaders
+        )
+    }
+
     private fun buildTlsPacket(seq: Long, event: RawPacketEvent, data: ByteArray, hex: String): DecodedPacket {
         return DecodedPacket(
             seq = seq,
@@ -643,10 +720,13 @@ object ProtocolDecoder {
                 httpMsg.body.isNotEmpty() -> "HTTP ${httpMsg.firstLine.take(48)} (body ${decompressedBody.size}B)"
                 else -> "Lobby / Login HTTP: ${httpMsg.firstLine.take(56)}"
             }
+            val splitHdr = findHeaderBodySplit(data)?.let {
+                String(data, 0, it.firstHeaderEnd, Charsets.US_ASCII).trim().take(2048)
+            }
             return DecodedPacket(
                 seq = seq,
                 timestampMs = event.timestampMs,
-                protocol = event.protocol,
+                protocol = ProtocolType.HTTP,
                 direction = event.direction,
                 srcIp = event.srcIp,
                 srcPort = event.srcPort,
@@ -665,7 +745,8 @@ object ProtocolDecoder {
                 plainHex = if (decompressedBody.isNotEmpty()) decompressedBody.toHex() else data.toHex(),
                 protobufTree = bodyTree.takeIf { it.isNotEmpty() },
                 capturedUid = uidStr,
-                capturedNickname = nickStr
+                capturedNickname = nickStr,
+                httpHeaders = splitHdr
             )
         }
 

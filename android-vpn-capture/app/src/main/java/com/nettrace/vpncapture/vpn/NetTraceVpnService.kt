@@ -9,6 +9,7 @@ import android.app.usage.UsageEvents
 import android.app.usage.UsageStatsManager
 import android.content.Context
 import android.content.Intent
+import android.net.IpPrefix
 import android.net.VpnService
 import android.os.Build
 import android.os.ParcelFileDescriptor
@@ -20,12 +21,15 @@ import com.nettrace.vpncapture.decoder.ProtocolDecoder
 import com.nettrace.vpncapture.model.Direction
 import com.nettrace.vpncapture.model.ProtocolType
 import com.nettrace.vpncapture.model.RawPacketEvent
+import com.nettrace.vpncapture.proxy.LocalConfigManager
+import com.nettrace.vpncapture.proxy.LocalHttpProxyServer
 import com.nettrace.vpncapture.storage.CaptureStore
 import kotlinx.coroutines.*
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.channels.Channel
 import java.io.FileInputStream
 import java.io.FileOutputStream
+import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.nio.ByteBuffer
 import java.nio.channels.DatagramChannel
@@ -69,8 +73,8 @@ class NetTraceVpnService : VpnService() {
             "com.twitter.android"
         )
 
-        // Standard web/DNS ports forwarded seamlessly without logging into game capture feeds
-        private val EXCLUDED_CAPTURE_PORTS = setOf(53, 80, 443, 853)
+        // Standard DNS & TLS/HTTPS binary ports excluded from raw UDP/TCP noise (plaintext HTTP is captured when enabled)
+        private val ALWAYS_EXCLUDED_PORTS = setOf(53, 443, 853)
     }
 
     private var tunInterface: ParcelFileDescriptor? = null
@@ -179,6 +183,12 @@ class NetTraceVpnService : VpnService() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             builder.setMetered(false)
         }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            try {
+                builder.excludeRoute(IpPrefix(InetAddress.getByName("127.0.0.0"), 8))
+            } catch (_: Exception) {
+            }
+        }
 
         var added = 0
         for (pkg in TARGET_PACKAGES) {
@@ -208,6 +218,9 @@ class NetTraceVpnService : VpnService() {
         sawAnyGameTraffic = false
         CaptureStore.setVpnRunning(true)
         CaptureStore.startSession(applicationContext)
+        if (LocalConfigManager.isHttpCaptureEnabled(applicationContext)) {
+            LocalHttpProxyServer.start(applicationContext)
+        }
 
         // 1. Background async decoder worker (strictly decoupled from forwarding hot path)
         scope.launch(Dispatchers.Default) {
@@ -287,9 +300,13 @@ class NetTraceVpnService : VpnService() {
         }
     }
 
-    private fun isExcludedPort(port: Int): Boolean = port in EXCLUDED_CAPTURE_PORTS
+    private fun isExcludedPort(port: Int): Boolean {
+        if (port in ALWAYS_EXCLUDED_PORTS) return true
+        if (port == 80 && !LocalConfigManager.isHttpCaptureEnabled(applicationContext)) return true
+        return false
+    }
 
-    private fun looksLikeTlsOrHttp(data: ByteArray): Boolean {
+    private fun shouldExcludePayload(data: ByteArray): Boolean {
         if (data.size >= 5) {
             val ct = data[0].toInt() and 0xFF
             val maj = data[1].toInt() and 0xFF
@@ -299,7 +316,7 @@ class NetTraceVpnService : VpnService() {
                 return true
             }
         }
-        if (data.size >= 4) {
+        if (!LocalConfigManager.isHttpCaptureEnabled(applicationContext) && data.size >= 4) {
             val head = String(data, 0, minOf(12, data.size), Charsets.US_ASCII)
             if (head.startsWith("GET ") || head.startsWith("POST ") ||
                 head.startsWith("PUT ") || head.startsWith("HEAD ") ||
@@ -621,7 +638,7 @@ class NetTraceVpnService : VpnService() {
             )
 
             for (chunk in orderedChunks) {
-                if (!session.excludeCapture && looksLikeTlsOrHttp(chunk)) {
+                if (!session.excludeCapture && shouldExcludePayload(chunk)) {
                     session.excludeCapture = true
                 }
                 if (running && !session.excludeCapture) {
@@ -800,7 +817,7 @@ class NetTraceVpnService : VpnService() {
                                 readBuf.flip()
                                 readBuf.get(payload)
 
-                                if (!att.excludeCapture && looksLikeTlsOrHttp(payload)) {
+                                if (!att.excludeCapture && shouldExcludePayload(payload)) {
                                     att.excludeCapture = true
                                 }
 
@@ -1036,6 +1053,7 @@ class NetTraceVpnService : VpnService() {
         if (!running && !CaptureStore.isVpnRunning) return
         running = false
         CaptureStore.setVpnRunning(false)
+        LocalHttpProxyServer.stop()
         try { tunInterface?.close() } catch (_: Exception) {}
         try { selector?.close() } catch (_: Exception) {}
         udpSessions.values.forEach { closeUdpSession(it) }

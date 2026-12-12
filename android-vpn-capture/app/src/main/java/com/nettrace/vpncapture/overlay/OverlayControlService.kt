@@ -163,7 +163,7 @@ class OverlayControlService : Service() {
         }
     }
 
-    private enum class OvFilter { ALL, MOVE, FIRE, DAMAGE, SKILL, ZONE, EVENTS, LOBBY, CONTROL, UDP, TCP, DECODED }
+    private enum class OvFilter { ALL, MOVE, FIRE, DAMAGE, SKILL, ZONE, EVENTS, LOBBY, CONTROL, UDP, TCP, HTTP, DECODED }
 
     private var windowManager: WindowManager? = null
     private var overlayView: View? = null
@@ -195,6 +195,7 @@ class OverlayControlService : Service() {
     private var tabCtrl: TextView? = null
     private var tabUdp: TextView? = null
     private var tabTcp: TextView? = null
+    private var tabHttp: TextView? = null
     private var tabDec: TextView? = null
     private var rvPackets: RecyclerView? = null
     private var layoutManager: LinearLayoutManager? = null
@@ -297,6 +298,7 @@ class OverlayControlService : Service() {
         tabCtrl = view.findViewById(R.id.tabOvCtrl)
         tabUdp = view.findViewById(R.id.tabOvUdp)
         tabTcp = view.findViewById(R.id.tabOvTcp)
+        tabHttp = view.findViewById(R.id.tabOvHttp)
         tabDec = view.findViewById(R.id.tabOvDec)
         rvPackets = view.findViewById(R.id.rvOverlayPackets)
         detailBox = view.findViewById(R.id.overlayDetailBox)
@@ -449,6 +451,7 @@ class OverlayControlService : Service() {
         tabCtrl?.setOnClickListener { setFilter(OvFilter.CONTROL) }
         tabUdp?.setOnClickListener { setFilter(OvFilter.UDP) }
         tabTcp?.setOnClickListener { setFilter(OvFilter.TCP) }
+        tabHttp?.setOnClickListener { setFilter(OvFilter.HTTP) }
         tabDec?.setOnClickListener { setFilter(OvFilter.DECODED) }
 
         overlayView = view
@@ -533,6 +536,7 @@ class OverlayControlService : Service() {
         styleTab(tabCtrl, filter == OvFilter.CONTROL, "#FDE68A")
         styleTab(tabUdp, filter == OvFilter.UDP, "#34D399")
         styleTab(tabTcp, filter == OvFilter.TCP, "#38BDF8")
+        styleTab(tabHttp, filter == OvFilter.HTTP, "#F472B6")
         styleTab(tabDec, filter == OvFilter.DECODED, "#FBBF24")
         updatePacketList(CaptureStore.packetFeed.value, forceUpdate = true)
     }
@@ -699,6 +703,7 @@ class OverlayControlService : Service() {
             OvFilter.CONTROL -> scopedFeed.filter { it.category == "MATCH_CONTROL" || it.category == "NOISE_CONTROL" }
             OvFilter.UDP -> scopedFeed.filter { it.protocol == ProtocolType.UDP }
             OvFilter.TCP -> scopedFeed.filter { it.protocol == ProtocolType.TCP }
+            OvFilter.HTTP -> scopedFeed.filter { it.protocol == ProtocolType.HTTP }
             OvFilter.DECODED -> scopedFeed.filter { it.decoded }
         }.take(200)
 
@@ -746,6 +751,10 @@ class OverlayControlService : Service() {
             sb.appendLine("\n[Protobuf]")
             formatProto(tree, "  ", sb)
         }
+        pkt.httpHeaders?.let { hdrs ->
+            sb.appendLine("\n[HTTP Headers]")
+            sb.appendLine(hdrs)
+        }
         pkt.plainHex?.let {
             sb.appendLine("\n[Plain Hex]")
             sb.appendLine(it.chunked(28).joinToString("\n"))
@@ -783,7 +792,7 @@ class OverlayControlService : Service() {
             viewExpDot?.setBackgroundResource(R.drawable.dot_active)
             tvTitle?.text = "LIVE HUD"
             tvTitle?.setTextColor(Color.parseColor("#22D3EE"))
-            tvCount?.text = "${rate.pps}/s · U:${stats.udpCount} T:${stats.tcpCount}"
+            tvCount?.text = "${rate.pps}/s · U:${stats.udpCount} T:${stats.tcpCount} H:${stats.httpCount}"
             tvCount?.setTextColor(Color.parseColor("#6EE7B7"))
             btnExpVpnToggle?.text = "STOP VPN"
             btnExpVpnToggle?.setTextColor(Color.parseColor("#FCA5A5"))
@@ -798,7 +807,7 @@ class OverlayControlService : Service() {
             btnExpVpnToggle?.text = "START VPN"
             btnExpVpnToggle?.setTextColor(Color.parseColor("#34D399"))
         }
-        tvExpStats?.text = "UDP ${stats.udpCount} · TCP ${stats.tcpCount} · DEC ${stats.decodedCount} · ${rate.pps} pkt/s"
+        tvExpStats?.text = "UDP ${stats.udpCount} · TCP ${stats.tcpCount} · HTTP ${stats.httpCount} · DEC ${stats.decodedCount}"
     }
 
     override fun onDestroy() {
@@ -907,17 +916,25 @@ class OverlayControlService : Service() {
 
             fun bind(item: DecodedPacket) {
                 tvProto.text = "${item.protocol} ${item.direction}"
-                if (item.protocol == ProtocolType.UDP) {
-                    tvProto.setBackgroundResource(R.drawable.bg_tag_udp)
-                    tvProto.setTextColor(Color.parseColor("#34D399"))
-                } else {
-                    tvProto.setBackgroundResource(R.drawable.bg_tag_tcp)
-                    tvProto.setTextColor(Color.parseColor("#38BDF8"))
+                when (item.protocol) {
+                    ProtocolType.UDP -> {
+                        tvProto.setBackgroundResource(R.drawable.bg_tag_udp)
+                        tvProto.setTextColor(Color.parseColor("#34D399"))
+                    }
+                    ProtocolType.HTTP -> {
+                        tvProto.setBackgroundResource(R.drawable.bg_tag_tcp)
+                        tvProto.setTextColor(Color.parseColor("#F472B6"))
+                    }
+                    ProtocolType.TCP -> {
+                        tvProto.setBackgroundResource(R.drawable.bg_tag_tcp)
+                        tvProto.setTextColor(Color.parseColor("#38BDF8"))
+                    }
                 }
 
                 val hasIdentity = !item.capturedUid.isNullOrBlank() || !item.capturedNickname.isNullOrBlank()
                 val stripColor = when {
                     hasIdentity -> "#EC4899"
+                    item.protocol == ProtocolType.HTTP -> "#F472B6"
                     item.category == "FIRE" -> "#F97316"
                     item.category == "DAMAGE" -> "#EF4444"
                     item.category == "SKILL" -> "#E879F9"
