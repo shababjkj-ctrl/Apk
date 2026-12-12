@@ -7,6 +7,7 @@ import java.io.ByteArrayOutputStream
 import java.io.EOFException
 import java.io.InputStream
 import java.io.OutputStream
+import java.net.Inet4Address
 import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.ServerSocket
@@ -32,6 +33,10 @@ object LocalHttpProxyServer {
     @Volatile
     private var clientHost = "clientbp.ppmainecoonghj.com"
 
+    @Volatile
+    var standaloneActive = false
+        private set
+
     fun setServerHosts(login: String, client: String) {
         loginHost = login.ifBlank { "loginbp.ppmainecoonghj.com" }
         clientHost = client.ifBlank { "clientbp.ppmainecoonghj.com" }
@@ -42,6 +47,10 @@ object LocalHttpProxyServer {
         "/MajorRegister",
         "/GenerateNickname",
         "/ChooseNewbieChoice"
+    )
+
+    private val CDN_EXTENSIONS = setOf(
+        ".zip", ".obb", ".bundle", ".unity3d", ".dat", ".pak", ".bin", ".png", ".jpg", ".mp3", ".wem"
     )
 
     private val DNS_FALLBACK_MAP = mapOf(
@@ -108,14 +117,39 @@ object LocalHttpProxyServer {
 
     fun isRunning(): Boolean = running
 
+    fun startStandalone(port: Int = LocalConfigManager.HTTP_PORT): Boolean {
+        standaloneActive = true
+        return start(port)
+    }
+
     @Synchronized
     fun start(port: Int = LocalConfigManager.HTTP_PORT): Boolean {
         if (running) return true
         return try {
             val srv = ServerSocket().apply {
                 reuseAddress = true
-                bind(InetAddress.getByName("127.0.0.1").let { InetSocketAddress(it, port) }, 64)
             }
+            var bound = false
+            val addrs = listOf<InetSocketAddress>(
+                InetSocketAddress(port), // Wildcard dual-stack :: / 0.0.0.0
+                InetSocketAddress(InetAddress.getByName("0.0.0.0"), port),
+                InetSocketAddress(InetAddress.getByName("127.0.0.1"), port)
+            )
+            var lastEx: Exception? = null
+            for (addr in addrs) {
+                try {
+                    srv.bind(addr, 128)
+                    bound = true
+                    break
+                } catch (e: Exception) {
+                    lastEx = e
+                }
+            }
+            if (!bound) {
+                try { srv.close() } catch (_: Exception) {}
+                throw (lastEx ?: IllegalStateException("Bind failed on :$port"))
+            }
+
             serverSocket = srv
             executor = Executors.newCachedThreadPool()
             running = true
@@ -136,13 +170,18 @@ object LocalHttpProxyServer {
             }
             true
         } catch (e: Exception) {
-            CaptureStore.localConfigStatus.value = "HTTP proxy bind failed on 127.0.0.1:$port (${e.message})"
+            standaloneActive = false
+            CaptureStore.localConfigStatus.value = "HTTP proxy bind failed on :$port (${e.message})"
             false
         }
     }
 
     @Synchronized
-    fun stop() {
+    fun stop(fromVpnStop: Boolean = false) {
+        if (fromVpnStop && standaloneActive) {
+            return
+        }
+        standaloneActive = false
         running = false
         try {
             serverSocket?.close()
@@ -157,19 +196,49 @@ object LocalHttpProxyServer {
         acceptThread = null
     }
 
+    fun runSelfTest(port: Int = LocalConfigManager.HTTP_PORT): Pair<Boolean, String> {
+        val started = start(port)
+        if (!started) {
+            return false to "Could not bind HTTP proxy on port $port"
+        }
+        return try {
+            Socket().use { s ->
+                s.connect(InetSocketAddress("127.0.0.1", port), 4_000)
+                s.soTimeout = 10_000
+                val out = s.getOutputStream()
+                out.write(
+                    "GET /ver.php HTTP/1.1\r\nHost: 127.0.0.1:$port\r\nUser-Agent: NetTrace-SelfTest/1.0\r\nConnection: close\r\n\r\n"
+                        .toByteArray(Charsets.ISO_8859_1)
+                )
+                out.flush()
+                val inp = BufferedInputStream(s.getInputStream(), 8192)
+                val headBytes = readHeaderBlock(inp) ?: return false to "Empty response from proxy"
+                val statusLine = String(headBytes, Charsets.ISO_8859_1)
+                    .replace("\r\n", "\n")
+                    .split('\n')
+                    .firstOrNull()
+                    .orEmpty()
+                true to "OK ($statusLine) · Check HTTP tab & Https.json!"
+            }
+        } catch (e: Exception) {
+            false to "Self-test error: ${e.message ?: e.javaClass.simpleName}"
+        }
+    }
+
     private fun handleClient(client: Socket) {
         client.use { sock ->
             try {
-                sock.soTimeout = 30_000
+                sock.soTimeout = 35_000
                 sock.tcpNoDelay = true
                 val inp = BufferedInputStream(sock.getInputStream(), 16384)
                 val out = sock.getOutputStream()
 
                 while (running) {
                     val headerBlock = readHeaderBlock(inp) ?: return
-                    val headerText = String(headerBlock, Charsets.ISO_8859_1)
-                    val lines = headerText.split("\r\n")
-                    if (lines.isEmpty()) return
+                    val headerText = String(headerBlock, Charsets.ISO_8859_1).replace("\r\n", "\n")
+                    val rawLines = headerText.split('\n')
+                    val lines = rawLines.dropWhile { it.isBlank() }
+                    if (lines.isEmpty()) continue
                     val requestLine = lines[0].trim()
                     val parts = requestLine.split(" ", limit = 3)
                     if (parts.size < 2) return
@@ -198,11 +267,19 @@ object LocalHttpProxyServer {
                     // Immediately satisfy Expect: 100-continue so libcurl / UnityWebRequest never stalls 25s
                     val expectVal = reqHeaderList.firstOrNull { it.first.equals("expect", ignoreCase = true) }?.second.orEmpty()
                     if (expectVal.contains("100-continue", ignoreCase = true)) {
-                        out.write("HTTP/1.1 100 Continue\r\n\r\n".toByteArray(Charsets.ISO_8859_1))
-                        out.flush()
+                        try {
+                            out.write("HTTP/1.1 100 Continue\r\n\r\n".toByteArray(Charsets.ISO_8859_1))
+                            out.flush()
+                        } catch (_: Exception) {
+                            return
+                        }
                     }
 
-                    val reqBody = readHttpBody(inp, reqHeaderList)
+                    val reqBody = try {
+                        readHttpBody(inp, reqHeaderList)
+                    } catch (_: Exception) {
+                        ByteArray(0)
+                    }
                     val t0 = System.currentTimeMillis()
 
                     var urlHost: String? = null
@@ -236,6 +313,7 @@ object LocalHttpProxyServer {
                         reqBody = reqBody
                     )
 
+                    val durMs = System.currentTimeMillis() - t0
                     val clientConn = reqHeaderList.firstOrNull { it.first.equals("connection", ignoreCase = true) }?.second.orEmpty()
                     val closeAfter = clientConn.contains("close", ignoreCase = true)
 
@@ -255,13 +333,7 @@ object LocalHttpProxyServer {
                     }
                     respHeadSb.append("Connection: ").append(if (closeAfter) "close" else "keep-alive").append("\r\n\r\n")
 
-                    out.write(respHeadSb.toString().toByteArray(Charsets.ISO_8859_1))
-                    if (method != "HEAD" && upstream.statusCode != 204 && upstream.statusCode != 304 && upstream.wireBody.isNotEmpty()) {
-                        out.write(upstream.wireBody)
-                    }
-                    out.flush()
-
-                    val durMs = System.currentTimeMillis() - t0
+                    // Record exchange BEFORE writing to client so early client disconnects never drop logs
                     val seq = CaptureStore.nextSeq()
                     val localSeq = httpSeq.incrementAndGet()
                     val clientIp = sock.inetAddress?.hostAddress ?: "127.0.0.1"
@@ -288,6 +360,16 @@ object LocalHttpProxyServer {
                         localPort = LocalConfigManager.HTTP_PORT
                     )
                     CaptureStore.addHttpExchange(decodedPkt, httpsJson)
+
+                    try {
+                        out.write(respHeadSb.toString().toByteArray(Charsets.ISO_8859_1))
+                        if (method != "HEAD" && upstream.statusCode != 204 && upstream.statusCode != 304 && upstream.wireBody.isNotEmpty()) {
+                            out.write(upstream.wireBody)
+                        }
+                        out.flush()
+                    } catch (_: Exception) {
+                        return
+                    }
 
                     if (closeAfter) return
                 }
@@ -355,7 +437,8 @@ object LocalHttpProxyServer {
     }
 
     private fun resolveHost(pathOnly: String, urlHost: String?, hdrHost: String?): String {
-        if (pathOnly == "/ver.php" || pathOnly.startsWith("/ver.php")) {
+        val pLower = pathOnly.lowercase(Locale.US)
+        if (pLower == "/ver.php" || pLower.startsWith("/ver.php")) {
             return "version.ggwhitehawk.com"
         }
         if (pathOnly in LOGIN_PATHS || LOGIN_PATHS.any { pathOnly.startsWith(it) }) {
@@ -368,12 +451,26 @@ object LocalHttpProxyServer {
         if (!cleanHdrHost.isNullOrBlank() && cleanHdrHost !in setOf("127.0.0.1", "localhost", "0.0.0.0")) {
             return cleanHdrHost
         }
+        if (CDN_EXTENSIONS.any { pLower.endsWith(it) } ||
+            pLower.startsWith("/live/") ||
+            pLower.startsWith("/dl/") ||
+            pLower.startsWith("/cdn/")
+        ) {
+            return "dl.dir.freefiremobile.com"
+        }
         return clientHost
+    }
+
+    private fun isIpv4Literal(host: String): Boolean {
+        val parts = host.split('.')
+        if (parts.size != 4) return false
+        return parts.all { p -> p.toIntOrNull()?.let { it in 0..255 } == true }
     }
 
     private fun resolveInetWithFallback(host: String): InetAddress {
         return try {
-            InetAddress.getByName(host)
+            val all = InetAddress.getAllByName(host)
+            all.firstOrNull { it is Inet4Address } ?: all.first()
         } catch (e: Exception) {
             val fallback = DNS_FALLBACK_MAP[host]
             if (fallback != null) InetAddress.getByName(fallback) else throw e
@@ -402,9 +499,11 @@ object LocalHttpProxyServer {
                 tcpNoDelay = true
             }
             val sslSock = (trustAllSslContext.socketFactory.createSocket(rawSock, host, 443, true) as SSLSocket).apply {
-                val params = sslParameters
-                params.serverNames = listOf(SNIHostName(host))
-                sslParameters = params
+                if (!isIpv4Literal(host)) {
+                    val params = sslParameters
+                    params.serverNames = listOf(SNIHostName(host))
+                    sslParameters = params
+                }
                 startHandshake()
             }
             sslSock.use { s ->
@@ -428,8 +527,8 @@ object LocalHttpProxyServer {
 
                 val inp = BufferedInputStream(s.getInputStream(), 16384)
                 val respHead = readHeaderBlock(inp) ?: return UpstreamResponse(502, "Bad Gateway", emptyList(), ByteArray(0))
-                val respText = String(respHead, Charsets.ISO_8859_1)
-                val respLines = respText.split("\r\n")
+                val respText = String(respHead, Charsets.ISO_8859_1).replace("\r\n", "\n")
+                val respLines = respText.split('\n')
                 val statusParts = respLines.firstOrNull()?.split(" ", limit = 3)
                 val code = statusParts?.getOrNull(1)?.toIntOrNull() ?: 502
                 val reason = statusParts?.getOrNull(2)?.ifBlank { "OK" } ?: "OK"
@@ -459,19 +558,22 @@ object LocalHttpProxyServer {
 
     private fun readHeaderBlock(inp: BufferedInputStream): ByteArray? {
         val baos = ByteArrayOutputStream(1024)
-        var state = 0
+        var last1 = 0
+        var last2 = 0
+        var last3 = 0
         while (baos.size() < 65536) {
             val b = inp.read()
             if (b == -1) return null
             baos.write(b)
-            state = when {
-                state == 0 && b == '\r'.code -> 1
-                state == 1 && b == '\n'.code -> 2
-                state == 2 && b == '\r'.code -> 3
-                state == 3 && b == '\n'.code -> return baos.toByteArray()
-                b == '\r'.code -> 1
-                else -> 0
+            if (last3 == '\r'.code && last2 == '\n'.code && last1 == '\r'.code && b == '\n'.code) {
+                return baos.toByteArray()
             }
+            if (last1 == '\n'.code && b == '\n'.code) {
+                return baos.toByteArray()
+            }
+            last3 = last2
+            last2 = last1
+            last1 = b
         }
         return null
     }

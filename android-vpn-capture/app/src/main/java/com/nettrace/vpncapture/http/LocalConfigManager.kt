@@ -15,7 +15,9 @@ object LocalConfigManager {
     const val HTTP_PORT = 3030
     private const val PREFS_NAME = "nettrace_localconfig"
     private const val KEY_ENABLED = "localconfig_enabled"
+    private const val KEY_INCLUDE_CDN = "include_cdn_keys"
     private const val KEY_SERVER_PRESET = "server_preset"
+    private const val KEY_APP_MANAGED = "app_managed_packages"
     private const val FILE_NAME = "localconfig.json"
 
     enum class ServerPreset(val label: String, val loginHost: String, val clientHost: String) {
@@ -48,8 +50,22 @@ object LocalConfigManager {
             .putBoolean(KEY_ENABLED, enabled)
             .apply()
         if (!enabled) {
-            removeLocalConfig(context)
+            removeLocalConfig(context, onlyAppManaged = true)
         }
+    }
+
+    fun isIncludeCdnKeys(context: Context): Boolean {
+        return context.applicationContext
+            .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getBoolean(KEY_INCLUDE_CDN, false)
+    }
+
+    fun setIncludeCdnKeys(context: Context, includeCdn: Boolean) {
+        context.applicationContext
+            .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putBoolean(KEY_INCLUDE_CDN, includeCdn)
+            .apply()
     }
 
     fun getServerPreset(context: Context): ServerPreset {
@@ -74,19 +90,25 @@ object LocalConfigManager {
     }
 
     /**
-     * Minimal override without serverUrlDebug or contentServerUrl so CDN patches stay healthy
-     * when testing HTTP capture on disposable/guest accounts.
+     * Includes serverUrlDebug so Free Fire routes HTTP APIs (/ver.php, /MajorLogin, /GetLoginData)
+     * through 127.0.0.1:3030. Leaves out contentServerUrl by default so CDN patch downloads go
+     * straight to official HTTPS CDN servers, with an optional toggle for full 10-key mode.
      */
-    fun buildLocalConfigJson(port: Int = HTTP_PORT): String {
+    fun buildLocalConfigJson(port: Int = HTTP_PORT, includeCdnKeys: Boolean = false): String {
         val proxyUrl = "http://127.0.0.1:$port/"
         return JSONObject().apply {
             put("serverLoginUrl", proxyUrl)
             put("serverUrl", proxyUrl)
             put("loginServerUrl", proxyUrl)
+            put("serverUrlDebug", proxyUrl)
             put("url", proxyUrl)
             put("login_url", proxyUrl)
             put("server_url", proxyUrl)
             put("server_login_url", proxyUrl)
+            if (includeCdnKeys) {
+                put("contentServerUrl", proxyUrl)
+                put("content_server_url", proxyUrl)
+            }
             put("resetGuest", false)
         }.toString(2)
     }
@@ -152,17 +174,84 @@ object LocalConfigManager {
         return false
     }
 
+    fun detectManualLocalConfig(context: Context): List<String> {
+        val ctx = context.applicationContext
+        val found = ArrayList<String>()
+        for (pkg in GAME_PACKAGES) {
+            if (!isPackageInstalled(ctx, pkg)) continue
+            var present = false
+            val f = getGameConfigFile(pkg)
+            try {
+                if (f.exists() && f.length() > 10L) {
+                    present = true
+                }
+            } catch (_: Exception) {
+            }
+            if (!present) {
+                val treeUri = getSavedTreeUri(ctx, pkg)
+                if (treeUri != null && findChildDocumentUri(ctx, treeUri, FILE_NAME) != null) {
+                    present = true
+                }
+            }
+            if (present) found.add(pkg)
+        }
+        return found
+    }
+
+    fun refreshStatus(context: Context) {
+        val ctx = context.applicationContext
+        val proxyState = if (LocalHttpProxyServer.isRunning()) "Proxy :$HTTP_PORT ON" else "Proxy :$HTTP_PORT idle"
+        val manual = detectManualLocalConfig(ctx)
+        CaptureStore.localConfigStatus.value = when {
+            manual.isNotEmpty() -> "$proxyState · localconfig.json present (${manual.joinToString(", ")})"
+            isEnabled(ctx) -> "$proxyState · Auto-install ON (tap Start VPN or use SAF/Root on Android 11+)"
+            else -> "$proxyState · Safe Mode OFF (auto-install off; manual ZArchiver/SAF/Root supported)"
+        }
+    }
+
+    private fun markAppManaged(context: Context, pkgs: List<String>) {
+        val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val existing = prefs.getStringSet(KEY_APP_MANAGED, emptySet())?.toMutableSet() ?: mutableSetOf()
+        existing.addAll(pkgs)
+        prefs.edit().putStringSet(KEY_APP_MANAGED, existing).apply()
+    }
+
+    private fun getAppManaged(context: Context): Set<String> {
+        return context.applicationContext
+            .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getStringSet(KEY_APP_MANAGED, emptySet())
+            ?.toSet()
+            ?: emptySet()
+    }
+
+    private fun clearAppManaged(context: Context, pkg: String? = null) {
+        val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        if (pkg == null) {
+            prefs.edit().remove(KEY_APP_MANAGED).apply()
+        } else {
+            val next = (prefs.getStringSet(KEY_APP_MANAGED, emptySet()) ?: emptySet()).toMutableSet()
+            next.remove(pkg)
+            prefs.edit().putStringSet(KEY_APP_MANAGED, next).apply()
+        }
+    }
+
     fun installLocalConfig(context: Context): InstallResult {
         val ctx = context.applicationContext
         syncHostsFromPrefs(ctx)
+        val proxyState = if (LocalHttpProxyServer.isRunning()) "Proxy :$HTTP_PORT ON" else "Proxy :$HTTP_PORT OFF"
         if (!isEnabled(ctx)) {
-            removeLocalConfig(ctx)
-            val offMsg = "SAFE MODE (OFF — prevents ID ban; enable only for guest/test in KEYS)"
-            CaptureStore.localConfigStatus.value = offMsg
-            return InstallResult(emptyList(), emptyList(), offMsg)
+            removeLocalConfig(ctx, onlyAppManaged = true)
+            val manual = detectManualLocalConfig(ctx)
+            val msg = if (manual.isNotEmpty()) {
+                "$proxyState · Manual localconfig.json detected on ${manual.joinToString(", ")}"
+            } else {
+                "$proxyState · Auto-install OFF (enable in HTTP Setup or paste localconfig.json manually)"
+            }
+            CaptureStore.localConfigStatus.value = msg
+            return InstallResult(manual, emptyList(), msg)
         }
 
-        val jsonText = buildLocalConfigJson(HTTP_PORT)
+        val jsonText = buildLocalConfigJson(HTTP_PORT, includeCdnKeys = isIncludeCdnKeys(ctx))
 
         try {
             val refDir = File(ctx.filesDir, "captures/freefire").apply { mkdirs() }
@@ -198,21 +287,66 @@ object LocalConfigManager {
             if (ok) installed.add(pkg) else failed.add(pkg)
         }
 
+        if (installed.isNotEmpty()) {
+            markAppManaged(ctx, installed)
+        }
+
         val msg = when {
             installed.isNotEmpty() && failed.isEmpty() ->
-                "localconfig.json active (Guest/Test) on ${installed.joinToString(", ")}"
+                "$proxyState · localconfig.json active on ${installed.joinToString(", ")}"
             installed.isNotEmpty() ->
-                "localconfig.json active on ${installed.joinToString(", ")} (denied: ${failed.joinToString(", ")})"
+                "$proxyState · active on ${installed.joinToString(", ")} (blocked: ${failed.joinToString(", ")})"
             else ->
-                "localconfig.json blocked by Android Scoped Storage (grant Files access or SAF folder in KEYS)"
+                "$proxyState · Android 11+ blocked auto-write to Android/data! Use SAF, Root (su), or paste copied localconfig.json via ZArchiver."
         }
         CaptureStore.localConfigStatus.value = msg
         return InstallResult(installed, failed, msg)
     }
 
-    fun removeLocalConfig(context: Context) {
+    fun installViaRoot(context: Context): InstallResult {
         val ctx = context.applicationContext
+        syncHostsFromPrefs(ctx)
+        val jsonText = buildLocalConfigJson(HTTP_PORT, includeCdnKeys = isIncludeCdnKeys(ctx))
+        val targetPkgs = GAME_PACKAGES.filter { isPackageInstalled(ctx, it) }.ifEmpty { GAME_PACKAGES }
+        val installed = ArrayList<String>()
+        val failed = ArrayList<String>()
+
+        for (pkg in targetPkgs) {
+            if (!isPackageInstalled(ctx, pkg)) continue
+            val destPath = getGameConfigFile(pkg).absolutePath
+            val dirPath = File(destPath).parentFile?.absolutePath ?: continue
+            val ok = try {
+                val proc = ProcessBuilder("su", "-c", "mkdir -p '$dirPath' && cat > '$destPath' && chmod 660 '$destPath'")
+                    .redirectErrorStream(true)
+                    .start()
+                proc.outputStream.use { os ->
+                    os.write(jsonText.toByteArray(Charsets.UTF_8))
+                    os.flush()
+                }
+                proc.waitFor() == 0
+            } catch (_: Exception) {
+                false
+            }
+            if (ok) installed.add(pkg) else failed.add(pkg)
+        }
+
+        if (installed.isNotEmpty()) {
+            markAppManaged(ctx, installed)
+        }
+        val msg = if (installed.isNotEmpty()) {
+            "Root installed localconfig.json -> ${installed.joinToString(", ")}. Restart Free Fire!"
+        } else {
+            "Root (su) write failed or denied"
+        }
+        CaptureStore.localConfigStatus.value = msg
+        return InstallResult(installed, failed, msg)
+    }
+
+    fun removeLocalConfig(context: Context, onlyAppManaged: Boolean = true) {
+        val ctx = context.applicationContext
+        val managed = getAppManaged(ctx)
         for (pkg in GAME_PACKAGES) {
+            if (onlyAppManaged && pkg !in managed) continue
             try {
                 val f = getGameConfigFile(pkg)
                 if (f.exists()) f.delete()
@@ -222,12 +356,18 @@ object LocalConfigManager {
             if (treeUri != null) {
                 deleteSafConfig(ctx, treeUri)
             }
+            clearAppManaged(ctx, pkg)
         }
-        CaptureStore.localConfigStatus.value = if (isEnabled(ctx)) {
-            "localconfig.json removed (standby)"
-        } else {
-            "SAFE MODE (OFF — prevents ID ban; enable only for guest/test in KEYS)"
+        if (!onlyAppManaged) {
+            for (pkg in GAME_PACKAGES) {
+                try {
+                    val destPath = getGameConfigFile(pkg).absolutePath
+                    ProcessBuilder("su", "-c", "rm -f '$destPath'").start().waitFor()
+                } catch (_: Exception) {
+                }
+            }
         }
+        refreshStatus(ctx)
     }
 
     private fun findChildDocumentUri(context: Context, treeUri: Uri, targetName: String): Uri? {

@@ -175,7 +175,6 @@ class NetTraceVpnService : VpnService() {
             .setSession("NetTrace Free Fire Capture")
             .setMtu(VPN_MTU)
             .addAddress(VPN_ADDR, 32)
-            .addRoute("0.0.0.0", 0)
             .addDnsServer("1.1.1.1")
             .addDnsServer("8.8.8.8")
             .setBlocking(true)
@@ -184,10 +183,21 @@ class NetTraceVpnService : VpnService() {
             builder.setMetered(false)
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            builder.addRoute("0.0.0.0", 0)
             try {
                 builder.excludeRoute(IpPrefix(InetAddress.getByName("127.0.0.0"), 8))
             } catch (_: Exception) {
             }
+        } else {
+            // Exclude 127.0.0.0/8 on API < 33 so http://127.0.0.1:3030 never enters TUN
+            builder.addRoute("0.0.0.0", 2)
+            builder.addRoute("64.0.0.0", 3)
+            builder.addRoute("96.0.0.0", 4)
+            builder.addRoute("112.0.0.0", 5)
+            builder.addRoute("120.0.0.0", 6)
+            builder.addRoute("124.0.0.0", 7)
+            builder.addRoute("126.0.0.0", 8)
+            builder.addRoute("128.0.0.0", 1)
         }
 
         var added = 0
@@ -1046,8 +1056,8 @@ class NetTraceVpnService : VpnService() {
     }
 
     private fun stopVpn() {
-        LocalHttpProxyServer.stop()
-        LocalConfigManager.removeLocalConfig(applicationContext)
+        LocalHttpProxyServer.stop(fromVpnStop = true)
+        LocalConfigManager.removeLocalConfig(applicationContext, onlyAppManaged = true)
         if (!running && !CaptureStore.isVpnRunning) return
         running = false
         CaptureStore.setVpnRunning(false)
@@ -1067,8 +1077,8 @@ class NetTraceVpnService : VpnService() {
     override fun onDestroy() {
         if (running) stopVpn()
         else {
-            LocalHttpProxyServer.stop()
-            LocalConfigManager.removeLocalConfig(applicationContext)
+            LocalHttpProxyServer.stop(fromVpnStop = true)
+            LocalConfigManager.removeLocalConfig(applicationContext, onlyAppManaged = true)
         }
         super.onDestroy()
     }

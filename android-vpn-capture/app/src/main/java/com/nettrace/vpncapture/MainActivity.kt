@@ -44,6 +44,7 @@ import com.nettrace.vpncapture.databinding.ActivityMainBinding
 import com.nettrace.vpncapture.databinding.ItemPacketBinding
 import com.nettrace.vpncapture.decoder.ProtocolDecoder
 import com.nettrace.vpncapture.http.LocalConfigManager
+import com.nettrace.vpncapture.http.LocalHttpProxyServer
 import com.nettrace.vpncapture.model.DecodedPacket
 import com.nettrace.vpncapture.model.DecoderConfig
 import com.nettrace.vpncapture.model.Direction
@@ -219,8 +220,9 @@ class MainActivity : AppCompatActivity() {
         CaptureStore.init(this)
         LocalConfigManager.syncHostsFromPrefs(this)
         if (!CaptureStore.isVpnRunning) {
-            LocalConfigManager.removeLocalConfig(this)
+            LocalConfigManager.removeLocalConfig(this, onlyAppManaged = true)
         }
+        LocalConfigManager.refreshStatus(this)
         binding = ActivityMainBinding.inflate(layoutInflater)
         setContentView(binding.root)
         cleanupOldUpdateFilesOnLaunch()
@@ -351,6 +353,15 @@ class MainActivity : AppCompatActivity() {
             applyFilter(CaptureStore.packetFeed.value, forceReset = true)
         }
         updateFilterChipStyles(R.id.chipAll)
+        binding.chipHttp.setOnLongClickListener {
+            promptLocalConfigAccess()
+            true
+        }
+        binding.tvEmptyState.setOnClickListener {
+            if (currentFilter == FilterMode.HTTP) {
+                promptLocalConfigAccess()
+            }
+        }
 
         lifecycleScope.launch {
             CaptureStore.vpnRunningState.collectLatest {
@@ -390,6 +401,15 @@ class MainActivity : AppCompatActivity() {
                 binding.tvStatTcp.text = s.tcpCount.toString()
                 binding.tvStatDecoded.text = s.decodedCount.toString()
                 binding.tvStatBytes.text = "%.1f KB".format(s.totalBytes / 1024.0)
+                binding.chipHttp.text = if (s.httpCount > 0L) "HTTP (${s.httpCount})" else "HTTP"
+            }
+        }
+
+        lifecycleScope.launch {
+            CaptureStore.localConfigStatus.collectLatest {
+                if (currentFilter == FilterMode.HTTP && adapter.itemCount == 0) {
+                    applyFilter(CaptureStore.packetFeed.value, forceReset = false)
+                }
             }
         }
 
@@ -519,6 +539,8 @@ class MainActivity : AppCompatActivity() {
                     "No packets matching \"$searchQuery\" in ${currentFilter.label}.\nTap ✕ to clear search or switch to All."
                 currentFilter == FilterMode.ALL ->
                     "No Free Fire packets captured yet.\nTap Start Capture or launch Overlay Monitor to inspect live TCP & UDP traffic inside the game."
+                currentFilter == FilterMode.HTTP ->
+                    "No HTTP packets captured yet.\nProxy :3030 = ${if (LocalHttpProxyServer.isRunning()) "LISTENING" else "IDLE"}\n${CaptureStore.localConfigStatus.value}\n\nTap here for localconfig.json Setup, Root/SAF & :3030 Test"
                 else ->
                     "No ${currentFilter.label} packets captured yet.\nSwitch tabs or play in a Free Fire match while VPN is active."
             }
@@ -608,7 +630,15 @@ class MainActivity : AppCompatActivity() {
             putExtra(NetTraceVpnService.EXTRA_FREEFIRE_ONLY, true)
         }
         ContextCompat.startForegroundService(this, intent)
-        binding.btnToggleVpn.postDelayed({ updateToggleUi() }, 250)
+        binding.btnToggleVpn.postDelayed({
+            updateToggleUi()
+            if (LocalConfigManager.isEnabled(this)) {
+                val msg = CaptureStore.localConfigStatus.value
+                if (msg.contains("blocked", ignoreCase = true)) {
+                    Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
+                }
+            }
+        }, 450)
     }
 
     private fun stopVpnService() {
@@ -707,11 +737,12 @@ class MainActivity : AppCompatActivity() {
         val udpKeys = CaptureStore.getCapturedUdpKeys()
         val tlsCount = CaptureStore.tlsFlowCount.value
 
+        LocalConfigManager.refreshStatus(this)
         val btnLocalConfigSetup = view.findViewById<TextView>(R.id.btnLocalConfigSetup)
-        btnLocalConfigSetup.text = if (LocalConfigManager.isEnabled(this)) {
-            "HTTP ON (Guest)"
+        btnLocalConfigSetup.text = if (LocalConfigManager.isEnabled(this) || LocalConfigManager.detectManualLocalConfig(this).isNotEmpty()) {
+            "HTTP SETUP (ON)"
         } else {
-            "HTTP Safe OFF"
+            "HTTP SETUP"
         }
         val statusSb = StringBuilder()
         statusSb.appendLine("LOCALCONFIG HTTP: ${CaptureStore.localConfigStatus.value}")
@@ -791,33 +822,96 @@ class MainActivity : AppCompatActivity() {
         val installedPkgs = LocalConfigManager.GAME_PACKAGES.filter { LocalConfigManager.isPackageInstalled(this, it) }
             .ifEmpty { LocalConfigManager.GAME_PACKAGES }
         val targetPkg = installedPkgs.first()
+        LocalConfigManager.refreshStatus(this)
         val enabled = LocalConfigManager.isEnabled(this)
+        val includeCdn = LocalConfigManager.isIncludeCdnKeys(this)
         val preset = LocalConfigManager.getServerPreset(this)
+        val proxyOn = LocalHttpProxyServer.isRunning()
 
         val items = mutableListOf<String>()
         val actions = mutableListOf<() -> Unit>()
 
         if (enabled) {
-            items.add("Disable localconfig.json (Safe Mode · Prevents ID Ban)")
+            items.add("Disable Auto-Install localconfig.json (Safe Mode · Prevents ID Ban)")
             actions.add {
                 LocalConfigManager.setEnabled(this, false)
                 Toast.makeText(
                     this,
-                    "Safe Mode enabled. Also delete any manually pasted localconfig.json from Android/data/$targetPkg/files/",
+                    "Auto-install disabled (manual localconfig.json untouched unless deleted below)",
                     Toast.LENGTH_LONG
                 ).show()
             }
         } else {
-            items.add("Enable localconfig.json HTTP Capture (Guest/Test Only — Ban Risk!)")
+            items.add("Enable Auto-Install localconfig.json (Guest/Test Only — Required if not pasted manually)")
             actions.add {
                 LocalConfigManager.setEnabled(this, true)
-                if (CaptureStore.isVpnRunning) {
-                    val res = LocalConfigManager.installLocalConfig(this)
-                    Toast.makeText(this, res.message, Toast.LENGTH_LONG).show()
-                } else {
-                    Toast.makeText(this, "Enabled for Guest/Test (will activate when VPN starts)", Toast.LENGTH_LONG).show()
-                }
+                LocalHttpProxyServer.start()
+                val res = LocalConfigManager.installLocalConfig(this)
+                Toast.makeText(this, res.message, Toast.LENGTH_LONG).show()
             }
+        }
+
+        if (LocalHttpProxyServer.standaloneActive) {
+            items.add("Stop Standalone HTTP Proxy (:3030)")
+            actions.add {
+                LocalHttpProxyServer.stop(fromVpnStop = false)
+                LocalConfigManager.refreshStatus(this)
+                Toast.makeText(this, "Standalone HTTP proxy stopped", Toast.LENGTH_SHORT).show()
+            }
+        } else {
+            items.add("Start HTTP Proxy Now (:3030 ${if (proxyOn) "Already ON" else "No VPN Needed"})")
+            actions.add {
+                val ok = LocalHttpProxyServer.startStandalone()
+                LocalConfigManager.refreshStatus(this)
+                Toast.makeText(
+                    this,
+                    if (ok) "HTTP Proxy listening on :3030! Now force-restart Free Fire (with localconfig.json)."
+                    else CaptureStore.localConfigStatus.value,
+                    Toast.LENGTH_LONG
+                ).show()
+            }
+        }
+
+        items.add("Test HTTP Proxy Now (127.0.0.1:3030 -> /ver.php)")
+        actions.add {
+            Toast.makeText(this, "Testing http://127.0.0.1:3030/ver.php ...", Toast.LENGTH_SHORT).show()
+            lifecycleScope.launch {
+                val (_, msg) = withContext(Dispatchers.IO) {
+                    LocalHttpProxyServer.runSelfTest()
+                }
+                LocalConfigManager.refreshStatus(this@MainActivity)
+                Toast.makeText(this@MainActivity, msg, Toast.LENGTH_LONG).show()
+            }
+        }
+
+        items.add("Install localconfig.json via Root (su)")
+        actions.add {
+            lifecycleScope.launch {
+                val res = withContext(Dispatchers.IO) {
+                    LocalConfigManager.setEnabled(this@MainActivity, true)
+                    LocalHttpProxyServer.start()
+                    LocalConfigManager.installViaRoot(this@MainActivity)
+                }
+                Toast.makeText(this@MainActivity, res.message, Toast.LENGTH_LONG).show()
+            }
+        }
+
+        items.add(
+            if (includeCdn) "Config Keys: Full 10-Key (incl. contentServerUrl · Tap for API-only)"
+            else "Config Keys: API + serverUrlDebug (Recommended · Tap for Full)"
+        )
+        actions.add {
+            val next = !includeCdn
+            LocalConfigManager.setIncludeCdnKeys(this, next)
+            if (LocalConfigManager.isEnabled(this)) {
+                LocalConfigManager.installLocalConfig(this)
+            }
+            Toast.makeText(
+                this,
+                if (next) "Switched to Full 10-Key localconfig.json (incl. contentServerUrl)"
+                else "Switched to API + serverUrlDebug localconfig.json (CDN stays safe)",
+                Toast.LENGTH_LONG
+            ).show()
         }
 
         items.add("Server Region: ${preset.label}")
@@ -834,12 +928,6 @@ class MainActivity : AppCompatActivity() {
                 }
                 .setNegativeButton("Cancel", null)
                 .show()
-        }
-
-        items.add("Delete localconfig.json Now (Fix Network / Ban)")
-        actions.add {
-            LocalConfigManager.setEnabled(this, false)
-            Toast.makeText(this, "Removed localconfig.json (if manually pasted, delete via file manager too)", Toast.LENGTH_LONG).show()
         }
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && !LocalConfigManager.hasAllFilesAccess()) {
@@ -866,15 +954,39 @@ class MainActivity : AppCompatActivity() {
                 safTreeLauncher.launch(initial)
             }
         }
-        items.add("Copy Safe Minimal localconfig.json (Guest/Test Only)")
+        items.add("Copy localconfig.json (Paste into Android/data/$targetPkg/files/)")
         actions.add {
             val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-            cm.setPrimaryClip(ClipData.newPlainText("localconfig.json", LocalConfigManager.buildLocalConfigJson()))
-            Toast.makeText(this, "Copied minimal localconfig.json (Guest/Test ONLY — never use on main ID)", Toast.LENGTH_LONG).show()
+            cm.setPrimaryClip(
+                ClipData.newPlainText(
+                    "localconfig.json",
+                    LocalConfigManager.buildLocalConfigJson(includeCdnKeys = includeCdn)
+                )
+            )
+            Toast.makeText(
+                this,
+                "Copied! Save as Android/data/$targetPkg/files/localconfig.json, start VPN/Proxy, then Force-Stop & reopen Free Fire.",
+                Toast.LENGTH_LONG
+            ).show()
+        }
+
+        items.add("Delete localconfig.json Now (Fix Network / Ban)")
+        actions.add {
+            lifecycleScope.launch {
+                withContext(Dispatchers.IO) {
+                    LocalConfigManager.setEnabled(this@MainActivity, false)
+                    LocalConfigManager.removeLocalConfig(this@MainActivity, onlyAppManaged = false)
+                }
+                Toast.makeText(
+                    this@MainActivity,
+                    "Removed localconfig.json (if pasted via ZArchiver without root, delete it in ZArchiver too)",
+                    Toast.LENGTH_LONG
+                ).show()
+            }
         }
 
         AlertDialog.Builder(this)
-            .setTitle("HTTP Capture (Use Guest ID Only — Risk of Ban)")
+            .setTitle("HTTP Capture (${if (proxyOn) "Proxy :3030 ON" else "Proxy :3030 OFF"})")
             .setItems(items.toTypedArray()) { _, which ->
                 actions.getOrNull(which)?.invoke()
             }
