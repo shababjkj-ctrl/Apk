@@ -824,63 +824,56 @@ class MainActivity : AppCompatActivity() {
         val targetPkg = installedPkgs.first()
         LocalConfigManager.refreshStatus(this)
         val enabled = LocalConfigManager.isEnabled(this)
-        val includeCdn = LocalConfigManager.isIncludeCdnKeys(this)
         val preset = LocalConfigManager.getServerPreset(this)
         val proxyOn = LocalHttpProxyServer.isRunning()
 
         val items = mutableListOf<String>()
         val actions = mutableListOf<() -> Unit>()
 
-        if (enabled) {
-            items.add("Disable Auto-Install localconfig.json (Safe Mode · Prevents ID Ban)")
-            actions.add {
-                LocalConfigManager.setEnabled(this, false)
-                Toast.makeText(
-                    this,
-                    "Auto-install disabled (manual localconfig.json untouched unless deleted below)",
-                    Toast.LENGTH_LONG
-                ).show()
-            }
-        } else {
-            items.add("Enable Auto-Install localconfig.json (Guest/Test Only — Required if not pasted manually)")
-            actions.add {
-                LocalConfigManager.setEnabled(this, true)
+        items.add(
+            if (enabled) "HTTP Capture: ON (Tap to Disable)"
+            else "HTTP Capture: OFF (Tap to Enable)"
+        )
+        actions.add {
+            val next = !enabled
+            LocalConfigManager.setEnabled(this, next)
+            if (next && CaptureStore.isVpnRunning) {
                 LocalHttpProxyServer.start()
                 val res = LocalConfigManager.installLocalConfig(this)
                 Toast.makeText(this, res.message, Toast.LENGTH_LONG).show()
-            }
-        }
-
-        if (LocalHttpProxyServer.standaloneActive) {
-            items.add("Stop Standalone HTTP Proxy (:3030)")
-            actions.add {
-                LocalHttpProxyServer.stop(fromVpnStop = false)
-                LocalConfigManager.refreshStatus(this)
-                Toast.makeText(this, "Standalone HTTP proxy stopped", Toast.LENGTH_SHORT).show()
-            }
-        } else {
-            items.add("Start HTTP Proxy Now (:3030 ${if (proxyOn) "Already ON" else "No VPN Needed"})")
-            actions.add {
-                val ok = LocalHttpProxyServer.startStandalone()
+            } else {
                 LocalConfigManager.refreshStatus(this)
                 Toast.makeText(
                     this,
-                    if (ok) "HTTP Proxy listening on :3030! Now force-restart Free Fire (with localconfig.json)."
-                    else CaptureStore.localConfigStatus.value,
-                    Toast.LENGTH_LONG
+                    if (next) "HTTP Capture ON (activates automatically with VPN)" else "HTTP Capture OFF",
+                    Toast.LENGTH_SHORT
                 ).show()
             }
         }
 
-        items.add("Test HTTP Proxy Now (127.0.0.1:3030 -> /ver.php)")
-        actions.add {
-            Toast.makeText(this, "Testing http://127.0.0.1:3030/ver.php ...", Toast.LENGTH_SHORT).show()
-            lifecycleScope.launch {
-                val (_, msg) = withContext(Dispatchers.IO) {
-                    LocalHttpProxyServer.runSelfTest()
+        for (pkg in installedPkgs) {
+            items.add("Allow Folder Access ($pkg/files)")
+            actions.add {
+                pendingSafPackage = pkg
+                val initial = Uri.parse(
+                    "content://com.android.externalstorage.documents/document/primary%3AAndroid%2Fdata%2F$pkg%2Ffiles"
+                )
+                safTreeLauncher.launch(initial)
+            }
+        }
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && !LocalConfigManager.hasAllFilesAccess()) {
+            items.add("Grant All Files Access (Android 11+)")
+            actions.add {
+                try {
+                    val intent = Intent(
+                        Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
+                        Uri.parse("package:$packageName")
+                    )
+                    allFilesAccessLauncher.launch(intent)
+                } catch (_: Exception) {
+                    allFilesAccessLauncher.launch(Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION))
                 }
-                LocalConfigManager.refreshStatus(this@MainActivity)
-                Toast.makeText(this@MainActivity, msg, Toast.LENGTH_LONG).show()
             }
         }
 
@@ -896,20 +889,18 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
-        items.add(
-            if (includeCdn) "Config Keys: Full 10-Key (incl. contentServerUrl · Tap for API-only)"
-            else "Config Keys: API + serverUrlDebug (Recommended · Tap for Full)"
-        )
+        items.add("Copy localconfig.json (Exact udpcapture_pro JSON)")
         actions.add {
-            val next = !includeCdn
-            LocalConfigManager.setIncludeCdnKeys(this, next)
-            if (LocalConfigManager.isEnabled(this)) {
-                LocalConfigManager.installLocalConfig(this)
-            }
+            val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+            cm.setPrimaryClip(
+                ClipData.newPlainText(
+                    "localconfig.json",
+                    LocalConfigManager.buildLocalConfigJson(includeCdnKeys = true)
+                )
+            )
             Toast.makeText(
                 this,
-                if (next) "Switched to Full 10-Key localconfig.json (incl. contentServerUrl)"
-                else "Switched to API + serverUrlDebug localconfig.json (CDN stays safe)",
+                "Copied! Paste into Android/data/$targetPkg/files/localconfig.json & restart Free Fire.",
                 Toast.LENGTH_LONG
             ).show()
         }
@@ -930,63 +921,30 @@ class MainActivity : AppCompatActivity() {
                 .show()
         }
 
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && !LocalConfigManager.hasAllFilesAccess()) {
-            items.add("Grant All Files Access (Android 11+)")
-            actions.add {
-                try {
-                    val intent = Intent(
-                        Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
-                        Uri.parse("package:$packageName")
-                    )
-                    allFilesAccessLauncher.launch(intent)
-                } catch (_: Exception) {
-                    allFilesAccessLauncher.launch(Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION))
-                }
-            }
-        }
-        for (pkg in installedPkgs) {
-            items.add("Pick Folder via SAF ($pkg/files)")
-            actions.add {
-                pendingSafPackage = pkg
-                val initial = Uri.parse(
-                    "content://com.android.externalstorage.documents/document/primary%3AAndroid%2Fdata%2F$pkg%2Ffiles"
-                )
-                safTreeLauncher.launch(initial)
-            }
-        }
-        items.add("Copy localconfig.json (Paste into Android/data/$targetPkg/files/)")
+        items.add("Test Proxy :3030 Now")
         actions.add {
-            val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-            cm.setPrimaryClip(
-                ClipData.newPlainText(
-                    "localconfig.json",
-                    LocalConfigManager.buildLocalConfigJson(includeCdnKeys = includeCdn)
-                )
-            )
-            Toast.makeText(
-                this,
-                "Copied! Save as Android/data/$targetPkg/files/localconfig.json, start VPN/Proxy, then Force-Stop & reopen Free Fire.",
-                Toast.LENGTH_LONG
-            ).show()
+            lifecycleScope.launch {
+                val (_, msg) = withContext(Dispatchers.IO) {
+                    LocalHttpProxyServer.runSelfTest()
+                }
+                LocalConfigManager.refreshStatus(this@MainActivity)
+                Toast.makeText(this@MainActivity, msg, Toast.LENGTH_LONG).show()
+            }
         }
 
-        items.add("Delete localconfig.json Now (Fix Network / Ban)")
+        items.add("Remove localconfig.json Now")
         actions.add {
             lifecycleScope.launch {
                 withContext(Dispatchers.IO) {
                     LocalConfigManager.setEnabled(this@MainActivity, false)
                     LocalConfigManager.removeLocalConfig(this@MainActivity, onlyAppManaged = false)
                 }
-                Toast.makeText(
-                    this@MainActivity,
-                    "Removed localconfig.json (if pasted via ZArchiver without root, delete it in ZArchiver too)",
-                    Toast.LENGTH_LONG
-                ).show()
+                Toast.makeText(this@MainActivity, "Removed localconfig.json", Toast.LENGTH_SHORT).show()
             }
         }
 
         AlertDialog.Builder(this)
-            .setTitle("HTTP Capture (${if (proxyOn) "Proxy :3030 ON" else "Proxy :3030 OFF"})")
+            .setTitle("HTTP Capture (${if (proxyOn) "Proxy :3030 ON" else "Standby"})")
             .setItems(items.toTypedArray()) { _, which ->
                 actions.getOrNull(which)?.invoke()
             }

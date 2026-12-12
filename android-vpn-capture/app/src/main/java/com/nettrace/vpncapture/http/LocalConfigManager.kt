@@ -14,8 +14,8 @@ object LocalConfigManager {
 
     const val HTTP_PORT = 3030
     private const val PREFS_NAME = "nettrace_localconfig"
-    private const val KEY_ENABLED = "localconfig_enabled"
-    private const val KEY_INCLUDE_CDN = "include_cdn_keys"
+    private const val KEY_ENABLED = "localconfig_enabled_v2"
+    private const val KEY_INCLUDE_CDN = "localconfig_full_v2"
     private const val KEY_SERVER_PRESET = "server_preset"
     private const val KEY_APP_MANAGED = "app_managed_packages"
     private const val FILE_NAME = "localconfig.json"
@@ -40,7 +40,7 @@ object LocalConfigManager {
     fun isEnabled(context: Context): Boolean {
         return context.applicationContext
             .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            .getBoolean(KEY_ENABLED, false)
+            .getBoolean(KEY_ENABLED, true)
     }
 
     fun setEnabled(context: Context, enabled: Boolean) {
@@ -57,7 +57,7 @@ object LocalConfigManager {
     fun isIncludeCdnKeys(context: Context): Boolean {
         return context.applicationContext
             .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            .getBoolean(KEY_INCLUDE_CDN, false)
+            .getBoolean(KEY_INCLUDE_CDN, true)
     }
 
     fun setIncludeCdnKeys(context: Context, includeCdn: Boolean) {
@@ -94,7 +94,7 @@ object LocalConfigManager {
      * through 127.0.0.1:3030. Leaves out contentServerUrl by default so CDN patch downloads go
      * straight to official HTTPS CDN servers, with an optional toggle for full 10-key mode.
      */
-    fun buildLocalConfigJson(port: Int = HTTP_PORT, includeCdnKeys: Boolean = false): String {
+    fun buildLocalConfigJson(port: Int = HTTP_PORT, includeCdnKeys: Boolean = true): String {
         val proxyUrl = "http://127.0.0.1:$port/"
         return JSONObject().apply {
             put("serverLoginUrl", proxyUrl)
@@ -204,8 +204,8 @@ object LocalConfigManager {
         val manual = detectManualLocalConfig(ctx)
         CaptureStore.localConfigStatus.value = when {
             manual.isNotEmpty() -> "$proxyState · localconfig.json present (${manual.joinToString(", ")})"
-            isEnabled(ctx) -> "$proxyState · Auto-install ON (tap Start VPN or use SAF/Root on Android 11+)"
-            else -> "$proxyState · Safe Mode OFF (auto-install off; manual ZArchiver/SAF/Root supported)"
+            isEnabled(ctx) -> "$proxyState · Auto HTTP Capture ON (tap Start Capture)"
+            else -> "$proxyState · HTTP Capture OFF"
         }
     }
 

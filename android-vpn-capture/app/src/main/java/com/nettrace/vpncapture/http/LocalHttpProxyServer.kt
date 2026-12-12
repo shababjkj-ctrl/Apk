@@ -49,10 +49,6 @@ object LocalHttpProxyServer {
         "/ChooseNewbieChoice"
     )
 
-    private val CDN_EXTENSIONS = setOf(
-        ".zip", ".obb", ".bundle", ".unity3d", ".dat", ".pak", ".bin", ".png", ".jpg", ".mp3", ".wem"
-    )
-
     private val DNS_FALLBACK_MAP = mapOf(
         "loginbp.ppmainecoonghj.com" to "202.81.97.46",
         "loginbp.ggpolarbear.com" to "202.81.97.46",
@@ -450,13 +446,6 @@ object LocalHttpProxyServer {
         val cleanHdrHost = hdrHost?.substringBefore(':')?.trim()
         if (!cleanHdrHost.isNullOrBlank() && cleanHdrHost !in setOf("127.0.0.1", "localhost", "0.0.0.0")) {
             return cleanHdrHost
-        }
-        if (CDN_EXTENSIONS.any { pLower.endsWith(it) } ||
-            pLower.startsWith("/live/") ||
-            pLower.startsWith("/dl/") ||
-            pLower.startsWith("/cdn/")
-        ) {
-            return "dl.dir.freefiremobile.com"
         }
         return clientHost
     }
