@@ -5,10 +5,14 @@ import android.animation.PropertyValuesHolder
 import android.animation.ValueAnimator
 import android.Manifest
 import android.app.AppOpsManager
+import android.app.PendingIntent
+import android.content.BroadcastReceiver
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
+import android.content.pm.PackageInstaller
 import android.content.pm.PackageManager
 import android.content.res.ColorStateList
 import android.graphics.Color
@@ -18,7 +22,6 @@ import android.net.VpnService
 import android.os.Build
 import android.os.Bundle
 import android.os.Process
-import android.provider.DocumentsContract
 import android.provider.Settings
 import android.text.Editable
 import android.text.TextWatcher
@@ -43,8 +46,6 @@ import com.google.android.material.switchmaterial.SwitchMaterial
 import com.nettrace.vpncapture.databinding.ActivityMainBinding
 import com.nettrace.vpncapture.databinding.ItemPacketBinding
 import com.nettrace.vpncapture.decoder.ProtocolDecoder
-import com.nettrace.vpncapture.http.LocalConfigManager
-import com.nettrace.vpncapture.http.LocalHttpProxyServer
 import com.nettrace.vpncapture.model.DecodedPacket
 import com.nettrace.vpncapture.model.DecoderConfig
 import com.nettrace.vpncapture.model.Direction
@@ -79,10 +80,74 @@ class MainActivity : AppCompatActivity() {
     private var pendingFeedUpdate: List<DecodedPacket>? = null
     private var pendingDownloadFile: File? = null
     private var pendingInstallApk: File? = null
+    private var activeInstallApk: File? = null
+    private var installReceiverRegistered = false
     private var statusPulseAnim: ObjectAnimator? = null
 
     private val updaterPrefs by lazy {
         getSharedPreferences("nettrace_updater", Context.MODE_PRIVATE)
+    }
+
+    private companion object {
+        const val ACTION_APK_INSTALL_STATUS = "com.nettrace.vpncapture.ACTION_APK_INSTALL_STATUS"
+    }
+
+    private val apkInstallReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            if (intent?.action != ACTION_APK_INSTALL_STATUS) return
+            val status = intent.getIntExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_FAILURE)
+            val msg = intent.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE).orEmpty()
+            when (status) {
+                PackageInstaller.STATUS_PENDING_USER_ACTION -> {
+                    val confirmIntent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                        intent.getParcelableExtra(Intent.EXTRA_INTENT, Intent::class.java)
+                    } else {
+                        @Suppress("DEPRECATION")
+                        intent.getParcelableExtra(Intent.EXTRA_INTENT)
+                    }
+                    if (confirmIntent != null) {
+                        try {
+                            confirmIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            startActivity(confirmIntent)
+                        } catch (_: Exception) {
+                            activeInstallApk?.let { launchLegacyApkInstallerIntent(it) }
+                        }
+                    } else {
+                        activeInstallApk?.let { launchLegacyApkInstallerIntent(it) }
+                    }
+                }
+                PackageInstaller.STATUS_SUCCESS -> {
+                    activeInstallApk = null
+                    Toast.makeText(this@MainActivity, "Update installed successfully!", Toast.LENGTH_LONG).show()
+                }
+                PackageInstaller.STATUS_FAILURE_ABORTED -> {
+                    activeInstallApk = null
+                    Toast.makeText(this@MainActivity, "Update installation cancelled", Toast.LENGTH_SHORT).show()
+                }
+                PackageInstaller.STATUS_FAILURE_CONFLICT -> {
+                    activeInstallApk = null
+                    showSignatureConflictDialog(msg)
+                }
+                else -> {
+                    val fallbackApk = activeInstallApk
+                    activeInstallApk = null
+                    if (fallbackApk != null && fallbackApk.exists()) {
+                        Toast.makeText(
+                            this@MainActivity,
+                            "Retrying with system package installer...",
+                            Toast.LENGTH_SHORT
+                        ).show()
+                        launchLegacyApkInstallerIntent(fallbackApk)
+                    } else {
+                        Toast.makeText(
+                            this@MainActivity,
+                            "Install failed${if (msg.isNotBlank()) ": $msg" else ""}",
+                            Toast.LENGTH_LONG
+                        ).show()
+                    }
+                }
+            }
+        }
     }
 
     private enum class FilterMode(val label: String) {
@@ -97,7 +162,6 @@ class MainActivity : AppCompatActivity() {
         CONTROL("Control"),
         UDP("UDP"),
         TCP("TCP"),
-        HTTP("HTTP"),
         DECODED("Decoded")
     }
 
@@ -167,64 +231,18 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private var pendingSafPackage: String = LocalConfigManager.GAME_PACKAGES.first()
-
-    private val safTreeLauncher = registerForActivityResult(
-        ActivityResultContracts.OpenDocumentTree()
-    ) { uri ->
-        if (uri != null) {
-            val targetPkg = when {
-                uri.toString().contains("freefiremax", ignoreCase = true) -> "com.dts.freefiremax"
-                uri.toString().contains("freefireth", ignoreCase = true) -> "com.dts.freefireth"
-                else -> pendingSafPackage
-            }
-            LocalConfigManager.saveTreeUri(this, targetPkg, uri)
-            if (CaptureStore.isVpnRunning) {
-                val res = LocalConfigManager.installLocalConfig(this)
-                Toast.makeText(this, res.message, Toast.LENGTH_LONG).show()
-            } else {
-                Toast.makeText(this, "Folder access saved for $targetPkg", Toast.LENGTH_SHORT).show()
-            }
-        }
-    }
-
-    private val allFilesAccessLauncher = registerForActivityResult(
-        ActivityResultContracts.StartActivityForResult()
-    ) {
-        if (LocalConfigManager.hasAllFilesAccess()) {
-            if (CaptureStore.isVpnRunning) {
-                val res = LocalConfigManager.installLocalConfig(this)
-                Toast.makeText(this, res.message, Toast.LENGTH_LONG).show()
-            } else {
-                Toast.makeText(this, "All Files Access granted for localconfig.json", Toast.LENGTH_SHORT).show()
-            }
-        }
-    }
-
     private val unknownSourcesLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
     ) {
-        val apk = pendingInstallApk
-        pendingInstallApk = null
-        if (apk != null && apk.exists()) {
-            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O || packageManager.canRequestPackageInstalls()) {
-                launchApkInstaller(apk)
-            } else {
-                Toast.makeText(this, "Enable 'Install unknown apps' to install updates", Toast.LENGTH_LONG).show()
-            }
-        }
+        consumePendingApkAndInstall(showDeniedToast = true)
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         CaptureStore.init(this)
-        LocalConfigManager.syncHostsFromPrefs(this)
-        if (!CaptureStore.isVpnRunning) {
-            LocalConfigManager.removeLocalConfig(this, onlyAppManaged = true)
-        }
-        LocalConfigManager.refreshStatus(this)
         binding = ActivityMainBinding.inflate(layoutInflater)
         setContentView(binding.root)
+        registerInstallStatusReceiver()
         cleanupOldUpdateFilesOnLaunch()
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
@@ -345,7 +363,6 @@ class MainActivity : AppCompatActivity() {
                 R.id.chipControl -> FilterMode.CONTROL
                 R.id.chipUdp -> FilterMode.UDP
                 R.id.chipTcp -> FilterMode.TCP
-                R.id.chipHttp -> FilterMode.HTTP
                 R.id.chipDecoded -> FilterMode.DECODED
                 else -> FilterMode.ALL
             }
@@ -353,15 +370,6 @@ class MainActivity : AppCompatActivity() {
             applyFilter(CaptureStore.packetFeed.value, forceReset = true)
         }
         updateFilterChipStyles(R.id.chipAll)
-        binding.chipHttp.setOnLongClickListener {
-            promptLocalConfigAccess()
-            true
-        }
-        binding.tvEmptyState.setOnClickListener {
-            if (currentFilter == FilterMode.HTTP) {
-                promptLocalConfigAccess()
-            }
-        }
 
         lifecycleScope.launch {
             CaptureStore.vpnRunningState.collectLatest {
@@ -401,15 +409,6 @@ class MainActivity : AppCompatActivity() {
                 binding.tvStatTcp.text = s.tcpCount.toString()
                 binding.tvStatDecoded.text = s.decodedCount.toString()
                 binding.tvStatBytes.text = "%.1f KB".format(s.totalBytes / 1024.0)
-                binding.chipHttp.text = if (s.httpCount > 0L) "HTTP (${s.httpCount})" else "HTTP"
-            }
-        }
-
-        lifecycleScope.launch {
-            CaptureStore.localConfigStatus.collectLatest {
-                if (currentFilter == FilterMode.HTTP && adapter.itemCount == 0) {
-                    applyFilter(CaptureStore.packetFeed.value, forceReset = false)
-                }
             }
         }
 
@@ -459,7 +458,20 @@ class MainActivity : AppCompatActivity() {
         updateAutoStopUi()
         updateOverlayButtonUi()
         updateKeysButtonUi()
-        resumePendingApkInstallIfReady()
+        consumePendingApkAndInstall(showDeniedToast = false)
+    }
+
+    override fun onDestroy() {
+        statusPulseAnim?.cancel()
+        statusPulseAnim = null
+        if (installReceiverRegistered) {
+            try {
+                unregisterReceiver(apkInstallReceiver)
+            } catch (_: Exception) {
+            }
+            installReceiverRegistered = false
+        }
+        super.onDestroy()
     }
 
     private fun updateKeysButtonUi() {
@@ -480,7 +492,7 @@ class MainActivity : AppCompatActivity() {
         val chips = listOf(
             binding.chipAll, binding.chipMove, binding.chipFire, binding.chipDamage,
             binding.chipSkill, binding.chipZone, binding.chipEvents, binding.chipLobby,
-            binding.chipControl, binding.chipUdp, binding.chipTcp, binding.chipHttp, binding.chipDecoded
+            binding.chipControl, binding.chipUdp, binding.chipTcp, binding.chipDecoded
         )
         for (chip in chips) {
             val active = chip.id == selectedId
@@ -524,7 +536,6 @@ class MainActivity : AppCompatActivity() {
             FilterMode.CONTROL -> list.filter { it.category == "MATCH_CONTROL" || it.category == "NOISE_CONTROL" }
             FilterMode.UDP -> list.filter { it.protocol == ProtocolType.UDP }
             FilterMode.TCP -> list.filter { it.protocol == ProtocolType.TCP }
-            FilterMode.HTTP -> list.filter { it.protocol == ProtocolType.HTTP }
             FilterMode.DECODED -> list.filter { it.decoded }
         }
         val filtered = if (searchQuery.isBlank()) {
@@ -539,8 +550,6 @@ class MainActivity : AppCompatActivity() {
                     "No packets matching \"$searchQuery\" in ${currentFilter.label}.\nTap ✕ to clear search or switch to All."
                 currentFilter == FilterMode.ALL ->
                     "No Free Fire packets captured yet.\nTap Start Capture or launch Overlay Monitor to inspect live TCP & UDP traffic inside the game."
-                currentFilter == FilterMode.HTTP ->
-                    "No HTTP packets captured yet.\nProxy :3030 = ${if (LocalHttpProxyServer.isRunning()) "LISTENING" else "IDLE"}\n${CaptureStore.localConfigStatus.value}\n\nTap here for localconfig.json Setup, Root/SAF & :3030 Test"
                 else ->
                     "No ${currentFilter.label} packets captured yet.\nSwitch tabs or play in a Free Fire match while VPN is active."
             }
@@ -630,15 +639,7 @@ class MainActivity : AppCompatActivity() {
             putExtra(NetTraceVpnService.EXTRA_FREEFIRE_ONLY, true)
         }
         ContextCompat.startForegroundService(this, intent)
-        binding.btnToggleVpn.postDelayed({
-            updateToggleUi()
-            if (LocalConfigManager.isEnabled(this)) {
-                val msg = CaptureStore.localConfigStatus.value
-                if (msg.contains("blocked", ignoreCase = true)) {
-                    Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
-                }
-            }
-        }, 450)
+        binding.btnToggleVpn.postDelayed({ updateToggleUi() }, 250)
     }
 
     private fun stopVpnService() {
@@ -737,16 +738,7 @@ class MainActivity : AppCompatActivity() {
         val udpKeys = CaptureStore.getCapturedUdpKeys()
         val tlsCount = CaptureStore.tlsFlowCount.value
 
-        LocalConfigManager.refreshStatus(this)
-        val btnLocalConfigSetup = view.findViewById<TextView>(R.id.btnLocalConfigSetup)
-        btnLocalConfigSetup.text = if (LocalConfigManager.isEnabled(this) || LocalConfigManager.detectManualLocalConfig(this).isNotEmpty()) {
-            "HTTP SETUP (ON)"
-        } else {
-            "HTTP SETUP"
-        }
         val statusSb = StringBuilder()
-        statusSb.appendLine("LOCALCONFIG HTTP: ${CaptureStore.localConfigStatus.value}")
-        statusSb.appendLine()
         if (sessionKeys.isNotEmpty()) {
             val latest = sessionKeys.last()
             statusSb.appendLine("SESSION KEY LOADED (${sessionKeys.size}) · ${latest.source}")
@@ -770,10 +762,6 @@ class MainActivity : AppCompatActivity() {
         etAesKey.setText(current.aesKeyHex)
         etAesIv.setText(current.aesIvHex)
         swAuto.isChecked = current.autoDetectRudp
-
-        btnLocalConfigSetup.setOnClickListener {
-            promptLocalConfigAccess()
-        }
 
         val pinCount = CaptureStore.cmdLabelsFlow.value.size
         AlertDialog.Builder(this)
@@ -815,140 +803,6 @@ class MainActivity : AppCompatActivity() {
                 showPinnedCmdsDialog()
             }
             .setNegativeButton("Cancel", null)
-            .show()
-    }
-
-    private fun promptLocalConfigAccess() {
-        val installedPkgs = LocalConfigManager.GAME_PACKAGES.filter { LocalConfigManager.isPackageInstalled(this, it) }
-            .ifEmpty { LocalConfigManager.GAME_PACKAGES }
-        val targetPkg = installedPkgs.first()
-        LocalConfigManager.refreshStatus(this)
-        val enabled = LocalConfigManager.isEnabled(this)
-        val preset = LocalConfigManager.getServerPreset(this)
-        val proxyOn = LocalHttpProxyServer.isRunning()
-
-        val items = mutableListOf<String>()
-        val actions = mutableListOf<() -> Unit>()
-
-        items.add(
-            if (enabled) "HTTP Capture: ON (Tap to Disable)"
-            else "HTTP Capture: OFF (Tap to Enable)"
-        )
-        actions.add {
-            val next = !enabled
-            LocalConfigManager.setEnabled(this, next)
-            if (next && CaptureStore.isVpnRunning) {
-                LocalHttpProxyServer.start()
-                val res = LocalConfigManager.installLocalConfig(this)
-                Toast.makeText(this, res.message, Toast.LENGTH_LONG).show()
-            } else {
-                LocalConfigManager.refreshStatus(this)
-                Toast.makeText(
-                    this,
-                    if (next) "HTTP Capture ON (activates automatically with VPN)" else "HTTP Capture OFF",
-                    Toast.LENGTH_SHORT
-                ).show()
-            }
-        }
-
-        for (pkg in installedPkgs) {
-            items.add("Allow Folder Access ($pkg/files)")
-            actions.add {
-                pendingSafPackage = pkg
-                val initial = Uri.parse(
-                    "content://com.android.externalstorage.documents/document/primary%3AAndroid%2Fdata%2F$pkg%2Ffiles"
-                )
-                safTreeLauncher.launch(initial)
-            }
-        }
-
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && !LocalConfigManager.hasAllFilesAccess()) {
-            items.add("Grant All Files Access (Android 11+)")
-            actions.add {
-                try {
-                    val intent = Intent(
-                        Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
-                        Uri.parse("package:$packageName")
-                    )
-                    allFilesAccessLauncher.launch(intent)
-                } catch (_: Exception) {
-                    allFilesAccessLauncher.launch(Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION))
-                }
-            }
-        }
-
-        items.add("Install localconfig.json via Root (su)")
-        actions.add {
-            lifecycleScope.launch {
-                val res = withContext(Dispatchers.IO) {
-                    LocalConfigManager.setEnabled(this@MainActivity, true)
-                    LocalHttpProxyServer.start()
-                    LocalConfigManager.installViaRoot(this@MainActivity)
-                }
-                Toast.makeText(this@MainActivity, res.message, Toast.LENGTH_LONG).show()
-            }
-        }
-
-        items.add("Copy localconfig.json (Exact udpcapture_pro JSON)")
-        actions.add {
-            val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-            cm.setPrimaryClip(
-                ClipData.newPlainText(
-                    "localconfig.json",
-                    LocalConfigManager.buildLocalConfigJson(includeCdnKeys = true)
-                )
-            )
-            Toast.makeText(
-                this,
-                "Copied! Paste into Android/data/$targetPkg/files/localconfig.json & restart Free Fire.",
-                Toast.LENGTH_LONG
-            ).show()
-        }
-
-        items.add("Server Region: ${preset.label}")
-        actions.add {
-            val presets = LocalConfigManager.ServerPreset.values()
-            val names = presets.map { it.label }.toTypedArray()
-            val curIdx = presets.indexOf(preset).coerceAtLeast(0)
-            AlertDialog.Builder(this)
-                .setTitle("Select Free Fire HTTP Server")
-                .setSingleChoiceItems(names, curIdx) { dlg, idx ->
-                    LocalConfigManager.setServerPreset(this, presets[idx])
-                    Toast.makeText(this, "Server set: ${presets[idx].loginHost}", Toast.LENGTH_SHORT).show()
-                    dlg.dismiss()
-                }
-                .setNegativeButton("Cancel", null)
-                .show()
-        }
-
-        items.add("Test Proxy :3030 Now")
-        actions.add {
-            lifecycleScope.launch {
-                val (_, msg) = withContext(Dispatchers.IO) {
-                    LocalHttpProxyServer.runSelfTest()
-                }
-                LocalConfigManager.refreshStatus(this@MainActivity)
-                Toast.makeText(this@MainActivity, msg, Toast.LENGTH_LONG).show()
-            }
-        }
-
-        items.add("Remove localconfig.json Now")
-        actions.add {
-            lifecycleScope.launch {
-                withContext(Dispatchers.IO) {
-                    LocalConfigManager.setEnabled(this@MainActivity, false)
-                    LocalConfigManager.removeLocalConfig(this@MainActivity, onlyAppManaged = false)
-                }
-                Toast.makeText(this@MainActivity, "Removed localconfig.json", Toast.LENGTH_SHORT).show()
-            }
-        }
-
-        AlertDialog.Builder(this)
-            .setTitle("HTTP Capture (${if (proxyOn) "Proxy :3030 ON" else "Standby"})")
-            .setItems(items.toTypedArray()) { _, which ->
-                actions.getOrNull(which)?.invoke()
-            }
-            .setNegativeButton("Close", null)
             .show()
     }
 
@@ -1229,17 +1083,40 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun resumePendingApkInstallIfReady() {
-        val pendingPath = updaterPrefs.getString("pending_apk_path", null) ?: return
-        val apk = File(pendingPath)
+    private fun registerInstallStatusReceiver() {
+        if (installReceiverRegistered) return
+        try {
+            ContextCompat.registerReceiver(
+                this,
+                apkInstallReceiver,
+                IntentFilter(ACTION_APK_INSTALL_STATUS),
+                ContextCompat.RECEIVER_NOT_EXPORTED
+            )
+            installReceiverRegistered = true
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun consumePendingApkAndInstall(showDeniedToast: Boolean) {
+        val pendingFile = pendingInstallApk
+        val pendingPath = updaterPrefs.getString("pending_apk_path", null)
+        val apk = when {
+            pendingFile != null && pendingFile.exists() -> pendingFile
+            !pendingPath.isNullOrBlank() -> File(pendingPath)
+            else -> null
+        } ?: return
+
         if (!apk.exists() || apk.length() < 100_000L) {
+            pendingInstallApk = null
             updaterPrefs.edit().remove("pending_apk_path").apply()
             return
         }
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O || packageManager.canRequestPackageInstalls()) {
-            updaterPrefs.edit().remove("pending_apk_path").apply()
             pendingInstallApk = null
+            updaterPrefs.edit().remove("pending_apk_path").apply()
             launchApkInstaller(apk)
+        } else if (showDeniedToast) {
+            Toast.makeText(this, "Enable 'Install unknown apps' to install updates", Toast.LENGTH_LONG).show()
         }
     }
 
@@ -1255,11 +1132,15 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun handleUpdateAppClick() {
-        val savedRepo = updaterPrefs.getString("github_repo", null)
-        if (savedRepo.isNullOrBlank()) {
+        val rawSaved = updaterPrefs.getString("github_repo", null)
+        val normalized = rawSaved?.let { normalizeGithubRepo(it) }
+        if (normalized.isNullOrBlank()) {
             showGithubRepoInputDialog()
         } else {
-            checkGithubUpdate(savedRepo)
+            if (normalized != rawSaved) {
+                updaterPrefs.edit().putString("github_repo", normalized).apply()
+            }
+            checkGithubUpdate(normalized)
         }
     }
 
@@ -1355,16 +1236,44 @@ class MainActivity : AppCompatActivity() {
         val sizeMb: String
     )
 
-    private fun fetchLatestGithubRelease(repo: String): Result<ReleaseInfo> {
-        // 1. Direct release asset check (zero GitHub API rate limit!)
-        try {
-            val verUrl = "https://github.com/$repo/releases/latest/download/nettrace-version.json"
-            val vcConn = (URL(verUrl).openConnection() as HttpURLConnection).apply {
-                instanceFollowRedirects = true
-                connectTimeout = 10000
-                readTimeout = 10000
+    private fun openHttpFollowingRedirects(
+        startUrl: String,
+        method: String = "GET",
+        accept: String? = null
+    ): HttpURLConnection {
+        var currentUrl = startUrl
+        for (hop in 0 until 6) {
+            val c = (URL(currentUrl).openConnection() as HttpURLConnection).apply {
+                requestMethod = method
+                instanceFollowRedirects = false
+                useCaches = false
+                connectTimeout = 15000
+                readTimeout = 25000
                 setRequestProperty("User-Agent", "NetTraceVPN-Updater")
+                setRequestProperty("Cache-Control", "no-cache")
+                if (!accept.isNullOrBlank() && currentUrl.contains("api.github.com")) {
+                    setRequestProperty("Accept", accept)
+                }
             }
+            val code = c.responseCode
+            if (code in 300..399) {
+                val loc = c.getHeaderField("Location")
+                c.disconnect()
+                if (loc.isNullOrBlank()) throw IllegalStateException("Redirect missing Location header")
+                currentUrl = URL(URL(currentUrl), loc).toString()
+                continue
+            }
+            return c
+        }
+        throw IllegalStateException("Too many redirects")
+    }
+
+    private fun fetchLatestGithubRelease(repo: String): Result<ReleaseInfo> {
+        val ts = System.currentTimeMillis()
+        // 1. Direct release asset check with explicit redirect handling & cache-buster
+        try {
+            val verUrl = "https://github.com/$repo/releases/latest/download/nettrace-version.json?t=$ts"
+            val vcConn = openHttpFollowingRedirects(verUrl, method = "GET")
             val vcCode = vcConn.responseCode
             val vcBody = if (vcCode in 200..299) vcConn.inputStream.bufferedReader().use { it.readText() } else ""
             vcConn.disconnect()
@@ -1388,12 +1297,11 @@ class MainActivity : AppCompatActivity() {
 
         // 2. GitHub Releases REST API fallback
         try {
-            val conn = (URL("https://api.github.com/repos/$repo/releases/latest").openConnection() as HttpURLConnection).apply {
-                connectTimeout = 10000
-                readTimeout = 10000
-                setRequestProperty("Accept", "application/vnd.github+json")
-                setRequestProperty("User-Agent", "NetTraceVPN-Updater")
-            }
+            val conn = openHttpFollowingRedirects(
+                "https://api.github.com/repos/$repo/releases/latest",
+                method = "GET",
+                accept = "application/vnd.github+json"
+            )
             val code = conn.responseCode
             val stream = if (code in 200..299) conn.inputStream else conn.errorStream
             val bodyText = stream?.bufferedReader()?.use { it.readText() }.orEmpty()
@@ -1436,30 +1344,10 @@ class MainActivity : AppCompatActivity() {
         // 3. Direct APK URL probe fallback (works even if GitHub API hits 403 rate limit on mobile CGNAT)
         return try {
             val directApkUrl = "https://github.com/$repo/releases/latest/download/NetTrace-VPN.apk"
-            var probeUrl = directApkUrl
-            var finalCode = 0
-            var len = 0L
-            for (hop in 0 until 5) {
-                val c = (URL(probeUrl).openConnection() as HttpURLConnection).apply {
-                    requestMethod = "HEAD"
-                    instanceFollowRedirects = false
-                    connectTimeout = 10000
-                    readTimeout = 10000
-                    setRequestProperty("User-Agent", "NetTraceVPN-Updater")
-                }
-                val rc = c.responseCode
-                if (rc in 300..399) {
-                    val loc = c.getHeaderField("Location")
-                    c.disconnect()
-                    if (loc.isNullOrBlank()) break
-                    probeUrl = loc
-                    continue
-                }
-                finalCode = rc
-                len = c.contentLengthLong
-                c.disconnect()
-                break
-            }
+            val c = openHttpFollowingRedirects("$directApkUrl?t=$ts", method = "HEAD")
+            val finalCode = c.responseCode
+            val len = c.contentLengthLong
+            c.disconnect()
             if (finalCode in 200..299) {
                 val sizeMb = if (len > 0L) "%.2f MB".format(len / (1024.0 * 1024.0)) else "Direct APK"
                 Result.success(
@@ -1498,27 +1386,7 @@ class MainActivity : AppCompatActivity() {
                     dir.listFiles()?.forEach { it.delete() }
                     val outFile = File(dir, "NetTrace-VPN-update.apk")
 
-                    var currentUrl = downloadUrl
-                    var conn: HttpURLConnection? = null
-                    for (hop in 0 until 6) {
-                        val c = (URL(currentUrl).openConnection() as HttpURLConnection).apply {
-                            instanceFollowRedirects = false
-                            connectTimeout = 15000
-                            readTimeout = 30000
-                            setRequestProperty("User-Agent", "NetTraceVPN-Updater")
-                        }
-                        val status = c.responseCode
-                        if (status in 300..399) {
-                            val next = c.getHeaderField("Location")
-                            c.disconnect()
-                            if (next.isNullOrBlank()) throw IllegalStateException("Redirect missing location")
-                            currentUrl = next
-                            continue
-                        }
-                        conn = c
-                        break
-                    }
-                    val activeConn = conn ?: throw IllegalStateException("Too many redirects")
+                    val activeConn = openHttpFollowingRedirects(downloadUrl, method = "GET")
                     if (activeConn.responseCode !in 200..299) {
                         val rc = activeConn.responseCode
                         activeConn.disconnect()
@@ -1588,11 +1456,63 @@ class MainActivity : AppCompatActivity() {
             Toast.makeText(this, "Update APK missing, please tap UPD again", Toast.LENGTH_LONG).show()
             return
         }
+        registerInstallStatusReceiver()
+        activeInstallApk = apkFile
+        Toast.makeText(this, "Starting Android installer...", Toast.LENGTH_SHORT).show()
+
+        lifecycleScope.launch {
+            val committed = withContext(Dispatchers.IO) {
+                var session: PackageInstaller.Session? = null
+                try {
+                    val installer = packageManager.packageInstaller
+                    val params = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL).apply {
+                        setSize(apkFile.length())
+                        setAppPackageName(packageName)
+                    }
+                    val sessionId = installer.createSession(params)
+                    session = installer.openSession(sessionId)
+                    session.openWrite("nettrace_update.apk", 0L, apkFile.length()).use { out ->
+                        apkFile.inputStream().use { inp -> inp.copyTo(out) }
+                        session.fsync(out)
+                    }
+                    val statusIntent = Intent(ACTION_APK_INSTALL_STATUS).apply {
+                        setPackage(packageName)
+                    }
+                    val piFlags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                        PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE
+                    } else {
+                        PendingIntent.FLAG_UPDATE_CURRENT
+                    }
+                    val sender = PendingIntent.getBroadcast(
+                        this@MainActivity,
+                        sessionId,
+                        statusIntent,
+                        piFlags
+                    ).intentSender
+                    session.commit(sender)
+                    true
+                } catch (_: Exception) {
+                    try {
+                        session?.abandon()
+                    } catch (_: Exception) {
+                    }
+                    false
+                }
+            }
+            if (!committed) {
+                activeInstallApk = null
+                launchLegacyApkInstallerIntent(apkFile)
+            }
+        }
+    }
+
+    private fun launchLegacyApkInstallerIntent(apkFile: File) {
+        if (!apkFile.exists() || apkFile.length() < 100_000L) return
         val uri = FileProvider.getUriForFile(this, "${packageName}.fileprovider", apkFile)
         val viewIntent = Intent(Intent.ACTION_VIEW).apply {
             setDataAndType(uri, "application/vnd.android.package-archive")
             clipData = ClipData.newRawUri("apk", uri)
-            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
         }
         try {
             startActivity(viewIntent)
@@ -1602,7 +1522,7 @@ class MainActivity : AppCompatActivity() {
                 val installIntent = Intent(Intent.ACTION_INSTALL_PACKAGE).apply {
                     data = uri
                     clipData = ClipData.newRawUri("apk", uri)
-                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
                     putExtra(Intent.EXTRA_NOT_UNKNOWN_SOURCE, true)
                 }
                 startActivity(installIntent)
@@ -1610,6 +1530,27 @@ class MainActivity : AppCompatActivity() {
                 Toast.makeText(this, "Could not open Android installer: ${e.message}", Toast.LENGTH_LONG).show()
             }
         }
+    }
+
+    private fun showSignatureConflictDialog(detailMsg: String) {
+        AlertDialog.Builder(this)
+            .setTitle("Signature Conflict (One-Time Replace)")
+            .setMessage(
+                "The currently installed APK was signed with a different key than GitHub Releases.\n\n" +
+                    "Uninstall the old build once and install this NetTrace-VPN.apk release — future UPD clicks will update in-place and keep all permissions." +
+                    if (detailMsg.isNotBlank()) "\n\nDetails: $detailMsg" else ""
+            )
+            .setPositiveButton("Uninstall Old App") { _, _ ->
+                try {
+                    startActivity(Intent(Intent.ACTION_DELETE, Uri.parse("package:$packageName")))
+                } catch (_: Exception) {
+                    startActivity(
+                        Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName"))
+                    )
+                }
+            }
+            .setNegativeButton("Close", null)
+            .show()
     }
 
     private fun requestDownloadSingle(file: File) {
@@ -1672,11 +1613,7 @@ class MainActivity : AppCompatActivity() {
         if (pkt.actionDetail.isNotBlank()) {
             sb.appendLine("Detected: ${pkt.actionDetail}")
         }
-        if (pkt.protocol == ProtocolType.HTTP && !pkt.httpUrl.isNullOrBlank()) {
-            sb.appendLine("URL: ${pkt.httpMethod ?: "HTTP"} ${pkt.httpUrl} (status=${pkt.httpStatus ?: "-"})")
-        } else {
-            sb.appendLine("${pkt.srcIp}:${pkt.srcPort} -> ${pkt.dstIp}:${pkt.dstPort}")
-        }
+        sb.appendLine("${pkt.srcIp}:${pkt.srcPort} -> ${pkt.dstIp}:${pkt.dstPort}")
         sb.appendLine("Method: ${pkt.decodeMethod} · Length: ${pkt.payloadLength}B")
         pkt.udpHeader?.let { h ->
             sb.appendLine("\n[RUDP Header]")
@@ -1742,18 +1679,21 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun showTagCmdDialog(cmd: Int) {
-        val allowSkill = cmd !in ProtocolDecoder.NON_SKILL_CMDS
-        val presets = buildList {
-            add("MOVE" to "MOVE (Movement / Joystick)")
-            add("FIRE" to "FIRE (Shoot / Weapon Action)")
-            add("DAMAGE" to "DAMAGE (HP Loss / Hit)")
-            if (allowSkill) add("SKILL" to "SKILL (Character Skill / Ability)")
-            add("SAFEZONE" to "SAFEZONE (Zone / Circle State)")
-            add("LOOT" to "LOOT (Item / Pickup)")
-            add("EMOTE" to "EMOTE (Emote / Social)")
+        val isNonSkill = cmd in ProtocolDecoder.NON_SKILL_CMDS
+        val tagEntries = mutableListOf(
+            "MOVE (Movement / Joystick)" to "MOVE",
+            "FIRE (Shoot / Weapon Action)" to "FIRE",
+            "DAMAGE (HP Loss / Hit)" to "DAMAGE"
+        )
+        if (!isNonSkill) {
+            tagEntries.add("SKILL (Character Skill / Ability)" to "SKILL")
         }
-        val options = (presets.map { it.second } + listOf("Custom Label...", "Clear Custom Label")).toTypedArray()
-        val tags = presets.map { it.first }
+        tagEntries.add("SAFEZONE (Zone / Circle State)" to "SAFEZONE")
+        tagEntries.add("LOOT (Item / Pickup)" to "LOOT")
+        tagEntries.add("EMOTE (Emote / Social)" to "EMOTE")
+
+        val options = (tagEntries.map { it.first } + listOf("Custom Label...", "Clear Custom Label")).toTypedArray()
+        val tags = tagEntries.map { it.second }
         val customIdx = tags.size
         val clearIdx = tags.size + 1
 
@@ -1775,8 +1715,12 @@ class MainActivity : AppCompatActivity() {
                             .setPositiveButton("Save") { _, _ ->
                                 val txt = input.text.toString().trim()
                                 if (txt.isNotEmpty()) {
-                                    if (!allowSkill && txt.uppercase().startsWith("SKILL")) {
-                                        Toast.makeText(this, "CMD $cmd is excluded from SKILL logs", Toast.LENGTH_SHORT).show()
+                                    if (isNonSkill && CaptureStore.resolveCategory(txt) == "SKILL") {
+                                        Toast.makeText(
+                                            this,
+                                            "CMD $cmd is confirmed non-skill and cannot be tagged as SKILL",
+                                            Toast.LENGTH_LONG
+                                        ).show()
                                     } else {
                                         CaptureStore.setCmdLabel(this, cmd, txt)
                                     }
@@ -1855,27 +1799,17 @@ class MainActivity : AppCompatActivity() {
             private val onClick: (DecodedPacket) -> Unit
         ) : RecyclerView.ViewHolder(b.root) {
             fun bind(item: DecodedPacket) {
-                when (item.protocol) {
-                    ProtocolType.UDP -> {
-                        b.tvProtoDir.text = "UDP ${item.direction}"
-                        b.tvProtoDir.setBackgroundResource(R.drawable.bg_tag_udp)
-                        b.tvProtoDir.setTextColor(Color.parseColor("#34D399"))
-                    }
-                    ProtocolType.TCP -> {
-                        b.tvProtoDir.text = "TCP ${item.direction}"
-                        b.tvProtoDir.setBackgroundResource(R.drawable.bg_tag_tcp)
-                        b.tvProtoDir.setTextColor(Color.parseColor("#38BDF8"))
-                    }
-                    ProtocolType.HTTP -> {
-                        b.tvProtoDir.text = item.httpMethod?.let { "HTTP $it" } ?: "HTTP"
-                        b.tvProtoDir.setBackgroundResource(R.drawable.bg_tag_http)
-                        b.tvProtoDir.setTextColor(Color.parseColor("#22D3EE"))
-                    }
+                b.tvProtoDir.text = "${item.protocol} ${item.direction}"
+                if (item.protocol == ProtocolType.UDP) {
+                    b.tvProtoDir.setBackgroundResource(R.drawable.bg_tag_udp)
+                    b.tvProtoDir.setTextColor(Color.parseColor("#34D399"))
+                } else {
+                    b.tvProtoDir.setBackgroundResource(R.drawable.bg_tag_tcp)
+                    b.tvProtoDir.setTextColor(Color.parseColor("#38BDF8"))
                 }
                 val hasIdentity = !item.capturedUid.isNullOrBlank() || !item.capturedNickname.isNullOrBlank()
                 val stripColor = when {
                     hasIdentity -> "#EC4899"
-                    item.protocol == ProtocolType.HTTP -> "#22D3EE"
                     item.category == "FIRE" -> "#F97316"
                     item.category == "DAMAGE" -> "#EF4444"
                     item.category == "SKILL" -> "#E879F9"
@@ -1885,11 +1819,10 @@ class MainActivity : AppCompatActivity() {
                 }
                 b.viewRowStrip.setBackgroundColor(Color.parseColor(stripColor))
                 OverlayControlService.applyActionBadgeStyle(b.tvActionTag, item.actionTag)
-                b.tvEndpoint.text = when {
-                    item.protocol == ProtocolType.HTTP && !item.httpUrl.isNullOrBlank() ->
-                        item.httpUrl.removePrefix("https://")
-                    item.direction == Direction.C2S -> "→ ${item.dstIp}:${item.dstPort}"
-                    else -> "← ${item.srcIp}:${item.srcPort}"
+                b.tvEndpoint.text = if (item.direction == Direction.C2S) {
+                    "→ ${item.dstIp}:${item.dstPort}"
+                } else {
+                    "← ${item.srcIp}:${item.srcPort}"
                 }
                 b.tvMethodTag.text = "#${item.seq}"
                 b.tvSize.text = "${item.payloadLength}B"

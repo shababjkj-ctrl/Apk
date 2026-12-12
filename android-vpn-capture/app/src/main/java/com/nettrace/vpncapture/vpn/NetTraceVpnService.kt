@@ -9,7 +9,6 @@ import android.app.usage.UsageEvents
 import android.app.usage.UsageStatsManager
 import android.content.Context
 import android.content.Intent
-import android.net.IpPrefix
 import android.net.VpnService
 import android.os.Build
 import android.os.ParcelFileDescriptor
@@ -18,8 +17,6 @@ import androidx.core.app.NotificationCompat
 import com.nettrace.vpncapture.MainActivity
 import com.nettrace.vpncapture.R
 import com.nettrace.vpncapture.decoder.ProtocolDecoder
-import com.nettrace.vpncapture.http.LocalConfigManager
-import com.nettrace.vpncapture.http.LocalHttpProxyServer
 import com.nettrace.vpncapture.model.Direction
 import com.nettrace.vpncapture.model.ProtocolType
 import com.nettrace.vpncapture.model.RawPacketEvent
@@ -29,7 +26,6 @@ import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.channels.Channel
 import java.io.FileInputStream
 import java.io.FileOutputStream
-import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.nio.ByteBuffer
 import java.nio.channels.DatagramChannel
@@ -175,29 +171,13 @@ class NetTraceVpnService : VpnService() {
             .setSession("NetTrace Free Fire Capture")
             .setMtu(VPN_MTU)
             .addAddress(VPN_ADDR, 32)
+            .addRoute("0.0.0.0", 0)
             .addDnsServer("1.1.1.1")
             .addDnsServer("8.8.8.8")
             .setBlocking(true)
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             builder.setMetered(false)
-        }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            builder.addRoute("0.0.0.0", 0)
-            try {
-                builder.excludeRoute(IpPrefix(InetAddress.getByName("127.0.0.0"), 8))
-            } catch (_: Exception) {
-            }
-        } else {
-            // Exclude 127.0.0.0/8 on API < 33 so http://127.0.0.1:3030 never enters TUN
-            builder.addRoute("0.0.0.0", 2)
-            builder.addRoute("64.0.0.0", 3)
-            builder.addRoute("96.0.0.0", 4)
-            builder.addRoute("112.0.0.0", 5)
-            builder.addRoute("120.0.0.0", 6)
-            builder.addRoute("124.0.0.0", 7)
-            builder.addRoute("126.0.0.0", 8)
-            builder.addRoute("128.0.0.0", 1)
         }
 
         var added = 0
@@ -228,8 +208,6 @@ class NetTraceVpnService : VpnService() {
         sawAnyGameTraffic = false
         CaptureStore.setVpnRunning(true)
         CaptureStore.startSession(applicationContext)
-        LocalHttpProxyServer.start()
-        LocalConfigManager.installLocalConfig(applicationContext)
 
         // 1. Background async decoder worker (strictly decoupled from forwarding hot path)
         scope.launch(Dispatchers.Default) {
@@ -301,7 +279,6 @@ class NetTraceVpnService : VpnService() {
             if (len <= 0) continue
 
             val parsed = IpPacketCodec.parse(buffer, len) ?: continue
-            if (parsed.dstIp.startsWith("127.")) continue
             if (parsed.protocol == IpPacketCodec.PROTO_UDP) {
                 handleC2SUdp(buffer, len, parsed)
             } else if (parsed.protocol == IpPacketCodec.PROTO_TCP) {
@@ -1056,8 +1033,6 @@ class NetTraceVpnService : VpnService() {
     }
 
     private fun stopVpn() {
-        LocalHttpProxyServer.stop(fromVpnStop = true)
-        LocalConfigManager.removeLocalConfig(applicationContext, onlyAppManaged = true)
         if (!running && !CaptureStore.isVpnRunning) return
         running = false
         CaptureStore.setVpnRunning(false)
@@ -1076,10 +1051,6 @@ class NetTraceVpnService : VpnService() {
 
     override fun onDestroy() {
         if (running) stopVpn()
-        else {
-            LocalHttpProxyServer.stop(fromVpnStop = true)
-            LocalConfigManager.removeLocalConfig(applicationContext, onlyAppManaged = true)
-        }
         super.onDestroy()
     }
 

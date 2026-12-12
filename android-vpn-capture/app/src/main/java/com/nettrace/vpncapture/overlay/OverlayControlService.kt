@@ -43,8 +43,8 @@ import androidx.recyclerview.widget.DiffUtil
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import com.nettrace.vpncapture.MainActivity
-import com.nettrace.vpncapture.decoder.ProtocolDecoder
 import com.nettrace.vpncapture.R
+import com.nettrace.vpncapture.decoder.ProtocolDecoder
 import com.nettrace.vpncapture.model.DecodedPacket
 import com.nettrace.vpncapture.model.Direction
 import com.nettrace.vpncapture.model.ProtoField
@@ -163,7 +163,7 @@ class OverlayControlService : Service() {
         }
     }
 
-    private enum class OvFilter { ALL, MOVE, FIRE, DAMAGE, SKILL, ZONE, EVENTS, LOBBY, CONTROL, UDP, TCP, HTTP, DECODED }
+    private enum class OvFilter { ALL, MOVE, FIRE, DAMAGE, SKILL, ZONE, EVENTS, LOBBY, CONTROL, UDP, TCP, DECODED }
 
     private var windowManager: WindowManager? = null
     private var overlayView: View? = null
@@ -195,7 +195,6 @@ class OverlayControlService : Service() {
     private var tabCtrl: TextView? = null
     private var tabUdp: TextView? = null
     private var tabTcp: TextView? = null
-    private var tabHttp: TextView? = null
     private var tabDec: TextView? = null
     private var rvPackets: RecyclerView? = null
     private var layoutManager: LinearLayoutManager? = null
@@ -203,6 +202,7 @@ class OverlayControlService : Service() {
     private var ovDetailScroll: ScrollView? = null
     private var btnOvDetailCopy: TextView? = null
     private var ovTagBar: LinearLayout? = null
+    private var btnOvTagSkill: View? = null
     private var tvOvTagCmdLabel: TextView? = null
     private var tvDetailBody: TextView? = null
 
@@ -297,13 +297,13 @@ class OverlayControlService : Service() {
         tabCtrl = view.findViewById(R.id.tabOvCtrl)
         tabUdp = view.findViewById(R.id.tabOvUdp)
         tabTcp = view.findViewById(R.id.tabOvTcp)
-        tabHttp = view.findViewById(R.id.tabOvHttp)
         tabDec = view.findViewById(R.id.tabOvDec)
         rvPackets = view.findViewById(R.id.rvOverlayPackets)
         detailBox = view.findViewById(R.id.overlayDetailBox)
         ovDetailScroll = view.findViewById(R.id.ovDetailScroll)
         btnOvDetailCopy = view.findViewById(R.id.btnOvDetailCopy)
         ovTagBar = view.findViewById(R.id.ovTagBar)
+        btnOvTagSkill = view.findViewById(R.id.btnOvTagSkill)
         tvOvTagCmdLabel = view.findViewById(R.id.tvOvTagCmdLabel)
         tvDetailBody = view.findViewById(R.id.tvOvDetailBody)
 
@@ -391,7 +391,7 @@ class OverlayControlService : Service() {
         view.findViewById<View>(R.id.btnOvTagMove).setOnClickListener { quickTagSelected("MOVE") }
         view.findViewById<View>(R.id.btnOvTagFire).setOnClickListener { quickTagSelected("FIRE") }
         view.findViewById<View>(R.id.btnOvTagDmg).setOnClickListener { quickTagSelected("DAMAGE") }
-        view.findViewById<View>(R.id.btnOvTagSkill).setOnClickListener { quickTagSelected("SKILL") }
+        btnOvTagSkill?.setOnClickListener { quickTagSelected("SKILL") }
         view.findViewById<View>(R.id.btnOvTagZone).setOnClickListener { quickTagSelected("SAFEZONE") }
         view.findViewById<View>(R.id.btnOvTagReset).setOnClickListener {
             val cmd = selectedPacket?.udpHeader?.cmd ?: return@setOnClickListener
@@ -449,7 +449,6 @@ class OverlayControlService : Service() {
         tabCtrl?.setOnClickListener { setFilter(OvFilter.CONTROL) }
         tabUdp?.setOnClickListener { setFilter(OvFilter.UDP) }
         tabTcp?.setOnClickListener { setFilter(OvFilter.TCP) }
-        tabHttp?.setOnClickListener { setFilter(OvFilter.HTTP) }
         tabDec?.setOnClickListener { setFilter(OvFilter.DECODED) }
 
         overlayView = view
@@ -460,6 +459,10 @@ class OverlayControlService : Service() {
 
     private fun quickTagSelected(label: String) {
         val cmd = selectedPacket?.udpHeader?.cmd ?: return
+        if (cmd in ProtocolDecoder.NON_SKILL_CMDS && CaptureStore.resolveCategory(label) == "SKILL") {
+            Toast.makeText(this, "CMD $cmd is blocked from SKILL tag", Toast.LENGTH_SHORT).show()
+            return
+        }
         CaptureStore.setCmdLabel(this, cmd, label)
         CaptureStore.packetFeed.value.firstOrNull { it.seq == selectedPacket?.seq }?.let {
             showOverlayDetail(it)
@@ -530,7 +533,6 @@ class OverlayControlService : Service() {
         styleTab(tabCtrl, filter == OvFilter.CONTROL, "#FDE68A")
         styleTab(tabUdp, filter == OvFilter.UDP, "#34D399")
         styleTab(tabTcp, filter == OvFilter.TCP, "#38BDF8")
-        styleTab(tabHttp, filter == OvFilter.HTTP, "#22D3EE")
         styleTab(tabDec, filter == OvFilter.DECODED, "#FBBF24")
         updatePacketList(CaptureStore.packetFeed.value, forceUpdate = true)
     }
@@ -697,7 +699,6 @@ class OverlayControlService : Service() {
             OvFilter.CONTROL -> scopedFeed.filter { it.category == "MATCH_CONTROL" || it.category == "NOISE_CONTROL" }
             OvFilter.UDP -> scopedFeed.filter { it.protocol == ProtocolType.UDP }
             OvFilter.TCP -> scopedFeed.filter { it.protocol == ProtocolType.TCP }
-            OvFilter.HTTP -> scopedFeed.filter { it.protocol == ProtocolType.HTTP }
             OvFilter.DECODED -> scopedFeed.filter { it.decoded }
         }.take(200)
 
@@ -719,8 +720,7 @@ class OverlayControlService : Service() {
         val hdr = pkt.udpHeader
         if (hdr != null) {
             ovTagBar?.visibility = View.VISIBLE
-            overlayView?.findViewById<View>(R.id.btnOvTagSkill)?.visibility =
-                if (hdr.cmd in ProtocolDecoder.NON_SKILL_CMDS) View.GONE else View.VISIBLE
+            btnOvTagSkill?.visibility = if (hdr.cmd in ProtocolDecoder.NON_SKILL_CMDS) View.GONE else View.VISIBLE
             val pinned = CaptureStore.getCmdLabel(hdr.cmd)
             tvOvTagCmdLabel?.text = if (pinned != null) "CMD ${hdr.cmd} [PIN]:" else "CMD ${hdr.cmd}:"
         } else {
@@ -735,11 +735,7 @@ class OverlayControlService : Service() {
         if (pkt.actionDetail.isNotBlank()) {
             sb.appendLine("Type: ${pkt.actionDetail}")
         }
-        if (pkt.protocol == ProtocolType.HTTP && !pkt.httpUrl.isNullOrBlank()) {
-            sb.appendLine("URL: ${pkt.httpMethod ?: "HTTP"} ${pkt.httpUrl} (status=${pkt.httpStatus ?: "-"})")
-        } else {
-            sb.appendLine("${pkt.srcIp}:${pkt.srcPort} -> ${pkt.dstIp}:${pkt.dstPort}")
-        }
+        sb.appendLine("${pkt.srcIp}:${pkt.srcPort} -> ${pkt.dstIp}:${pkt.dstPort}")
         sb.appendLine("Method: ${pkt.decodeMethod}")
         hdr?.let { h ->
             sb.appendLine("\n[RUDP Header]")
@@ -787,7 +783,7 @@ class OverlayControlService : Service() {
             viewExpDot?.setBackgroundResource(R.drawable.dot_active)
             tvTitle?.text = "LIVE HUD"
             tvTitle?.setTextColor(Color.parseColor("#22D3EE"))
-            tvCount?.text = "${rate.pps}/s · U:${stats.udpCount} T:${stats.tcpCount} H:${stats.httpCount}"
+            tvCount?.text = "${rate.pps}/s · U:${stats.udpCount} T:${stats.tcpCount}"
             tvCount?.setTextColor(Color.parseColor("#6EE7B7"))
             btnExpVpnToggle?.text = "STOP VPN"
             btnExpVpnToggle?.setTextColor(Color.parseColor("#FCA5A5"))
@@ -802,7 +798,7 @@ class OverlayControlService : Service() {
             btnExpVpnToggle?.text = "START VPN"
             btnExpVpnToggle?.setTextColor(Color.parseColor("#34D399"))
         }
-        tvExpStats?.text = "UDP ${stats.udpCount} · TCP ${stats.tcpCount} · HTTP ${stats.httpCount} · DEC ${stats.decodedCount} · ${rate.pps} pkt/s"
+        tvExpStats?.text = "UDP ${stats.udpCount} · TCP ${stats.tcpCount} · DEC ${stats.decodedCount} · ${rate.pps} pkt/s"
     }
 
     override fun onDestroy() {
@@ -910,28 +906,18 @@ class OverlayControlService : Service() {
             private val tvIdentity: TextView = itemView.findViewById(R.id.tvOvIdentity)
 
             fun bind(item: DecodedPacket) {
-                when (item.protocol) {
-                    ProtocolType.UDP -> {
-                        tvProto.text = "UDP ${item.direction}"
-                        tvProto.setBackgroundResource(R.drawable.bg_tag_udp)
-                        tvProto.setTextColor(Color.parseColor("#34D399"))
-                    }
-                    ProtocolType.TCP -> {
-                        tvProto.text = "TCP ${item.direction}"
-                        tvProto.setBackgroundResource(R.drawable.bg_tag_tcp)
-                        tvProto.setTextColor(Color.parseColor("#38BDF8"))
-                    }
-                    ProtocolType.HTTP -> {
-                        tvProto.text = item.httpMethod?.let { "HTTP $it" } ?: "HTTP"
-                        tvProto.setBackgroundResource(R.drawable.bg_tag_http)
-                        tvProto.setTextColor(Color.parseColor("#22D3EE"))
-                    }
+                tvProto.text = "${item.protocol} ${item.direction}"
+                if (item.protocol == ProtocolType.UDP) {
+                    tvProto.setBackgroundResource(R.drawable.bg_tag_udp)
+                    tvProto.setTextColor(Color.parseColor("#34D399"))
+                } else {
+                    tvProto.setBackgroundResource(R.drawable.bg_tag_tcp)
+                    tvProto.setTextColor(Color.parseColor("#38BDF8"))
                 }
 
                 val hasIdentity = !item.capturedUid.isNullOrBlank() || !item.capturedNickname.isNullOrBlank()
                 val stripColor = when {
                     hasIdentity -> "#EC4899"
-                    item.protocol == ProtocolType.HTTP -> "#22D3EE"
                     item.category == "FIRE" -> "#F97316"
                     item.category == "DAMAGE" -> "#EF4444"
                     item.category == "SKILL" -> "#E879F9"
@@ -942,11 +928,10 @@ class OverlayControlService : Service() {
                 strip.setBackgroundColor(Color.parseColor(stripColor))
 
                 applyActionBadgeStyle(tvAction, item.actionTag)
-                tvEndpoint.text = when {
-                    item.protocol == ProtocolType.HTTP && !item.httpUrl.isNullOrBlank() ->
-                        item.httpUrl.removePrefix("https://")
-                    item.direction == Direction.C2S -> "→ ${item.dstIp}:${item.dstPort}"
-                    else -> "← ${item.srcIp}:${item.srcPort}"
+                tvEndpoint.text = if (item.direction == Direction.C2S) {
+                    "→ ${item.dstIp}:${item.dstPort}"
+                } else {
+                    "← ${item.srcIp}:${item.srcPort}"
                 }
                 tvSize.text = "${item.payloadLength}B"
                 tvSummary.text = item.summary

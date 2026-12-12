@@ -8,10 +8,7 @@ import java.io.ByteArrayOutputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.charset.CodingErrorAction
-import java.text.SimpleDateFormat
-import java.util.Date
 import java.util.Locale
-import org.json.JSONArray
 import org.json.JSONObject
 import java.util.concurrent.ConcurrentHashMap
 import java.util.zip.GZIPInputStream
@@ -186,9 +183,6 @@ object ProtocolDecoder {
         if (event.protocol == ProtocolType.UDP) {
             if (event.payload.isEmpty()) return emptyList()
             return listOf(decodeUdp(seqProvider(), event, event.payload.toHex(limit = 512)))
-        }
-        if (event.protocol != ProtocolType.TCP) {
-            return listOf(decode(seqProvider(), event))
         }
 
         val flowKey = "${event.direction.name}:${event.srcIp}:${event.srcPort}->${event.dstIp}:${event.dstPort}"
@@ -952,7 +946,7 @@ object ProtocolDecoder {
                         summary = "$cmdName (${hdr.cmd}) · ${info.layout} · ${if (crc7Ok) "CRC7 OK" else "CRC7 BAD"} · ${tree.size} proto fields",
                         actionTag = tag,
                         actionDetail = detail,
-                        category = CaptureStore.resolveCategory(tag),
+                        category = CaptureStore.resolveCategory(tag, hdr.cmd),
                         labelSource = src,
                         udpHeader = info,
                         plainHex = content.toHex(),
@@ -1016,7 +1010,7 @@ object ProtocolDecoder {
                     summary = "$cmdName (${hdr.cmd}) · XOR 0x%02X · layout ${info.layout} · ${if (encrypted) "TEA encrypted (add key)" else "plain"}".format(xorByte),
                     actionTag = tag,
                     actionDetail = detail,
-                    category = CaptureStore.resolveCategory(tag),
+                    category = CaptureStore.resolveCategory(tag, hdr.cmd),
                     labelSource = src,
                     udpHeader = info,
                     plainHex = if (!encrypted) body.toHex() else null,
@@ -1155,7 +1149,7 @@ object ProtocolDecoder {
     ): Classification {
         val isNonSkillCmd = hdr.cmd in NON_SKILL_CMDS
 
-        // 1. User-pinned custom label takes highest priority (never allow fake skill CMDs into SKILL)
+        // 1. User-pinned custom label takes highest priority (never allow non-skill CMDs into SKILL)
         CaptureStore.getCmdLabel(hdr.cmd)?.let { pinned ->
             if (!(isNonSkillCmd && CaptureStore.resolveCategory(pinned) == "SKILL")) {
                 return Classification(pinned, "Pinned by user (CMD ${hdr.cmd})", "user_pinned")
@@ -1167,10 +1161,13 @@ object ProtocolDecoder {
             1 -> return Classification("HANDSHAKE", "RUDP session handshake (HELLO)", "known_cmd")
             2 -> return Classification("ACK", "Reliable UDP acknowledgment", "known_cmd")
             3 -> return Classification("PING", "Match latency heartbeat", "known_cmd")
+            100 -> return Classification("MATCH_PROC", "Match session init (CMD 100)", "known_cmd")
             101 -> return Classification("ZONE_STATE", "Server zone / match state update (CMD 101)", "known_cmd")
             447 -> return Classification("MATCH_PROC", "Match process/sync command (CMD 447)", "known_cmd")
             448 -> return Classification("MATCH_AUTH", "Match loading/session auth (CMD 448)", "known_cmd")
             849 -> return Classification("WORLD_SYNC", "Bulk world & zone snapshot (CMD 849)", "known_cmd")
+            2000 -> return Classification("S2C_SYNC", "Match sync tick (CMD 2000)", "known_cmd")
+            2001 -> return Classification("S2C_SYNC", "Entity state update (CMD 2001)", "known_cmd")
         }
 
         // 3. Real-time per-(direction, cmd) cadence & Protobuf feature analysis
@@ -1249,8 +1246,10 @@ object ProtocolDecoder {
                 lastC2sActionMs = timestampMs
                 val looksLikeSkill = !isNonSkillCmd &&
                     skillIdVarints >= 1 &&
-                    intervalMs >= 700.0 &&
-                    payloadLen >= 24
+                    intervalMs >= 850.0 &&
+                    payloadLen in 24..165 &&
+                    !hasUidField &&
+                    smallCombatVarints <= 3
                 if (looksLikeSkill) {
                     lastC2sSkillMs = timestampMs
                     return Classification("SKILL_ACT?", "Character skill/ability trigger (CMD ${hdr.cmd}, ${payloadLen}B)", "auto_analysis")
@@ -1280,6 +1279,7 @@ object ProtocolDecoder {
             }
             if (!isNonSkillCmd &&
                 withinSkillWindow &&
+                reliable &&
                 payloadLen in 22..210 &&
                 skillIdVarints >= 1
             ) {
@@ -1533,7 +1533,7 @@ object ProtocolDecoder {
                     if (text != null) {
                         fields.add(ProtoField(fieldNum, "STRING", text))
                     } else {
-                        val nested = if (payload.size >= 2 && isValidProtobuf(payload)) {
+                        val nested = if (payload.size >= 2 && looksLikeProto(payload)) {
                             decodeProtobufRecursive(payload, depth + 1, maxDepth)
                         } else emptyList()
                         if (nested.isNotEmpty()) {
@@ -1987,226 +1987,6 @@ object ProtocolDecoder {
             count++
         }
         return count > 0 && off == n
-    }
-
-    private fun protoTreeToJson(fields: List<ProtoField>): JSONArray {
-        val arr = JSONArray()
-        for (f in fields) {
-            val obj = JSONObject()
-            obj.put("field", f.fieldNumber)
-            obj.put("type", f.wireType)
-            obj.put("value", f.value)
-            f.nested?.let { obj.put("nested", protoTreeToJson(it)) }
-            arr.put(obj)
-        }
-        return arr
-    }
-
-    fun decodeLocalHttpExchange(
-        seq: Long,
-        httpSeq: Int,
-        timestampMs: Long,
-        method: String,
-        fullUrl: String,
-        resolvedHost: String,
-        rawPath: String,
-        pathOnly: String,
-        reqHeaders: Map<String, String>,
-        reqBody: ByteArray,
-        statusCode: Int,
-        respHeaders: Map<String, String>,
-        wireRespBody: ByteArray,
-        contentEncoding: String,
-        durationMs: Long,
-        clientIp: String,
-        clientPort: Int,
-        localPort: Int
-    ): Pair<DecodedPacket, JSONObject> {
-        val decRespBody = decompressHttpBody(wireRespBody, contentEncoding)
-
-        // 1. Extract /MajorLogin Session Key + IV automatically
-        var keyFound = false
-        if (pathOnly.endsWith("/MajorLogin") && statusCode == 200) {
-            keyFound = tryExtractSessionKeys(
-                raw = decRespBody,
-                contentEncoding = "",
-                sourcePrefix = "localhttp:${pathOnly}"
-            ) || (decRespBody !== wireRespBody && tryExtractSessionKeys(
-                raw = wireRespBody,
-                contentEncoding = "",
-                sourcePrefix = "localhttp_wire:${pathOnly}"
-            ))
-        }
-
-        // 2. Decode request payload (AES-128-CBC + Protobuf)
-        var reqEncoding: String? = null
-        var reqPlain: ByteArray? = null
-        var reqTree: List<ProtoField> = emptyList()
-        if (reqBody.isNotEmpty()) {
-            val pt = aesDecryptCbc(reqBody, STATIC_AES_KEY, STATIC_AES_IV)
-            if (pt != null) {
-                reqEncoding = "AES-128-CBC"
-                reqPlain = pt
-                if (isValidProtobuf(pt)) {
-                    reqTree = decodeProtobufRecursive(pt)
-                }
-            } else if (isValidProtobuf(reqBody)) {
-                reqEncoding = "protobuf"
-                reqPlain = reqBody
-                reqTree = decodeProtobufRecursive(reqBody)
-            }
-        }
-
-        // 3. Decode response payload (protobuf / MajorLogin@64 / AES-128-CBC+protobuf / UTF-8 text)
-        var respEncoding: String? = null
-        var respPlain: ByteArray? = null
-        var respTree: List<ProtoField> = emptyList()
-        var respText: String? = null
-        if (decRespBody.isNotEmpty()) {
-            val candidate = if (pathOnly.endsWith("/MajorLogin") && decRespBody.size > MAJOR_LOGIN_OFFSET) {
-                decRespBody.copyOfRange(MAJOR_LOGIN_OFFSET, decRespBody.size)
-            } else {
-                decRespBody
-            }
-            if (isValidProtobuf(candidate)) {
-                respEncoding = "protobuf"
-                respPlain = candidate
-                respTree = decodeProtobufRecursive(candidate)
-            } else if (candidate !== decRespBody && isValidProtobuf(decRespBody)) {
-                respEncoding = "protobuf"
-                respPlain = decRespBody
-                respTree = decodeProtobufRecursive(decRespBody)
-            } else {
-                val pt = aesDecryptCbc(decRespBody, STATIC_AES_KEY, STATIC_AES_IV)
-                if (pt != null && isValidProtobuf(pt)) {
-                    respEncoding = "AES-128-CBC+protobuf"
-                    respPlain = pt
-                    respTree = decodeProtobufRecursive(pt)
-                } else {
-                    respText = tryDecodePrintableUtf8(decRespBody)
-                    if (respText != null) {
-                        respEncoding = "utf8"
-                        respPlain = decRespBody
-                    }
-                }
-            }
-        }
-
-        if (respTree.isNotEmpty() && config.autoDetectRudp) {
-            passivelyInspectMatchFrame(respTree)
-        }
-        if (reqTree.isNotEmpty() && config.autoDetectRudp) {
-            passivelyInspectMatchFrame(reqTree)
-        }
-
-        val combinedTree = when {
-            respTree.isNotEmpty() -> respTree
-            reqTree.isNotEmpty() -> reqTree
-            else -> emptyList()
-        }
-        val (uidStr, nickStr) = extractPlayerIdentities(combinedTree.takeIf { it.isNotEmpty() }, respText)
-
-        val actionTag = when {
-            keyFound -> "SESSION_KEY"
-            statusCode >= 400 -> "HTTP_ERR"
-            else -> "HTTP_API"
-        }
-        val actionDetail = when {
-            keyFound -> "Captured Session Key + IV from $method $pathOnly ($statusCode)"
-            else -> "$method $pathOnly · HTTP $statusCode · ${durationMs}ms (req ${reqBody.size}B / resp ${decRespBody.size}B)"
-        }
-        val summary = buildString {
-            append("$method $pathOnly · $statusCode")
-            if (keyFound) append(" · KEY+IV")
-            if (respTree.isNotEmpty()) append(" · Proto(${respTree.size})")
-            else if (reqTree.isNotEmpty()) append(" · ReqProto(${reqTree.size})")
-            else if (respText != null) append(" · ${respText.take(40).replace("\n", " ")}")
-            append(" · ${durationMs}ms")
-        }
-
-        val iso = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS", Locale.US).format(Date(timestampMs))
-        val reqDecodedJson = if (reqEncoding != null) {
-            JSONObject().apply {
-                put("encoding", reqEncoding)
-                reqPlain?.let { put("plain_hex", it.toHex(limit = 4096)) }
-                if (reqTree.isNotEmpty()) put("protobuf_tree", protoTreeToJson(reqTree))
-            }
-        } else null
-
-        val respDecodedJson = if (respEncoding != null) {
-            JSONObject().apply {
-                put("encoding", respEncoding)
-                respPlain?.let { put("plain_hex", it.toHex(limit = 4096)) }
-                if (respTree.isNotEmpty()) put("protobuf_tree", protoTreeToJson(respTree))
-                respText?.let { put("text", it.take(4096)) }
-            }
-        } else null
-
-        val httpsEntry = JSONObject().apply {
-            put("seq", httpSeq)
-            put("type", "http")
-            put("timestamp", iso)
-            put("request", JSONObject().apply {
-                put("method", method)
-                put("url", fullUrl)
-                put("resolved_host", resolvedHost)
-                put("path", rawPath)
-                put("path_only", pathOnly)
-                put("host", reqHeaders.entries.firstOrNull { it.key.equals("host", ignoreCase = true) }?.value ?: "")
-                put("headers", JSONObject().apply {
-                    for ((k, v) in reqHeaders) put(k, v)
-                })
-                put("body_hex", reqBody.toHex(limit = 8192))
-                reqDecodedJson?.let { put("decoded", it) }
-            })
-            put("response", JSONObject().apply {
-                put("status", statusCode)
-                put("headers", JSONObject().apply {
-                    for ((k, v) in respHeaders) put(k, v)
-                })
-                put("body_hex", decRespBody.toHex(limit = 16384))
-                put("wire_len", wireRespBody.size)
-                respDecodedJson?.let { put("decoded", it) }
-                put("duration_ms", durationMs)
-            })
-        }
-
-        val displayPlainHex = (respPlain ?: reqPlain)?.toHex(limit = 2048)
-        val wireHex = (if (decRespBody.isNotEmpty()) decRespBody else reqBody).toHex(limit = 512)
-
-        val pkt = DecodedPacket(
-            seq = seq,
-            timestampMs = timestampMs,
-            protocol = ProtocolType.HTTP,
-            direction = if (decRespBody.isNotEmpty()) Direction.S2C else Direction.C2S,
-            srcIp = resolvedHost,
-            srcPort = 443,
-            dstIp = clientIp,
-            dstPort = localPort,
-            payloadLength = if (decRespBody.isNotEmpty()) decRespBody.size else reqBody.size,
-            payloadHex = wireHex,
-            ipPacket = ByteArray(0),
-            decoded = respEncoding != null || reqEncoding != null || keyFound,
-            decodeMethod = when {
-                keyFound -> "LOCAL_HTTP_KEY"
-                respEncoding != null -> "LOCAL_HTTP_${respEncoding.uppercase(Locale.US)}"
-                reqEncoding != null -> "LOCAL_HTTP_REQ"
-                else -> "LOCAL_HTTP"
-            },
-            summary = summary,
-            actionTag = actionTag,
-            actionDetail = actionDetail,
-            category = "HTTP",
-            labelSource = "localconfig_proxy",
-            plainHex = displayPlainHex,
-            protobufTree = combinedTree.takeIf { it.isNotEmpty() },
-            capturedUid = uidStr,
-            capturedNickname = nickStr,
-            httpMethod = method,
-            httpUrl = fullUrl,
-            httpStatus = statusCode
-        )
-        return pkt to httpsEntry
     }
 
     private fun readVarint(data: ByteArray, start: Int): Pair<Long, Int>? {

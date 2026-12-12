@@ -23,20 +23,6 @@
             android:textSize="11sp" />
 
         <TextView
-            android:id="@+id/btnLocalConfigSetup"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="8dp"
-            android:background="@drawable/bg_tab_selected"
-            android:fontFamily="monospace"
-            android:gravity="center"
-            android:padding="9dp"
-            android:text="Enable LocalConfig HTTP Folder Access"
-            android:textColor="#22D3EE"
-            android:textSize="11sp"
-            android:textStyle="bold" />
-
-        <TextView
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="10dp"

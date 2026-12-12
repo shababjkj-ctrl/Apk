@@ -38,7 +38,6 @@ object CaptureStore {
     private val udpDecodedJson = JSONArray()
     private val udpKeysJson = JSONArray()
     private val sessionKeysJson = JSONArray()
-    private val httpRawJson = JSONArray()
 
     private val _packetFeed = MutableStateFlow<List<DecodedPacket>>(emptyList())
     val packetFeed: StateFlow<List<DecodedPacket>> = _packetFeed
@@ -65,7 +64,6 @@ object CaptureStore {
     val tlsFlowCount = MutableStateFlow(0L)
     val sessionKeyCount = MutableStateFlow(0)
     val udpKeyCount = MutableStateFlow(0)
-    val localConfigStatus = MutableStateFlow("localconfig.json: standby")
 
     private const val PREF_CMD_LABELS = "nettrace_cmd_labels"
     private val cmdLabels = HashMap<Int, String>()
@@ -97,7 +95,6 @@ object CaptureStore {
     data class CaptureStats(
         val tcpCount: Long = 0,
         val udpCount: Long = 0,
-        val httpCount: Long = 0,
         val decodedCount: Long = 0,
         val totalBytes: Long = 0
     )
@@ -126,8 +123,7 @@ object CaptureStore {
         val itemCount: Int
     )
 
-    fun resolveCategory(actionTag: String, protocol: ProtocolType? = null, cmd: Int? = null): String {
-        if (protocol == ProtocolType.HTTP) return "HTTP"
+    fun resolveCategory(actionTag: String, cmd: Int? = null): String {
         val tag = actionTag.uppercase(Locale.US)
         val cat = when {
             tag == "DAMAGE" || tag.startsWith("DMG") -> "DAMAGE"
@@ -136,8 +132,7 @@ object CaptureStore {
                 tag == "WORLD_SYNC" || tag == "SERVER_STATE" || tag == "BULK_SYNC" -> "ZONE"
             tag == "MOVE" || tag == "C2S_MOVE?" || tag == "S2C_SYNC" || tag == "C2S_STRM" -> "MOVE"
             tag == "FIRE" || tag == "C2S_ACT" -> "FIRE"
-            tag in setOf("HTTP_API", "HTTP_ERR") -> "HTTP"
-            tag in setOf("MATCH_ROUTE", "LOBBY_FRAME", "LOBBY_PROTO", "TCP_STREAM", "TLS_HTTPS", "SESSION_KEY", "TCP_AUTH") -> "LOBBY_TCP"
+            tag in setOf("MATCH_ROUTE", "LOBBY_FRAME", "LOBBY_PROTO", "HTTP_API", "TCP_STREAM", "TCP_AUTH", "TLS_HTTPS", "SESSION_KEY") -> "LOBBY_TCP"
             tag in setOf("HANDSHAKE", "MATCH_PROC", "MATCH_AUTH") -> "MATCH_CONTROL"
             tag in setOf("PING", "ACK", "DNS", "HEARTBEAT", "KEEPALIVE", "TCP_PING") -> "NOISE_CONTROL"
             else -> "GAME_EVENT"
@@ -161,16 +156,14 @@ object CaptureStore {
             captureDir = dir
 
             // Load existing single-file captures (append mode, zero duplicate folders)
-            loadArrayInto(File(dir, "Udp_PaCkets.json"), udpRawJson, sanitizeLegacy = true)
-            loadArrayInto(File(dir, "Tcp_PaCket.json"), tcpRawJson, sanitizeLegacy = true)
-            loadArrayInto(File(dir, "Udp_DeCoded_DaTa.json"), udpDecodedJson, sanitizeLegacy = true)
-            loadArrayInto(File(dir, "Tcp_DeCoded_DaTa.json"), tcpDecodedJson, sanitizeLegacy = true)
-            loadArrayInto(File(dir, "Https.json"), httpRawJson, sanitizeLegacy = false)
+            val sanitizedAny = loadArrayInto(File(dir, "Udp_PaCkets.json"), udpRawJson, sanitizeLegacy = true) or
+                loadArrayInto(File(dir, "Tcp_PaCket.json"), tcpRawJson, sanitizeLegacy = true) or
+                loadArrayInto(File(dir, "Udp_DeCoded_DaTa.json"), udpDecodedJson, sanitizeLegacy = true) or
+                loadArrayInto(File(dir, "Tcp_DeCoded_DaTa.json"), tcpDecodedJson, sanitizeLegacy = true)
             loadArrayInto(File(dir, "UdpxKey.json"), udpKeysJson, sanitizeLegacy = false)
             loadArrayInto(File(dir, "session_keys.json"), sessionKeysJson, sanitizeLegacy = false)
 
-            // Ensure all fixed files exist on disk from the start
-            ensureFileExists(File(dir, "Https.json"), httpRawJson.toString(2))
+            // Ensure all 7 fixed files exist on disk from the start
             ensureFileExists(File(dir, "Udp_PaCkets.json"), udpRawJson.toString(2))
             ensureFileExists(File(dir, "Tcp_PaCket.json"), tcpRawJson.toString(2))
             ensureFileExists(File(dir, "Udp_DeCoded_DaTa.json"), udpDecodedJson.toString(2))
@@ -178,32 +171,40 @@ object CaptureStore {
             ensureFileExists(File(dir, "UdpxKey.json"), udpKeysJson.toString(2))
             ensureFileExists(File(dir, "session_keys.json"), sessionKeysJson.toString(2))
 
-            // Load saved custom CMD -> Action labels (strip any stale SKILL pin on NON_SKILL_CMDS)
+            // Load saved custom CMD -> Action labels and purge any stale SKILL pins on non-skill CMDs
             val prefs = ctx.getSharedPreferences(PREF_CMD_LABELS, Context.MODE_PRIVATE)
+            val prefsEdit = prefs.edit()
+            var removedStalePins = false
             cmdLabels.clear()
             for ((k, v) in prefs.all) {
                 val cmdNum = k.toIntOrNull()
                 val label = v as? String
                 if (cmdNum != null && !label.isNullOrBlank()) {
                     if (cmdNum in ProtocolDecoder.NON_SKILL_CMDS && resolveCategory(label) == "SKILL") {
-                        prefs.edit().remove(k).apply()
+                        prefsEdit.remove(k)
+                        removedStalePins = true
                     } else {
                         cmdLabels[cmdNum] = label
                     }
                 }
             }
+            if (removedStalePins) {
+                prefsEdit.apply()
+            }
             cmdLabelsFlow.value = cmdLabels.toMap()
 
             val catFile = File(dir, "Packet_Categories.json")
-            if (!catFile.exists()) {
+            if (!catFile.exists() || sanitizedAny || removedStalePins) {
                 writeAtomicText(catFile, buildCategoriesJsonLocked())
+            }
+            if (sanitizedAny) {
+                dirty = true
             }
 
             _stats.value = CaptureStats(
                 tcpCount = tcpRawJson.length().toLong(),
                 udpCount = udpRawJson.length().toLong(),
-                httpCount = httpRawJson.length().toLong(),
-                decodedCount = (tcpDecodedJson.length() + udpDecodedJson.length() + httpRawJson.length()).toLong(),
+                decodedCount = (tcpDecodedJson.length() + udpDecodedJson.length()).toLong(),
                 totalBytes = 0L
             )
             sessionKeyCount.value = sessionKeysJson.length()
@@ -217,9 +218,7 @@ object CaptureStore {
     fun setCmdLabel(context: Context, cmd: Int, label: String) {
         val clean = label.trim().uppercase(Locale.US)
         if (clean.isEmpty()) return
-        if (cmd in ProtocolDecoder.NON_SKILL_CMDS && resolveCategory(clean) == "SKILL") {
-            return
-        }
+        if (cmd in ProtocolDecoder.NON_SKILL_CMDS && resolveCategory(clean) == "SKILL") return
         val prefs = context.applicationContext.getSharedPreferences(PREF_CMD_LABELS, Context.MODE_PRIVATE)
         prefs.edit().putString(cmd.toString(), clean).apply()
 
@@ -259,7 +258,7 @@ object CaptureStore {
     }
 
     private fun retagInMemoryLocked(cmd: Int, newTag: String, detail: String, source: String) {
-        val newCat = resolveCategory(newTag)
+        val newCat = resolveCategory(newTag, cmd)
         val snapshot = packets.toList()
         packets.clear()
         for (p in snapshot) {
@@ -429,10 +428,10 @@ object CaptureStore {
                     updatedCount++
                     if (existingDecSeqs.add(nextPkt.seq)) {
                         val decObj = packetToJson(nextPkt, includeDecoded = true)
-                        when (nextPkt.protocol) {
-                            ProtocolType.TCP -> tcpDecodedJson.put(decObj)
-                            ProtocolType.UDP -> udpDecodedJson.put(decObj)
-                            ProtocolType.HTTP -> {}
+                        if (nextPkt.protocol == ProtocolType.TCP) {
+                            tcpDecodedJson.put(decObj)
+                        } else {
+                            udpDecodedJson.put(decObj)
                         }
                     }
                 }
@@ -442,7 +441,7 @@ object CaptureStore {
                 _packetFeed.value = packets.toList()
                 val prev = _stats.value
                 _stats.value = prev.copy(
-                    decodedCount = (tcpDecodedJson.length() + udpDecodedJson.length() + httpRawJson.length()).toLong()
+                    decodedCount = (tcpDecodedJson.length() + udpDecodedJson.length()).toLong()
                 )
                 dirty = true
             }
@@ -515,7 +514,7 @@ object CaptureStore {
         val decObj = if (pkt.decoded) packetToJson(pkt, includeDecoded = true) else null
         val nowMs = System.currentTimeMillis()
         val isUdp = pkt.protocol == ProtocolType.UDP
-        val isC2s = pkt.direction.name == "C2S"
+        val isC2s = pkt.direction == Direction.C2S
 
         synchronized(lock) {
             if (packets.size >= MAX_MEMORY_PACKETS) {
@@ -523,16 +522,12 @@ object CaptureStore {
             }
             packets.addFirst(pkt)
 
-            when (pkt.protocol) {
-                ProtocolType.TCP -> {
-                    tcpRawJson.put(rawObj)
-                    if (decObj != null) tcpDecodedJson.put(decObj)
-                }
-                ProtocolType.UDP -> {
-                    udpRawJson.put(rawObj)
-                    if (decObj != null) udpDecodedJson.put(decObj)
-                }
-                ProtocolType.HTTP -> {}
+            if (pkt.protocol == ProtocolType.TCP) {
+                tcpRawJson.put(rawObj)
+                if (decObj != null) tcpDecodedJson.put(decObj)
+            } else {
+                udpRawJson.put(rawObj)
+                if (decObj != null) udpDecodedJson.put(decObj)
             }
             dirty = true
 
@@ -558,8 +553,7 @@ object CaptureStore {
             _stats.value = CaptureStats(
                 tcpCount = tcpRawJson.length().toLong(),
                 udpCount = udpRawJson.length().toLong(),
-                httpCount = httpRawJson.length().toLong(),
-                decodedCount = (tcpDecodedJson.length() + udpDecodedJson.length() + httpRawJson.length()).toLong(),
+                decodedCount = (tcpDecodedJson.length() + udpDecodedJson.length()).toLong(),
                 totalBytes = prev.totalBytes + pkt.payloadLength
             )
             if (packets.size <= 15 || nowMs - lastFeedEmitMs >= 150L) {
@@ -590,72 +584,6 @@ object CaptureStore {
         )
     }
 
-    fun addHttpExchange(pkt: DecodedPacket, httpsEntry: JSONObject) {
-        val nowMs = System.currentTimeMillis()
-        val isC2s = pkt.direction == Direction.C2S
-
-        synchronized(lock) {
-            if (packets.size >= MAX_MEMORY_PACKETS) {
-                packets.removeLast()
-            }
-            packets.addFirst(pkt)
-            httpRawJson.put(httpsEntry)
-            dirty = true
-
-            val cutoff = nowMs - 1000L
-            recentPulseWindow.addLast(nowMs)
-            recentBytesWindow.addLast(nowMs to pkt.payloadLength)
-            while (recentPulseWindow.isNotEmpty() && recentPulseWindow.first() < cutoff) {
-                recentPulseWindow.removeFirst()
-            }
-            while (recentBytesWindow.isNotEmpty() && recentBytesWindow.first().first < cutoff) {
-                recentBytesWindow.removeFirst()
-            }
-            val bytesInWin = recentBytesWindow.sumOf { it.second }
-            _liveRate.value = LiveRate(
-                pps = recentPulseWindow.size,
-                kbPerSec = bytesInWin / 1024.0,
-                lastIsC2s = isC2s,
-                lastIsUdp = false,
-                lastPulseMs = nowMs
-            )
-
-            val prev = _stats.value
-            _stats.value = CaptureStats(
-                tcpCount = tcpRawJson.length().toLong(),
-                udpCount = udpRawJson.length().toLong(),
-                httpCount = httpRawJson.length().toLong(),
-                decodedCount = (tcpDecodedJson.length() + udpDecodedJson.length() + httpRawJson.length()).toLong(),
-                totalBytes = prev.totalBytes + pkt.payloadLength
-            )
-            if (packets.size <= 15 || nowMs - lastFeedEmitMs >= 150L) {
-                lastFeedEmitMs = nowMs
-                pendingFeedSyncJob?.cancel()
-                pendingFeedSyncJob = null
-                _packetFeed.value = packets.toList()
-            } else if (pendingFeedSyncJob?.isActive != true) {
-                pendingFeedSyncJob = ioScope?.launch {
-                    delay(160L)
-                    synchronized(lock) {
-                        lastFeedEmitMs = System.currentTimeMillis()
-                        _packetFeed.value = packets.toList()
-                    }
-                }
-            }
-        }
-
-        _packetPulseFlow.tryEmit(
-            PacketPulse(
-                isUdp = false,
-                isC2s = isC2s,
-                length = pkt.payloadLength,
-                decoded = pkt.decoded,
-                actionTag = pkt.actionTag,
-                timestampMs = nowMs
-            )
-        )
-    }
-
     fun clear() {
         synchronized(lock) {
             packets.clear()
@@ -663,7 +591,6 @@ object CaptureStore {
             clearJsonArray(tcpDecodedJson)
             clearJsonArray(udpRawJson)
             clearJsonArray(udpDecodedJson)
-            clearJsonArray(httpRawJson)
             clearJsonArray(udpKeysJson)
             clearJsonArray(sessionKeysJson)
             recentPulseWindow.clear()
@@ -682,7 +609,6 @@ object CaptureStore {
 
     fun flushToDisk() {
         val dir: File
-        val httpRawText: String
         val udpRawText: String
         val tcpRawText: String
         val udpDecText: String
@@ -695,7 +621,6 @@ object CaptureStore {
             dir = captureDir ?: return
             if (!dirty) return
             dirty = false
-            httpRawText = httpRawJson.toString(2)
             udpRawText = udpRawJson.toString(2)
             tcpRawText = tcpRawJson.toString(2)
             udpDecText = udpDecodedJson.toString(2)
@@ -705,7 +630,6 @@ object CaptureStore {
             categoriesText = buildCategoriesJsonLocked()
         }
 
-        writeAtomicText(File(dir, "Https.json"), httpRawText)
         writeAtomicText(File(dir, "Udp_PaCkets.json"), udpRawText)
         writeAtomicText(File(dir, "Tcp_PaCket.json"), tcpRawText)
         writeAtomicText(File(dir, "Udp_DeCoded_DaTa.json"), udpDecText)
@@ -720,10 +644,9 @@ object CaptureStore {
         flushToDisk()
         val dir = synchronized(lock) { captureDir } ?: return emptyList()
         return synchronized(lock) {
-            val totalCategorized = udpRawJson.length() + tcpRawJson.length() + httpRawJson.length()
+            val totalCategorized = udpRawJson.length() + tcpRawJson.length()
             listOf(
-                CaptureFileEntry("By Packet Type (Zone/Move/Fire/Dmg/Http)", "Packet_Categories.json", File(dir, "Packet_Categories.json"), totalCategorized),
-                CaptureFileEntry("HTTP (localconfig.json Proxy)", "Https.json", File(dir, "Https.json"), httpRawJson.length()),
+                CaptureFileEntry("By Packet Type (Zone/Move/Fire/Dmg)", "Packet_Categories.json", File(dir, "Packet_Categories.json"), totalCategorized),
                 CaptureFileEntry("UDP Raw", "Udp_PaCkets.json", File(dir, "Udp_PaCkets.json"), udpRawJson.length()),
                 CaptureFileEntry("TCP Raw", "Tcp_PaCket.json", File(dir, "Tcp_PaCket.json"), tcpRawJson.length()),
                 CaptureFileEntry("UDP Decoded", "Udp_DeCoded_DaTa.json", File(dir, "Udp_DeCoded_DaTa.json"), udpDecodedJson.length()),
@@ -825,10 +748,6 @@ object CaptureStore {
                     clearJsonArray(tcpRawJson)
                     packets.removeAll { it.protocol == ProtocolType.TCP }
                 }
-                "Https.json" -> {
-                    clearJsonArray(httpRawJson)
-                    packets.removeAll { it.protocol == ProtocolType.HTTP }
-                }
                 "Udp_DeCoded_DaTa.json" -> clearJsonArray(udpDecodedJson)
                 "Tcp_DeCoded_DaTa.json" -> clearJsonArray(tcpDecodedJson)
                 "UdpxKey.json" -> {
@@ -842,7 +761,6 @@ object CaptureStore {
                 "Packet_Categories.json" -> {
                     clearJsonArray(udpRawJson)
                     clearJsonArray(tcpRawJson)
-                    clearJsonArray(httpRawJson)
                     clearJsonArray(udpDecodedJson)
                     clearJsonArray(tcpDecodedJson)
                     packets.clear()
@@ -851,8 +769,7 @@ object CaptureStore {
             _stats.value = CaptureStats(
                 tcpCount = tcpRawJson.length().toLong(),
                 udpCount = udpRawJson.length().toLong(),
-                httpCount = httpRawJson.length().toLong(),
-                decodedCount = (tcpDecodedJson.length() + udpDecodedJson.length() + httpRawJson.length()).toLong(),
+                decodedCount = (tcpDecodedJson.length() + udpDecodedJson.length()).toLong(),
                 totalBytes = _stats.value.totalBytes
             )
             _packetFeed.value = packets.toList()
@@ -934,45 +851,54 @@ object CaptureStore {
         }
     }
 
-    private fun loadArrayInto(file: File, target: JSONArray, sanitizeLegacy: Boolean) {
-        if (!file.exists()) return
+    private fun loadArrayInto(file: File, target: JSONArray, sanitizeLegacy: Boolean): Boolean {
+        if (!file.exists()) return false
+        var changed = false
         try {
             val arr = JSONArray(file.readText())
             for (i in 0 until arr.length()) {
                 val item = arr.get(i)
                 if (sanitizeLegacy && item is JSONObject) {
+                    val cmdNum = item.optJSONObject("udp_header")?.optInt("cmd", -1)?.takeIf { it >= 0 }
+                        ?: if (item.has("cmd")) item.optInt("cmd", -1).takeIf { it >= 0 } else null
                     val oldTag = item.optString("action_tag", "")
-                    val fixedTag = when (oldTag) {
-                        "DMG/HIT?" -> "S2C_EVT"
-                        "FIRE/ACT?" -> "C2S_ACT"
-                        "ZONE/SYNC?", "ZONE/STATE", "ZONE/BULK" -> "ZONE_SYNC?"
-                        "SERVER_STATE" -> "ZONE_STATE"
-                        "BULK_SYNC" -> "WORLD_SYNC"
+                    val oldCat = item.optString("category", "")
+                    val isBlockedSkill = cmdNum != null && cmdNum in ProtocolDecoder.NON_SKILL_CMDS &&
+                        (resolveCategory(oldTag) == "SKILL" || oldCat == "SKILL")
+                    val fixedTag = when {
+                        isBlockedSkill -> if (item.optString("direction") == "C2S") "CMD_$cmdNum" else "S2C_EVT"
+                        oldTag == "DMG/HIT?" -> "S2C_EVT"
+                        oldTag == "FIRE/ACT?" -> "C2S_ACT"
+                        oldTag == "ZONE/SYNC?" || oldTag == "ZONE/STATE" || oldTag == "ZONE/BULK" -> "ZONE_SYNC?"
+                        oldTag == "SERVER_STATE" -> "ZONE_STATE"
+                        oldTag == "BULK_SYNC" -> "WORLD_SYNC"
                         else -> oldTag
                     }
-                    if (fixedTag != oldTag) {
+                    val fixedCat = resolveCategory(fixedTag, cmdNum)
+                    if (fixedTag != oldTag || isBlockedSkill) {
                         item.put("action_tag", fixedTag)
-                        item.put("packet_role", "Normalized legacy tag ($oldTag -> $fixedTag)")
-                        item.put("action_detail", "Normalized legacy tag ($oldTag -> $fixedTag)")
+                        val roleMsg = if (isBlockedSkill) {
+                            "Blocked non-skill CMD $cmdNum ($oldTag -> $fixedTag)"
+                        } else {
+                            "Normalized legacy tag ($oldTag -> $fixedTag)"
+                        }
+                        item.put("packet_role", roleMsg)
+                        item.put("action_detail", roleMsg)
+                        if (isBlockedSkill && item.optString("label_source") == "user_pinned") {
+                            item.put("label_source", "auto_analysis")
+                        }
+                        changed = true
                     }
-                    val cmdNum = item.optJSONObject("udp_header")?.optInt("cmd", -1)
-                        ?: item.optInt("cmd", -1)
-                    if (cmdNum in ProtocolDecoder.NON_SKILL_CMDS &&
-                        (fixedTag.startsWith("SKILL") || item.optString("category", "") == "SKILL")
-                    ) {
-                        val fallbackTag = if (item.optString("direction", "") == "C2S") "C2S_ACT" else "S2C_EVT"
-                        item.put("action_tag", fallbackTag)
-                        item.put("category", resolveCategory(fallbackTag, null, cmdNum))
-                        item.put("packet_role", "Filtered non-skill CMD $cmdNum")
-                        item.put("action_detail", "Filtered non-skill CMD $cmdNum")
-                    } else if (!item.has("category") || fixedTag != oldTag) {
-                        item.put("category", resolveCategory(fixedTag, null, cmdNum.takeIf { it >= 0 }))
+                    if (!item.has("category") || fixedTag != oldTag || oldCat != fixedCat) {
+                        item.put("category", fixedCat)
+                        changed = true
                     }
                 }
                 target.put(item)
             }
         } catch (_: Exception) {
         }
+        return changed
     }
 
     private fun ensureFileExists(file: File, initialText: String) {
@@ -983,7 +909,6 @@ object CaptureStore {
 
     private fun buildCategoriesJsonLocked(): String {
         val categoriesOrder = listOf(
-            "HTTP",
             "ZONE",
             "MOVE",
             "FIRE",
@@ -1017,13 +942,15 @@ object CaptureStore {
                 val rawObj = arr.optJSONObject(i) ?: continue
                 val seq = rawObj.optLong("seq", -1L)
                 val obj = decodedBySeq[seq] ?: rawObj
-                val cmdForGuard = obj.optJSONObject("udp_header")?.optInt("cmd", -1)
-                    ?: obj.optInt("cmd", -1)
+                val cmdNum = if (obj.has("cmd")) obj.optInt("cmd", -1).takeIf { it >= 0 }
+                else obj.optJSONObject("udp_header")?.optInt("cmd", -1)?.takeIf { it >= 0 }
                 var tag = obj.optString("action_tag", "UNKNOWN")
-                var cat = obj.optString("category", "").ifBlank { resolveCategory(tag, null, cmdForGuard.takeIf { it >= 0 }) }
-                if (cmdForGuard in ProtocolDecoder.NON_SKILL_CMDS && (cat == "SKILL" || tag.startsWith("SKILL"))) {
-                    tag = if (obj.optString("direction", "") == "C2S") "C2S_ACT" else "S2C_EVT"
-                    cat = resolveCategory(tag, null, cmdForGuard)
+                var cat = obj.optString("category", "").ifBlank { resolveCategory(tag, cmdNum) }
+                if (cmdNum != null && cmdNum in ProtocolDecoder.NON_SKILL_CMDS &&
+                    (cat == "SKILL" || resolveCategory(tag) == "SKILL")
+                ) {
+                    tag = if (obj.optString("direction") == "C2S") "CMD_$cmdNum" else "S2C_EVT"
+                    cat = "GAME_EVENT"
                 }
                 totals[cat] = (totals[cat] ?: 0) + 1
 
@@ -1062,14 +989,6 @@ object CaptureStore {
 
         ingest(udpRawJson)
         ingest(tcpRawJson)
-        for (i in 0 until httpRawJson.length()) {
-            val hObj = httpRawJson.optJSONObject(i) ?: continue
-            totals["HTTP"] = (totals["HTTP"] ?: 0) + 1
-            val bucket = buckets.getOrPut("HTTP") { JSONArray() }
-            if (bucket.length() < 400) {
-                bucket.put(hObj)
-            }
-        }
 
         val root = JSONObject().apply {
             put("generated_at", SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss", Locale.US).format(Date()))
@@ -1109,7 +1028,7 @@ object CaptureStore {
 
     private fun packetToJson(pkt: DecodedPacket, includeDecoded: Boolean): JSONObject {
         val obj = JSONObject()
-        val cat = pkt.category.ifBlank { resolveCategory(pkt.actionTag) }
+        val cat = pkt.category.ifBlank { resolveCategory(pkt.actionTag, pkt.udpHeader?.cmd) }
         obj.put("seq", pkt.seq)
         obj.put("timestampMs", pkt.timestampMs)
         obj.put("protocol", pkt.protocol.name)
