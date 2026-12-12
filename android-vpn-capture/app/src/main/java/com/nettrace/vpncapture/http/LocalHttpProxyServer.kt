@@ -26,16 +26,22 @@ import javax.net.ssl.X509TrustManager
 
 object LocalHttpProxyServer {
 
-    private const val REAL_LOGIN_HOST = "loginbp.ppmainecoonghj.com"
-    private const val REAL_CLIENT_HOST = "clientbp.ppmainecoonghj.com"
-    private const val DEFAULT_HOST = REAL_CLIENT_HOST
+    @Volatile
+    private var loginHost = "loginbp.ppmainecoonghj.com"
 
-    private val ROUTE_BY_PATH = linkedMapOf(
-        "/ver.php" to "version.ggwhitehawk.com",
-        "/MajorLogin" to REAL_LOGIN_HOST,
-        "/MajorRegister" to REAL_LOGIN_HOST,
-        "/GenerateNickname" to REAL_LOGIN_HOST,
-        "/ChooseNewbieChoice" to REAL_LOGIN_HOST
+    @Volatile
+    private var clientHost = "clientbp.ppmainecoonghj.com"
+
+    fun setServerHosts(login: String, client: String) {
+        loginHost = login.ifBlank { "loginbp.ppmainecoonghj.com" }
+        clientHost = client.ifBlank { "clientbp.ppmainecoonghj.com" }
+    }
+
+    private val LOGIN_PATHS = setOf(
+        "/MajorLogin",
+        "/MajorRegister",
+        "/GenerateNickname",
+        "/ChooseNewbieChoice"
     )
 
     private val DNS_FALLBACK_MAP = mapOf(
@@ -65,6 +71,7 @@ object LocalHttpProxyServer {
         "transfer-encoding",
         "upgrade",
         "content-length",
+        "expect",
         "host"
     )
 
@@ -153,118 +160,137 @@ object LocalHttpProxyServer {
     private fun handleClient(client: Socket) {
         client.use { sock ->
             try {
-                sock.soTimeout = 25_000
+                sock.soTimeout = 30_000
+                sock.tcpNoDelay = true
                 val inp = BufferedInputStream(sock.getInputStream(), 16384)
                 val out = sock.getOutputStream()
 
-                val headerBlock = readHeaderBlock(inp) ?: return
-                val headerText = String(headerBlock, Charsets.ISO_8859_1)
-                val lines = headerText.split("\r\n")
-                if (lines.isEmpty()) return
-                val requestLine = lines[0].trim()
-                val parts = requestLine.split(" ", limit = 3)
-                if (parts.size < 2) return
+                while (running) {
+                    val headerBlock = readHeaderBlock(inp) ?: return
+                    val headerText = String(headerBlock, Charsets.ISO_8859_1)
+                    val lines = headerText.split("\r\n")
+                    if (lines.isEmpty()) return
+                    val requestLine = lines[0].trim()
+                    val parts = requestLine.split(" ", limit = 3)
+                    if (parts.size < 2) return
 
-                val method = parts[0].uppercase(Locale.US)
-                val rawTarget = parts[1]
+                    val method = parts[0].uppercase(Locale.US)
+                    val rawTarget = parts[1]
 
-                val reqHeaders = LinkedHashMap<String, String>()
-                for (i in 1 until lines.size) {
-                    val line = lines[i]
-                    val colon = line.indexOf(':')
-                    if (colon > 0) {
-                        val name = line.substring(0, colon).trim()
-                        val value = line.substring(colon + 1).trim()
-                        reqHeaders[name] = value
+                    val reqHeaderList = ArrayList<Pair<String, String>>(lines.size)
+                    val reqHeadersMap = LinkedHashMap<String, String>()
+                    for (i in 1 until lines.size) {
+                        val line = lines[i]
+                        val colon = line.indexOf(':')
+                        if (colon > 0) {
+                            val name = line.substring(0, colon).trim()
+                            val value = line.substring(colon + 1).trim()
+                            reqHeaderList.add(name to value)
+                            reqHeadersMap[name] = value
+                        }
                     }
-                }
 
-                if (method == "CONNECT") {
-                    handleConnectTunnel(sock, rawTarget, inp, out)
-                    return
-                }
-
-                val reqBody = readHttpBody(inp, reqHeaders)
-                val t0 = System.currentTimeMillis()
-
-                var urlHost: String? = null
-                val pathOnly: String
-                val relPath: String
-                if (rawTarget.startsWith("http://", ignoreCase = true) || rawTarget.startsWith("https://", ignoreCase = true)) {
-                    val uri = try {
-                        URI(rawTarget)
-                    } catch (_: Exception) {
-                        null
+                    if (method == "CONNECT") {
+                        handleConnectTunnel(sock, rawTarget, inp, out)
+                        return
                     }
-                    urlHost = uri?.host
-                    val p = uri?.rawPath?.ifEmpty { "/" } ?: "/"
-                    pathOnly = p
-                    relPath = if (!uri?.rawQuery.isNullOrEmpty()) "$p?${uri?.rawQuery}" else p
-                } else {
-                    val qIdx = rawTarget.indexOf('?')
-                    pathOnly = if (qIdx >= 0) rawTarget.substring(0, qIdx) else rawTarget
-                    relPath = rawTarget.ifEmpty { "/" }
+
+                    // Immediately satisfy Expect: 100-continue so libcurl / UnityWebRequest never stalls 25s
+                    val expectVal = reqHeaderList.firstOrNull { it.first.equals("expect", ignoreCase = true) }?.second.orEmpty()
+                    if (expectVal.contains("100-continue", ignoreCase = true)) {
+                        out.write("HTTP/1.1 100 Continue\r\n\r\n".toByteArray(Charsets.ISO_8859_1))
+                        out.flush()
+                    }
+
+                    val reqBody = readHttpBody(inp, reqHeaderList)
+                    val t0 = System.currentTimeMillis()
+
+                    var urlHost: String? = null
+                    val pathOnly: String
+                    val relPath: String
+                    if (rawTarget.startsWith("http://", ignoreCase = true) || rawTarget.startsWith("https://", ignoreCase = true)) {
+                        val uri = try {
+                            URI(rawTarget)
+                        } catch (_: Exception) {
+                            null
+                        }
+                        urlHost = uri?.host
+                        val p = uri?.rawPath?.ifEmpty { "/" } ?: "/"
+                        pathOnly = p
+                        relPath = if (!uri?.rawQuery.isNullOrEmpty()) "$p?${uri?.rawQuery}" else p
+                    } else {
+                        val qIdx = rawTarget.indexOf('?')
+                        pathOnly = if (qIdx >= 0) rawTarget.substring(0, qIdx) else rawTarget
+                        relPath = rawTarget.ifEmpty { "/" }
+                    }
+
+                    val hostHeaderVal = reqHeaderList.firstOrNull { it.first.equals("host", ignoreCase = true) }?.second
+                    val resolvedHost = resolveHost(pathOnly, urlHost, hostHeaderVal)
+                    val fullUrl = "https://$resolvedHost$relPath"
+
+                    val upstream = forwardHttps(
+                        method = method,
+                        host = resolvedHost,
+                        relPath = relPath,
+                        reqHeaders = reqHeaderList,
+                        reqBody = reqBody
+                    )
+
+                    val clientConn = reqHeaderList.firstOrNull { it.first.equals("connection", ignoreCase = true) }?.second.orEmpty()
+                    val closeAfter = clientConn.contains("close", ignoreCase = true)
+
+                    val statusLine = "HTTP/1.1 ${upstream.statusCode} ${upstream.reason}\r\n"
+                    val respHeadSb = StringBuilder(statusLine)
+                    var contentEncoding = ""
+                    val respHeadersMap = LinkedHashMap<String, String>()
+                    for ((k, v) in upstream.headers) {
+                        val kl = k.lowercase(Locale.US)
+                        if (kl == "content-encoding") contentEncoding = v
+                        respHeadersMap[k] = v
+                        if (kl in HOP_BY_HOP_RESP_HEADERS) continue
+                        respHeadSb.append(k).append(": ").append(v).append("\r\n")
+                    }
+                    if (upstream.statusCode != 204 && upstream.statusCode != 304) {
+                        respHeadSb.append("Content-Length: ").append(upstream.wireBody.size).append("\r\n")
+                    }
+                    respHeadSb.append("Connection: ").append(if (closeAfter) "close" else "keep-alive").append("\r\n\r\n")
+
+                    out.write(respHeadSb.toString().toByteArray(Charsets.ISO_8859_1))
+                    if (method != "HEAD" && upstream.statusCode != 204 && upstream.statusCode != 304 && upstream.wireBody.isNotEmpty()) {
+                        out.write(upstream.wireBody)
+                    }
+                    out.flush()
+
+                    val durMs = System.currentTimeMillis() - t0
+                    val seq = CaptureStore.nextSeq()
+                    val localSeq = httpSeq.incrementAndGet()
+                    val clientIp = sock.inetAddress?.hostAddress ?: "127.0.0.1"
+                    val clientPort = sock.port
+
+                    val (decodedPkt, httpsJson) = ProtocolDecoder.decodeLocalHttpExchange(
+                        seq = seq,
+                        httpSeq = localSeq,
+                        timestampMs = System.currentTimeMillis(),
+                        method = method,
+                        fullUrl = fullUrl,
+                        resolvedHost = resolvedHost,
+                        rawPath = relPath,
+                        pathOnly = pathOnly,
+                        reqHeaders = reqHeadersMap,
+                        reqBody = reqBody,
+                        statusCode = upstream.statusCode,
+                        respHeaders = respHeadersMap,
+                        wireRespBody = upstream.wireBody,
+                        contentEncoding = contentEncoding,
+                        durationMs = durMs,
+                        clientIp = clientIp,
+                        clientPort = clientPort,
+                        localPort = LocalConfigManager.HTTP_PORT
+                    )
+                    CaptureStore.addHttpExchange(decodedPkt, httpsJson)
+
+                    if (closeAfter) return
                 }
-
-                val hostHeaderVal = reqHeaders.entries.firstOrNull { it.key.equals("host", ignoreCase = true) }?.value
-                val resolvedHost = resolveHost(pathOnly, urlHost, hostHeaderVal)
-                val fullUrl = "https://$resolvedHost$relPath"
-
-                val upstream = forwardHttps(
-                    method = method,
-                    host = resolvedHost,
-                    relPath = relPath,
-                    reqHeaders = reqHeaders,
-                    reqBody = reqBody
-                )
-
-                // Send response back to game client immediately (keep /GetLoginData intact for VPN TCP/UDP)
-                val statusLine = "HTTP/1.1 ${upstream.statusCode} ${upstream.reason}\r\n"
-                val respHeadSb = StringBuilder(statusLine)
-                var contentEncoding = ""
-                for ((k, v) in upstream.headers) {
-                    val kl = k.lowercase(Locale.US)
-                    if (kl == "content-encoding") contentEncoding = v
-                    if (kl in HOP_BY_HOP_RESP_HEADERS) continue
-                    respHeadSb.append(k).append(": ").append(v).append("\r\n")
-                }
-                respHeadSb.append("Content-Length: ").append(upstream.wireBody.size).append("\r\n")
-                respHeadSb.append("Connection: close\r\n\r\n")
-
-                out.write(respHeadSb.toString().toByteArray(Charsets.ISO_8859_1))
-                if (method != "HEAD" && upstream.wireBody.isNotEmpty()) {
-                    out.write(upstream.wireBody)
-                }
-                out.flush()
-
-                // Out-of-band decode & capture (zero extra game latency)
-                val durMs = System.currentTimeMillis() - t0
-                val seq = CaptureStore.nextSeq()
-                val localSeq = httpSeq.incrementAndGet()
-                val clientIp = sock.inetAddress?.hostAddress ?: "127.0.0.1"
-                val clientPort = sock.port
-
-                val (decodedPkt, httpsJson) = ProtocolDecoder.decodeLocalHttpExchange(
-                    seq = seq,
-                    httpSeq = localSeq,
-                    timestampMs = System.currentTimeMillis(),
-                    method = method,
-                    fullUrl = fullUrl,
-                    resolvedHost = resolvedHost,
-                    rawPath = relPath,
-                    pathOnly = pathOnly,
-                    reqHeaders = reqHeaders,
-                    reqBody = reqBody,
-                    statusCode = upstream.statusCode,
-                    respHeaders = upstream.headers,
-                    wireRespBody = upstream.wireBody,
-                    contentEncoding = contentEncoding,
-                    durationMs = durMs,
-                    clientIp = clientIp,
-                    clientPort = clientPort,
-                    localPort = LocalConfigManager.HTTP_PORT
-                )
-                CaptureStore.addHttpExchange(decodedPkt, httpsJson)
             } catch (_: Exception) {
             }
         }
@@ -329,9 +355,11 @@ object LocalHttpProxyServer {
     }
 
     private fun resolveHost(pathOnly: String, urlHost: String?, hdrHost: String?): String {
-        ROUTE_BY_PATH[pathOnly]?.let { return it }
-        for ((prefix, h) in ROUTE_BY_PATH) {
-            if (pathOnly.startsWith(prefix)) return h
+        if (pathOnly == "/ver.php" || pathOnly.startsWith("/ver.php")) {
+            return "version.ggwhitehawk.com"
+        }
+        if (pathOnly in LOGIN_PATHS || LOGIN_PATHS.any { pathOnly.startsWith(it) }) {
+            return loginHost
         }
         if (!urlHost.isNullOrBlank() && urlHost !in setOf("127.0.0.1", "localhost", "0.0.0.0")) {
             return urlHost
@@ -340,7 +368,7 @@ object LocalHttpProxyServer {
         if (!cleanHdrHost.isNullOrBlank() && cleanHdrHost !in setOf("127.0.0.1", "localhost", "0.0.0.0")) {
             return cleanHdrHost
         }
-        return DEFAULT_HOST
+        return clientHost
     }
 
     private fun resolveInetWithFallback(host: String): InetAddress {
@@ -355,7 +383,7 @@ object LocalHttpProxyServer {
     private data class UpstreamResponse(
         val statusCode: Int,
         val reason: String,
-        val headers: Map<String, String>,
+        val headers: List<Pair<String, String>>,
         val wireBody: ByteArray
     )
 
@@ -363,7 +391,7 @@ object LocalHttpProxyServer {
         method: String,
         host: String,
         relPath: String,
-        reqHeaders: Map<String, String>,
+        reqHeaders: List<Pair<String, String>>,
         reqBody: ByteArray
     ): UpstreamResponse {
         return try {
@@ -371,6 +399,7 @@ object LocalHttpProxyServer {
             val rawSock = Socket().apply {
                 connect(InetSocketAddress(addr, 443), 12_000)
                 soTimeout = 20_000
+                tcpNoDelay = true
             }
             val sslSock = (trustAllSslContext.socketFactory.createSocket(rawSock, host, 443, true) as SSLSocket).apply {
                 val params = sslParameters
@@ -387,7 +416,7 @@ object LocalHttpProxyServer {
                     if (k.lowercase(Locale.US) in HOP_BY_HOP_REQ_HEADERS) continue
                     sb.append(k).append(": ").append(v).append("\r\n")
                 }
-                if (reqBody.isNotEmpty()) {
+                if (reqBody.isNotEmpty() || method in setOf("POST", "PUT", "PATCH")) {
                     sb.append("Content-Length: ").append(reqBody.size).append("\r\n")
                 }
                 sb.append("Connection: close\r\n\r\n")
@@ -398,29 +427,33 @@ object LocalHttpProxyServer {
                 out.flush()
 
                 val inp = BufferedInputStream(s.getInputStream(), 16384)
-                val respHead = readHeaderBlock(inp) ?: return UpstreamResponse(502, "Bad Gateway", emptyMap(), ByteArray(0))
+                val respHead = readHeaderBlock(inp) ?: return UpstreamResponse(502, "Bad Gateway", emptyList(), ByteArray(0))
                 val respText = String(respHead, Charsets.ISO_8859_1)
                 val respLines = respText.split("\r\n")
                 val statusParts = respLines.firstOrNull()?.split(" ", limit = 3)
                 val code = statusParts?.getOrNull(1)?.toIntOrNull() ?: 502
                 val reason = statusParts?.getOrNull(2)?.ifBlank { "OK" } ?: "OK"
 
-                val respHeaders = LinkedHashMap<String, String>()
+                val respHeaders = ArrayList<Pair<String, String>>(respLines.size)
                 for (i in 1 until respLines.size) {
                     val line = respLines[i]
                     val colon = line.indexOf(':')
                     if (colon > 0) {
                         val k = line.substring(0, colon).trim()
                         val v = line.substring(colon + 1).trim()
-                        respHeaders[k] = v
+                        respHeaders.add(k to v)
                     }
                 }
-                val body = if (method == "HEAD") ByteArray(0) else readResponseBody(inp, respHeaders)
+                val body = if (method == "HEAD" || code == 204 || code == 304) {
+                    ByteArray(0)
+                } else {
+                    readResponseBody(inp, respHeaders)
+                }
                 UpstreamResponse(code, reason, respHeaders, body)
             }
         } catch (e: Exception) {
             val msg = (e.message ?: "Upstream error").toByteArray(Charsets.UTF_8)
-            UpstreamResponse(502, "Bad Gateway", mapOf("Content-Type" to "text/plain"), msg)
+            UpstreamResponse(502, "Bad Gateway", listOf("Content-Type" to "text/plain"), msg)
         }
     }
 
@@ -488,21 +521,21 @@ object LocalHttpProxyServer {
         return baos.toByteArray()
     }
 
-    private fun readHttpBody(inp: BufferedInputStream, headers: Map<String, String>): ByteArray {
-        val te = headers.entries.firstOrNull { it.key.equals("transfer-encoding", ignoreCase = true) }?.value.orEmpty()
+    private fun readHttpBody(inp: BufferedInputStream, headers: List<Pair<String, String>>): ByteArray {
+        val te = headers.firstOrNull { it.first.equals("transfer-encoding", ignoreCase = true) }?.second.orEmpty()
         if (te.contains("chunked", ignoreCase = true)) {
             return readChunkedBody(inp)
         }
-        val cl = headers.entries.firstOrNull { it.key.equals("content-length", ignoreCase = true) }?.value?.toIntOrNull() ?: 0
+        val cl = headers.firstOrNull { it.first.equals("content-length", ignoreCase = true) }?.second?.toIntOrNull() ?: 0
         return if (cl > 0) readExact(inp, cl) else ByteArray(0)
     }
 
-    private fun readResponseBody(inp: BufferedInputStream, headers: Map<String, String>): ByteArray {
-        val te = headers.entries.firstOrNull { it.key.equals("transfer-encoding", ignoreCase = true) }?.value.orEmpty()
+    private fun readResponseBody(inp: BufferedInputStream, headers: List<Pair<String, String>>): ByteArray {
+        val te = headers.firstOrNull { it.first.equals("transfer-encoding", ignoreCase = true) }?.second.orEmpty()
         if (te.contains("chunked", ignoreCase = true)) {
             return readChunkedBody(inp)
         }
-        val cl = headers.entries.firstOrNull { it.key.equals("content-length", ignoreCase = true) }?.value?.toIntOrNull()
+        val cl = headers.firstOrNull { it.first.equals("content-length", ignoreCase = true) }?.second?.toIntOrNull()
         if (cl != null) {
             return if (cl > 0) readExact(inp, cl) else ByteArray(0)
         }

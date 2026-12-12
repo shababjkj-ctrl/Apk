@@ -217,6 +217,7 @@ class MainActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         CaptureStore.init(this)
+        LocalConfigManager.syncHostsFromPrefs(this)
         if (!CaptureStore.isVpnRunning) {
             LocalConfigManager.removeLocalConfig(this)
         }
@@ -707,6 +708,11 @@ class MainActivity : AppCompatActivity() {
         val tlsCount = CaptureStore.tlsFlowCount.value
 
         val btnLocalConfigSetup = view.findViewById<TextView>(R.id.btnLocalConfigSetup)
+        btnLocalConfigSetup.text = if (LocalConfigManager.isEnabled(this)) {
+            "HTTP ON (Guest)"
+        } else {
+            "HTTP Safe OFF"
+        }
         val statusSb = StringBuilder()
         statusSb.appendLine("LOCALCONFIG HTTP: ${CaptureStore.localConfigStatus.value}")
         statusSb.appendLine()
@@ -785,9 +791,56 @@ class MainActivity : AppCompatActivity() {
         val installedPkgs = LocalConfigManager.GAME_PACKAGES.filter { LocalConfigManager.isPackageInstalled(this, it) }
             .ifEmpty { LocalConfigManager.GAME_PACKAGES }
         val targetPkg = installedPkgs.first()
+        val enabled = LocalConfigManager.isEnabled(this)
+        val preset = LocalConfigManager.getServerPreset(this)
 
         val items = mutableListOf<String>()
         val actions = mutableListOf<() -> Unit>()
+
+        if (enabled) {
+            items.add("Disable localconfig.json (Safe Mode · Prevents ID Ban)")
+            actions.add {
+                LocalConfigManager.setEnabled(this, false)
+                Toast.makeText(
+                    this,
+                    "Safe Mode enabled. Also delete any manually pasted localconfig.json from Android/data/$targetPkg/files/",
+                    Toast.LENGTH_LONG
+                ).show()
+            }
+        } else {
+            items.add("Enable localconfig.json HTTP Capture (Guest/Test Only — Ban Risk!)")
+            actions.add {
+                LocalConfigManager.setEnabled(this, true)
+                if (CaptureStore.isVpnRunning) {
+                    val res = LocalConfigManager.installLocalConfig(this)
+                    Toast.makeText(this, res.message, Toast.LENGTH_LONG).show()
+                } else {
+                    Toast.makeText(this, "Enabled for Guest/Test (will activate when VPN starts)", Toast.LENGTH_LONG).show()
+                }
+            }
+        }
+
+        items.add("Server Region: ${preset.label}")
+        actions.add {
+            val presets = LocalConfigManager.ServerPreset.values()
+            val names = presets.map { it.label }.toTypedArray()
+            val curIdx = presets.indexOf(preset).coerceAtLeast(0)
+            AlertDialog.Builder(this)
+                .setTitle("Select Free Fire HTTP Server")
+                .setSingleChoiceItems(names, curIdx) { dlg, idx ->
+                    LocalConfigManager.setServerPreset(this, presets[idx])
+                    Toast.makeText(this, "Server set: ${presets[idx].loginHost}", Toast.LENGTH_SHORT).show()
+                    dlg.dismiss()
+                }
+                .setNegativeButton("Cancel", null)
+                .show()
+        }
+
+        items.add("Delete localconfig.json Now (Fix Network / Ban)")
+        actions.add {
+            LocalConfigManager.setEnabled(this, false)
+            Toast.makeText(this, "Removed localconfig.json (if manually pasted, delete via file manager too)", Toast.LENGTH_LONG).show()
+        }
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && !LocalConfigManager.hasAllFilesAccess()) {
             items.add("Grant All Files Access (Android 11+)")
@@ -813,15 +866,15 @@ class MainActivity : AppCompatActivity() {
                 safTreeLauncher.launch(initial)
             }
         }
-        items.add("Copy localconfig.json to Clipboard")
+        items.add("Copy Safe Minimal localconfig.json (Guest/Test Only)")
         actions.add {
             val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
             cm.setPrimaryClip(ClipData.newPlainText("localconfig.json", LocalConfigManager.buildLocalConfigJson()))
-            Toast.makeText(this, "Copied localconfig.json (put in Android/data/$targetPkg/files/)", Toast.LENGTH_LONG).show()
+            Toast.makeText(this, "Copied minimal localconfig.json (Guest/Test ONLY — never use on main ID)", Toast.LENGTH_LONG).show()
         }
 
         AlertDialog.Builder(this)
-            .setTitle("localconfig.json HTTP Capture")
+            .setTitle("HTTP Capture (Use Guest ID Only — Risk of Ban)")
             .setItems(items.toTypedArray()) { _, which ->
                 actions.getOrNull(which)?.invoke()
             }

@@ -14,7 +14,15 @@ object LocalConfigManager {
 
     const val HTTP_PORT = 3030
     private const val PREFS_NAME = "nettrace_localconfig"
+    private const val KEY_ENABLED = "localconfig_enabled"
+    private const val KEY_SERVER_PRESET = "server_preset"
     private const val FILE_NAME = "localconfig.json"
+
+    enum class ServerPreset(val label: String, val loginHost: String, val clientHost: String) {
+        PPMAINE("Global / OB (ppmainecoonghj.com)", "loginbp.ppmainecoonghj.com", "clientbp.ppmainecoonghj.com"),
+        GGPOLAR("GGPolar / OB (ggpolarbear.com)", "loginbp.ggpolarbear.com", "clientbp.ggpolarbear.com"),
+        IND("India (ind.freefiremobile.com)", "login.ind.freefiremobile.com", "client.ind.freefiremobile.com")
+    }
 
     val GAME_PACKAGES = listOf(
         "com.dts.freefireth",
@@ -27,19 +35,58 @@ object LocalConfigManager {
         val message: String
     )
 
+    fun isEnabled(context: Context): Boolean {
+        return context.applicationContext
+            .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getBoolean(KEY_ENABLED, false)
+    }
+
+    fun setEnabled(context: Context, enabled: Boolean) {
+        context.applicationContext
+            .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putBoolean(KEY_ENABLED, enabled)
+            .apply()
+        if (!enabled) {
+            removeLocalConfig(context)
+        }
+    }
+
+    fun getServerPreset(context: Context): ServerPreset {
+        val name = context.applicationContext
+            .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getString(KEY_SERVER_PRESET, ServerPreset.PPMAINE.name)
+        return ServerPreset.values().firstOrNull { it.name == name } ?: ServerPreset.PPMAINE
+    }
+
+    fun setServerPreset(context: Context, preset: ServerPreset) {
+        context.applicationContext
+            .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putString(KEY_SERVER_PRESET, preset.name)
+            .apply()
+        LocalHttpProxyServer.setServerHosts(preset.loginHost, preset.clientHost)
+    }
+
+    fun syncHostsFromPrefs(context: Context) {
+        val preset = getServerPreset(context)
+        LocalHttpProxyServer.setServerHosts(preset.loginHost, preset.clientHost)
+    }
+
+    /**
+     * Minimal override without serverUrlDebug or contentServerUrl so CDN patches stay healthy
+     * when testing HTTP capture on disposable/guest accounts.
+     */
     fun buildLocalConfigJson(port: Int = HTTP_PORT): String {
         val proxyUrl = "http://127.0.0.1:$port/"
         return JSONObject().apply {
             put("serverLoginUrl", proxyUrl)
             put("serverUrl", proxyUrl)
             put("loginServerUrl", proxyUrl)
-            put("contentServerUrl", proxyUrl)
-            put("serverUrlDebug", proxyUrl)
             put("url", proxyUrl)
             put("login_url", proxyUrl)
             put("server_url", proxyUrl)
             put("server_login_url", proxyUrl)
-            put("content_server_url", proxyUrl)
             put("resetGuest", false)
         }.toString(2)
     }
@@ -107,9 +154,16 @@ object LocalConfigManager {
 
     fun installLocalConfig(context: Context): InstallResult {
         val ctx = context.applicationContext
+        syncHostsFromPrefs(ctx)
+        if (!isEnabled(ctx)) {
+            removeLocalConfig(ctx)
+            val offMsg = "SAFE MODE (OFF — prevents ID ban; enable only for guest/test in KEYS)"
+            CaptureStore.localConfigStatus.value = offMsg
+            return InstallResult(emptyList(), emptyList(), offMsg)
+        }
+
         val jsonText = buildLocalConfigJson(HTTP_PORT)
 
-        // Always keep a reference copy inside app filesDir/captures/freefire/localconfig.json
         try {
             val refDir = File(ctx.filesDir, "captures/freefire").apply { mkdirs() }
             File(refDir, FILE_NAME).writeText(jsonText, Charsets.UTF_8)
@@ -124,7 +178,6 @@ object LocalConfigManager {
             if (!isPackageInstalled(ctx, pkg)) continue
             var ok = false
 
-            // 1. Try direct filesystem write
             val directFile = getGameConfigFile(pkg)
             try {
                 directFile.parentFile?.mkdirs()
@@ -135,7 +188,6 @@ object LocalConfigManager {
             } catch (_: Exception) {
             }
 
-            // 2. Fallback to persisted SAF DocumentTree URI
             if (!ok) {
                 val treeUri = getSavedTreeUri(ctx, pkg)
                 if (treeUri != null) {
@@ -148,7 +200,7 @@ object LocalConfigManager {
 
         val msg = when {
             installed.isNotEmpty() && failed.isEmpty() ->
-                "localconfig.json active on ${installed.joinToString(", ")}"
+                "localconfig.json active (Guest/Test) on ${installed.joinToString(", ")}"
             installed.isNotEmpty() ->
                 "localconfig.json active on ${installed.joinToString(", ")} (denied: ${failed.joinToString(", ")})"
             else ->
@@ -171,7 +223,11 @@ object LocalConfigManager {
                 deleteSafConfig(ctx, treeUri)
             }
         }
-        CaptureStore.localConfigStatus.value = "localconfig.json removed (standby)"
+        CaptureStore.localConfigStatus.value = if (isEnabled(ctx)) {
+            "localconfig.json removed (standby)"
+        } else {
+            "SAFE MODE (OFF — prevents ID ban; enable only for guest/test in KEYS)"
+        }
     }
 
     private fun findChildDocumentUri(context: Context, treeUri: Uri, targetName: String): Uri? {
