@@ -81,13 +81,16 @@ class NetTraceVpnService : VpnService() {
     private var tunOutput: FileOutputStream? = null
     private val tunWriteLock = Any()
 
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private var scope: CoroutineScope? = null
     private var selector: Selector? = null
 
-    private val captureQueue = Channel<RawPacketEvent>(
+    private fun createCaptureQueue(): Channel<RawPacketEvent> = Channel(
         capacity = 4096,
         onBufferOverflow = BufferOverflow.DROP_OLDEST
     )
+
+    @Volatile
+    private var captureQueue: Channel<RawPacketEvent> = createCaptureQueue()
 
     private data class UdpSession(
         val keyStr: String,
@@ -153,9 +156,15 @@ class NetTraceVpnService : VpnService() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_STOP) {
-            stopVpn()
+            if (running || CaptureStore.isVpnRunning) {
+                stopVpn()
+            } else {
+                stopSelf()
+            }
             return START_NOT_STICKY
         }
+        createNotificationChannel()
+        startForeground(NOTIF_ID, buildNotification())
         if (!running) {
             startVpn()
         }
@@ -168,9 +177,15 @@ class NetTraceVpnService : VpnService() {
     }
 
     private fun startVpn() {
-        createNotificationChannel()
-        startForeground(NOTIF_ID, buildNotification())
+        try {
+            startVpnInternal()
+        } catch (t: Throwable) {
+            CaptureStore.lastError.value = "VPN start error: ${t.message ?: t.javaClass.simpleName}"
+            stopVpn()
+        }
+    }
 
+    private fun startVpnInternal() {
         val builder = Builder()
             .setSession("NetTrace Free Fire Capture")
             .setMtu(VPN_MTU)
@@ -183,105 +198,136 @@ class NetTraceVpnService : VpnService() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             builder.setMetered(false)
         }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            try {
-                builder.excludeRoute(IpPrefix(InetAddress.getByName("127.0.0.0"), 8))
-            } catch (_: Exception) {
-            }
-        }
-
-        var added = 0
-        for (pkg in TARGET_PACKAGES) {
-            try {
-                builder.addAllowedApplication(pkg)
-                added++
-            } catch (_: Exception) {
-            }
-        }
-        if (added == 0) {
-            CaptureStore.lastError.value = "Free Fire (com.dts.freefireth / com.dts.freefiremax) is not installed on this device."
-            stopForeground(STOP_FOREGROUND_REMOVE)
-            stopSelf()
-            return
-        }
-        CaptureStore.lastError.value = null
-
-        tunInterface = builder.establish() ?: run {
-            stopSelf()
-            return
-        }
-
-        tunOutput = FileOutputStream(tunInterface!!.fileDescriptor)
-        selector = Selector.open()
-        running = true
-        lastTrafficMs = System.currentTimeMillis()
-        sawAnyGameTraffic = false
-        CaptureStore.setVpnRunning(true)
-        CaptureStore.startSession(applicationContext)
-        if (RootCaManager.isRootHttpsEnabled(applicationContext) &&
-            RootCaManager.isSystemCaPresentOnDevice(applicationContext)
-        ) {
-            RootTlsMitmProxy.start(
-                context = applicationContext,
-                protectFn = { sock -> protect(sock) },
-                emitFn = { ev -> captureQueue.trySend(ev) }
-            )
-        }
-
-        // 1. Background async decoder worker (strictly decoupled from forwarding hot path)
-        scope.launch(Dispatchers.Default) {
-            for (ev in captureQueue) {
-                if (!running) break
-                val decodedList = ProtocolDecoder.decodeBatch(
-                    seqProvider = { CaptureStore.nextSeq() },
-                    event = ev
-                )
-                for (decoded in decodedList) {
-                    CaptureStore.addPacket(decoded)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                try {
+                    builder.excludeRoute(IpPrefix(InetAddress.getByName("127.0.0.0"), 8))
+                } catch (_: Exception) {
                 }
             }
-        }
 
-        // 2. Non-blocking upstream NIO Selector loop (handles S2C TCP & UDP reads/connects)
-        scope.launch {
-            runSelectorLoop()
-        }
+            var added = 0
+            for (pkg in TARGET_PACKAGES) {
+                try {
+                    builder.addAllowedApplication(pkg)
+                    added++
+                } catch (_: Exception) {
+                }
+            }
+            if (added == 0) {
+                CaptureStore.lastError.value = "Free Fire (com.dts.freefireth / com.dts.freefiremax) is not installed on this device."
+                stopForeground(STOP_FOREGROUND_REMOVE)
+                stopSelf()
+                return
+            }
+            CaptureStore.lastError.value = null
 
-        // 3. Dedicated TUN reader loop (handles C2S packets immediately)
-        scope.launch {
-            runTunReaderLoop()
-        }
+            val establishedTun = try {
+                builder.establish()
+            } catch (e: Exception) {
+                CaptureStore.lastError.value = "VPN establish failed: ${e.message ?: "Permission revoked"}"
+                null
+            } ?: run {
+                stopForeground(STOP_FOREGROUND_REMOVE)
+                stopSelf()
+                return
+            }
 
-        // 4. Periodic TCP retransmit check, idle NAT cleanup & safe game-exit auto-stop
-        scope.launch {
-            var sawGameForeground = false
-            var leftGameAtMs = 0L
+            tunInterface = establishedTun
+            tunOutput = FileOutputStream(establishedTun.fileDescriptor)
+            selector = Selector.open()
 
-            while (running) {
-                delay(500)
-                val now = System.currentTimeMillis()
-                retransmitStalledS2c(now)
-                cleanupIdleSessions(now)
+            scope?.cancel()
+            val activeScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+            scope = activeScope
+            try { captureQueue.close() } catch (_: Exception) {}
+            val activeQueue = createCaptureQueue()
+            captureQueue = activeQueue
 
-                if (hasUsageStatsPermission()) {
-                    val state = queryGameForegroundState()
-                    if (state == GameFgState.IN_GAME) {
-                        sawGameForeground = true
-                        leftGameAtMs = 0L
-                    } else if (state == GameFgState.LEFT_GAME && sawGameForeground) {
-                        if (leftGameAtMs == 0L) {
-                            leftGameAtMs = now
-                        } else if (now - leftGameAtMs >= 15_000L) {
+            pendingRegistrations.clear()
+            udpSessions.values.forEach { try { it.channel.close() } catch (_: Exception) {} }
+            udpSessions.clear()
+            tcpSessions.values.forEach { try { it.channel.close() } catch (_: Exception) {} }
+            tcpSessions.clear()
+
+            running = true
+            lastTrafficMs = System.currentTimeMillis()
+            sawAnyGameTraffic = false
+            ProtocolDecoder.resetSessionHints()
+            CaptureStore.setVpnRunning(true)
+            CaptureStore.startSession(applicationContext)
+            if (RootCaManager.isRootHttpsEnabled(applicationContext) &&
+                RootCaManager.isAnyCaInstalled(applicationContext)
+            ) {
+                try {
+                    RootTlsMitmProxy.start(
+                        context = applicationContext,
+                        protectFn = { sock -> protect(sock) },
+                        emitFn = { ev -> activeQueue.trySend(ev) }
+                    )
+                } catch (_: Throwable) {
+                }
+            }
+
+            // 1. Background async decoder worker (strictly decoupled from forwarding hot path)
+            activeScope.launch(Dispatchers.Default) {
+                for (ev in activeQueue) {
+                    if (!running) break
+                    try {
+                        val decodedList = ProtocolDecoder.decodeBatch(
+                            seqProvider = { CaptureStore.nextSeq() },
+                            event = ev
+                        )
+                        for (decoded in decodedList) {
+                            CaptureStore.addPacket(decoded)
+                        }
+                    } catch (_: Throwable) {
+                    }
+                }
+            }
+
+            // 2. Non-blocking upstream NIO Selector loop (handles S2C TCP & UDP reads/connects)
+            activeScope.launch {
+                runSelectorLoop()
+            }
+
+            // 3. Dedicated TUN reader loop (handles C2S packets immediately)
+            activeScope.launch {
+                runTunReaderLoop()
+            }
+
+            // 4. Periodic TCP retransmit check, idle NAT cleanup & safe game-exit auto-stop
+            activeScope.launch {
+                var sawGameForeground = false
+                var leftGameAtMs = 0L
+
+                while (running && isActive) {
+                    delay(500)
+                    try {
+                        val now = System.currentTimeMillis()
+                        retransmitStalledS2c(now)
+                        cleanupIdleSessions(now)
+
+                        if (hasUsageStatsPermission()) {
+                            val state = queryGameForegroundState()
+                            if (state == GameFgState.IN_GAME) {
+                                sawGameForeground = true
+                                leftGameAtMs = 0L
+                            } else if (state == GameFgState.LEFT_GAME && sawGameForeground) {
+                                if (leftGameAtMs == 0L) {
+                                    leftGameAtMs = now
+                                } else if (now - leftGameAtMs >= 15_000L) {
+                                    stopVpn()
+                                    break
+                                }
+                            }
+                        } else if (sawAnyGameTraffic && tcpSessions.isEmpty() && udpSessions.isEmpty() && (now - lastTrafficMs >= 60_000L)) {
                             stopVpn()
                             break
                         }
+                    } catch (_: Throwable) {
                     }
-                } else if (sawAnyGameTraffic && tcpSessions.isEmpty() && udpSessions.isEmpty() && (now - lastTrafficMs >= 60_000L)) {
-                    stopVpn()
-                    break
                 }
             }
-        }
     }
 
     private fun runTunReaderLoop() {
@@ -292,16 +338,19 @@ class NetTraceVpnService : VpnService() {
         while (running) {
             val len = try {
                 input.read(buffer)
-            } catch (_: Exception) {
+            } catch (_: Throwable) {
                 break
             }
             if (len <= 0) continue
 
-            val parsed = IpPacketCodec.parse(buffer, len) ?: continue
-            if (parsed.protocol == IpPacketCodec.PROTO_UDP) {
-                handleC2SUdp(buffer, len, parsed)
-            } else if (parsed.protocol == IpPacketCodec.PROTO_TCP) {
-                handleC2STcp(buffer, len, parsed)
+            try {
+                val parsed = IpPacketCodec.parse(buffer, len) ?: continue
+                if (parsed.protocol == IpPacketCodec.PROTO_UDP) {
+                    handleC2SUdp(buffer, len, parsed)
+                } else if (parsed.protocol == IpPacketCodec.PROTO_TCP) {
+                    handleC2STcp(buffer, len, parsed)
+                }
+            } catch (_: Throwable) {
             }
         }
     }
@@ -704,12 +753,15 @@ class NetTraceVpnService : VpnService() {
         while (running) {
             while (true) {
                 val task = pendingRegistrations.poll() ?: break
-                task()
+                try {
+                    task()
+                } catch (_: Throwable) {
+                }
             }
 
             val ready = try {
                 sel.select(50)
-            } catch (_: Exception) {
+            } catch (_: Throwable) {
                 break
             }
             if (ready <= 0) continue
@@ -718,9 +770,10 @@ class NetTraceVpnService : VpnService() {
             while (iter.hasNext()) {
                 val key = iter.next()
                 iter.remove()
-                if (!key.isValid) continue
+                try {
+                    if (!key.isValid) continue
 
-                when (val att = key.attachment()) {
+                    when (val att = key.attachment()) {
                     is UdpSession -> {
                         if (key.isReadable) {
                             readBuf.clear()
@@ -901,6 +954,9 @@ class NetTraceVpnService : VpnService() {
                             }
                         }
                     }
+                    }
+                } catch (_: Throwable) {
+                    try { key.cancel() } catch (_: Throwable) {}
                 }
             }
         }
@@ -1062,16 +1118,19 @@ class NetTraceVpnService : VpnService() {
         if (!running && !CaptureStore.isVpnRunning) return
         running = false
         CaptureStore.setVpnRunning(false)
-        RootTlsMitmProxy.stop()
+        try { RootTlsMitmProxy.stop() } catch (_: Throwable) {}
         try { tunInterface?.close() } catch (_: Exception) {}
         try { selector?.close() } catch (_: Exception) {}
-        udpSessions.values.forEach { closeUdpSession(it) }
-        tcpSessions.values.forEach { closeTcpSession(it) }
+        udpSessions.values.toList().forEach { closeUdpSession(it) }
+        tcpSessions.values.toList().forEach { closeTcpSession(it) }
         tunInterface = null
         tunOutput = null
+        selector = null
+        pendingRegistrations.clear()
         try { captureQueue.close() } catch (_: Exception) {}
-        CaptureStore.stopSession()
-        scope.cancel()
+        try { CaptureStore.stopSession() } catch (_: Throwable) {}
+        scope?.cancel()
+        scope = null
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
     }

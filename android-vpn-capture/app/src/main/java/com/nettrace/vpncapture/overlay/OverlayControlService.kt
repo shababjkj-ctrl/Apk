@@ -224,22 +224,23 @@ class OverlayControlService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (intent?.action == ACTION_HIDE) {
-            stopSelf()
-            return START_NOT_STICKY
-        }
-        if (!Settings.canDrawOverlays(this)) {
-            stopSelf()
-            return START_NOT_STICKY
-        }
-
         createNotificationChannel()
-        startForeground(NOTIF_ID, buildNotification())
+        try {
+            startForeground(NOTIF_ID, buildNotification())
+        } catch (_: Exception) {
+        }
+        if (intent?.action == ACTION_HIDE || !Settings.canDrawOverlays(this)) {
+            stopForeground(STOP_FOREGROUND_REMOVE)
+            stopSelf()
+            return START_NOT_STICKY
+        }
 
         if (overlayView == null) {
             createOverlayBubble()
-            CaptureStore.isOverlayRunning.value = true
-            observeState()
+            if (overlayView != null) {
+                CaptureStore.isOverlayRunning.value = true
+                observeState()
+            }
         }
         return START_NOT_STICKY
     }
@@ -454,10 +455,17 @@ class OverlayControlService : Service() {
         tabHttp?.setOnClickListener { setFilter(OvFilter.HTTP) }
         tabDec?.setOnClickListener { setFilter(OvFilter.DECODED) }
 
-        overlayView = view
-        layoutParams = params
-        windowManager?.addView(view, params)
-        refreshUi(CaptureStore.stats.value, CaptureStore.liveRate.value)
+        try {
+            windowManager?.addView(view, params)
+            overlayView = view
+            layoutParams = params
+            refreshUi(CaptureStore.stats.value, CaptureStore.liveRate.value)
+        } catch (_: Exception) {
+            overlayView = null
+            layoutParams = null
+            stopForeground(STOP_FOREGROUND_REMOVE)
+            stopSelf()
+        }
     }
 
     private fun quickTagSelected(label: String) {

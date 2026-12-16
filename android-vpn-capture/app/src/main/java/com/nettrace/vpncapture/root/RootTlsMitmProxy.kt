@@ -18,7 +18,9 @@ import java.nio.ByteBuffer
 import java.util.Collections
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ExecutorService
-import java.util.concurrent.Executors
+import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.ThreadPoolExecutor
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import javax.net.ssl.SNIHostName
 import javax.net.ssl.SSLEngine
@@ -96,7 +98,15 @@ object RootTlsMitmProxy {
             appContext = ctx
             protectSocketFn = protectFn
             emitEventFn = emitFn
-            workers = Executors.newCachedThreadPool()
+            workers = ThreadPoolExecutor(
+                4,
+                28,
+                30L,
+                TimeUnit.SECONDS,
+                LinkedBlockingQueue(128)
+            ).apply {
+                allowCoreThreadTimeOut(true)
+            }
             running.set(true)
             CaptureStore.isRootActive.value = true
 
@@ -107,12 +117,21 @@ object RootTlsMitmProxy {
                     } catch (_: Exception) {
                         break
                     }
-                    workers?.submit {
-                        try {
-                            handleClient(client)
-                        } catch (_: Exception) {
+                    try {
+                        val exec = workers
+                        if (exec == null || exec.isShutdown || !running.get()) {
                             try { client.close() } catch (_: Exception) {}
+                            continue
                         }
+                        exec.submit {
+                            try {
+                                handleClient(client)
+                            } catch (_: Throwable) {
+                                try { client.close() } catch (_: Exception) {}
+                            }
+                        }
+                    } catch (_: Throwable) {
+                        try { client.close() } catch (_: Exception) {}
                     }
                 }
             }, "NetTrace-RootMITM").apply {
@@ -510,9 +529,9 @@ object RootTlsMitmProxy {
         private val output: OutputStream,
         initialBytes: ByteArray
     ) {
-        private val netInBuf = ByteBuffer.allocate(maxOf(engine.session.packetBufferSize, 32 * 1024))
-        private val netOutBuf = ByteBuffer.allocate(maxOf(engine.session.packetBufferSize, 32 * 1024))
-        private val appInBuf = ByteBuffer.allocate(maxOf(engine.session.applicationBufferSize, 32 * 1024))
+        private var netInBuf = ByteBuffer.allocate(maxOf(engine.session.packetBufferSize, 32 * 1024))
+        private var netOutBuf = ByteBuffer.allocate(maxOf(engine.session.packetBufferSize, 32 * 1024))
+        private var appInBuf = ByteBuffer.allocate(maxOf(engine.session.applicationBufferSize, 32 * 1024))
         private val tmpRead = ByteArray(16 * 1024)
         private val writeLock = Any()
 
@@ -619,16 +638,32 @@ object RootTlsMitmProxy {
             if (data.isEmpty()) return
             synchronized(writeLock) {
                 val src = ByteBuffer.wrap(data)
+                var emptyWrapRetries = 0
                 while (src.hasRemaining()) {
                     netOutBuf.clear()
                     val res = engine.wrap(src, netOutBuf)
+                    when (res.status) {
+                        SSLEngineResult.Status.BUFFER_OVERFLOW -> {
+                            val newCap = maxOf(netOutBuf.capacity() * 2, engine.session.packetBufferSize + 4096)
+                            if (newCap > 512 * 1024) {
+                                throw SSLException("TLS wrap buffer overflow exceeded limit")
+                            }
+                            netOutBuf = ByteBuffer.allocate(newCap)
+                            continue
+                        }
+                        SSLEngineResult.Status.CLOSED -> break
+                        else -> Unit
+                    }
                     netOutBuf.flip()
                     if (netOutBuf.hasRemaining()) {
                         val arr = ByteArray(netOutBuf.remaining())
                         netOutBuf.get(arr)
                         output.write(arr)
+                        emptyWrapRetries = 0
+                    } else if (res.bytesConsumed() == 0) {
+                        emptyWrapRetries++
+                        if (emptyWrapRetries > 8) break
                     }
-                    if (res.status == SSLEngineResult.Status.CLOSED) break
                 }
                 output.flush()
             }

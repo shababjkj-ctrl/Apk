@@ -27,7 +27,11 @@ import java.util.Locale
 import java.util.concurrent.atomic.AtomicLong
 
 object CaptureStore {
-    private const val MAX_MEMORY_PACKETS = 5000
+    private const val MAX_MEMORY_PACKETS = 2500
+    private const val MAX_RAW_JSON = 1200
+    private const val MAX_DECODED_JSON = 1200
+    private const val MAX_HTTP_JSON = 400
+    private const val MAX_LOAD_FILE_BYTES = 4L * 1024L * 1024L
     private val seqGen = AtomicLong(0)
     private val lock = Any()
     private val packets = ArrayDeque<DecodedPacket>(MAX_MEMORY_PACKETS)
@@ -160,23 +164,34 @@ object CaptureStore {
             val dir = File(ctx.filesDir, "captures/freefire").apply { mkdirs() }
             captureDir = dir
 
-            // Load existing single-file captures (append mode, zero duplicate folders)
-            val sanitizedAny = loadArrayInto(File(dir, "Udp_PaCkets.json"), udpRawJson, sanitizeLegacy = true) or
-                loadArrayInto(File(dir, "Tcp_PaCket.json"), tcpRawJson, sanitizeLegacy = true) or
-                loadArrayInto(File(dir, "Udp_DeCoded_DaTa.json"), udpDecodedJson, sanitizeLegacy = true) or
-                loadArrayInto(File(dir, "Tcp_DeCoded_DaTa.json"), tcpDecodedJson, sanitizeLegacy = true) or
-                loadArrayInto(File(dir, "Https.json"), httpJson, sanitizeLegacy = true)
-            loadArrayInto(File(dir, "UdpxKey.json"), udpKeysJson, sanitizeLegacy = false)
-            loadArrayInto(File(dir, "session_keys.json"), sessionKeysJson, sanitizeLegacy = false)
+            // Load existing single-file captures with strict caps to prevent startup OOM/ANR
+            val sanitizedAny = loadArrayInto(File(dir, "Udp_PaCkets.json"), udpRawJson, sanitizeLegacy = true, maxItems = MAX_RAW_JSON) or
+                loadArrayInto(File(dir, "Tcp_PaCket.json"), tcpRawJson, sanitizeLegacy = true, maxItems = MAX_RAW_JSON) or
+                loadArrayInto(File(dir, "Udp_DeCoded_DaTa.json"), udpDecodedJson, sanitizeLegacy = true, maxItems = MAX_DECODED_JSON) or
+                loadArrayInto(File(dir, "Tcp_DeCoded_DaTa.json"), tcpDecodedJson, sanitizeLegacy = true, maxItems = MAX_DECODED_JSON) or
+                loadArrayInto(File(dir, "Https.json"), httpJson, sanitizeLegacy = true, maxItems = MAX_HTTP_JSON)
+            loadArrayInto(File(dir, "UdpxKey.json"), udpKeysJson, sanitizeLegacy = false, maxItems = 200)
+            loadArrayInto(File(dir, "session_keys.json"), sessionKeysJson, sanitizeLegacy = false, maxItems = 200)
+
+            val maxLoadedSeq = maxOf(
+                maxSeqInJsonArray(udpRawJson),
+                maxSeqInJsonArray(tcpRawJson),
+                maxSeqInJsonArray(udpDecodedJson),
+                maxSeqInJsonArray(tcpDecodedJson),
+                maxSeqInJsonArray(httpJson)
+            )
+            if (maxLoadedSeq > seqGen.get()) {
+                seqGen.set(maxLoadedSeq)
+            }
 
             // Ensure all 8 fixed files exist on disk from the start
-            ensureFileExists(File(dir, "Udp_PaCkets.json"), udpRawJson.toString(2))
-            ensureFileExists(File(dir, "Tcp_PaCket.json"), tcpRawJson.toString(2))
-            ensureFileExists(File(dir, "Udp_DeCoded_DaTa.json"), udpDecodedJson.toString(2))
-            ensureFileExists(File(dir, "Tcp_DeCoded_DaTa.json"), tcpDecodedJson.toString(2))
-            ensureFileExists(File(dir, "Https.json"), httpJson.toString(2))
-            ensureFileExists(File(dir, "UdpxKey.json"), udpKeysJson.toString(2))
-            ensureFileExists(File(dir, "session_keys.json"), sessionKeysJson.toString(2))
+            ensureFileExists(File(dir, "Udp_PaCkets.json"), serializeJsonArray(udpRawJson))
+            ensureFileExists(File(dir, "Tcp_PaCket.json"), serializeJsonArray(tcpRawJson))
+            ensureFileExists(File(dir, "Udp_DeCoded_DaTa.json"), serializeJsonArray(udpDecodedJson))
+            ensureFileExists(File(dir, "Tcp_DeCoded_DaTa.json"), serializeJsonArray(tcpDecodedJson))
+            ensureFileExists(File(dir, "Https.json"), serializeJsonArray(httpJson))
+            ensureFileExists(File(dir, "UdpxKey.json"), serializeJsonArray(udpKeysJson))
+            ensureFileExists(File(dir, "session_keys.json"), serializeJsonArray(sessionKeysJson))
 
             // Load saved custom CMD -> Action labels and purge any stale SKILL pins on non-skill CMDs
             val prefs = ctx.getSharedPreferences(PREF_CMD_LABELS, Context.MODE_PRIVATE)
@@ -318,14 +333,20 @@ object CaptureStore {
             launch {
                 while (isActive) {
                     delay(1200)
-                    flushToDisk()
+                    try {
+                        flushToDisk()
+                    } catch (_: Throwable) {
+                    }
                 }
             }
         }
     }
 
     fun stopSession() {
-        flushToDisk()
+        try {
+            flushToDisk()
+        } catch (_: Throwable) {
+        }
         ioScope?.cancel()
         ioScope = null
     }
@@ -534,32 +555,48 @@ object CaptureStore {
     }
 
     fun addPacket(pkt: DecodedPacket) {
-        val rawObj = packetToJson(pkt, includeDecoded = false)
-        val decObj = if (pkt.decoded) packetToJson(pkt, includeDecoded = true) else null
+        val rawObj = try {
+            packetToJson(pkt, includeDecoded = false)
+        } catch (_: Throwable) {
+            return
+        }
+        val decObj = if (pkt.decoded) {
+            try {
+                packetToJson(pkt, includeDecoded = true)
+            } catch (_: Throwable) {
+                null
+            }
+        } else null
         val nowMs = System.currentTimeMillis()
         val isUdp = pkt.protocol == ProtocolType.UDP
         val isC2s = pkt.direction == Direction.C2S
 
         synchronized(lock) {
-            if (packets.size >= MAX_MEMORY_PACKETS) {
-                packets.removeLast()
-            }
-            packets.addFirst(pkt)
+            try {
+                while (packets.size >= MAX_MEMORY_PACKETS) {
+                    packets.removeLast()
+                }
+                packets.addFirst(pkt)
 
-            when (pkt.protocol) {
-                ProtocolType.TCP -> {
-                    tcpRawJson.put(rawObj)
-                    if (decObj != null) tcpDecodedJson.put(decObj)
+                when (pkt.protocol) {
+                    ProtocolType.TCP -> {
+                        appendBoundedJsonLocked(tcpRawJson, rawObj, MAX_RAW_JSON)
+                        if (decObj != null) appendBoundedJsonLocked(tcpDecodedJson, decObj, MAX_DECODED_JSON)
+                    }
+                    ProtocolType.UDP -> {
+                        appendBoundedJsonLocked(udpRawJson, rawObj, MAX_RAW_JSON)
+                        if (decObj != null) appendBoundedJsonLocked(udpDecodedJson, decObj, MAX_DECODED_JSON)
+                    }
+                    ProtocolType.HTTP -> {
+                        appendBoundedJsonLocked(httpJson, decObj ?: rawObj, MAX_HTTP_JSON)
+                    }
                 }
-                ProtocolType.UDP -> {
-                    udpRawJson.put(rawObj)
-                    if (decObj != null) udpDecodedJson.put(decObj)
-                }
-                ProtocolType.HTTP -> {
-                    httpJson.put(decObj ?: rawObj)
-                }
+                dirty = true
+            } catch (_: OutOfMemoryError) {
+                trimArraysForLowMemoryLocked()
+                dirty = true
+            } catch (_: Throwable) {
             }
-            dirty = true
 
             val cutoff = nowMs - 1000L
             recentPulseWindow.addLast(nowMs)
@@ -627,7 +664,6 @@ object CaptureStore {
             clearJsonArray(sessionKeysJson)
             recentPulseWindow.clear()
             recentBytesWindow.clear()
-            seqGen.set(0)
             tlsFlowCount.value = 0L
             sessionKeyCount.value = 0
             udpKeyCount.value = 0
@@ -651,28 +687,36 @@ object CaptureStore {
         val sessKeyText: String
         val categoriesText: String
 
-        synchronized(lock) {
-            dir = captureDir ?: return
-            if (!dirty) return
-            dirty = false
-            udpRawText = udpRawJson.toString(2)
-            tcpRawText = tcpRawJson.toString(2)
-            udpDecText = udpDecodedJson.toString(2)
-            tcpDecText = tcpDecodedJson.toString(2)
-            httpText = httpJson.toString(2)
-            udpKeyText = udpKeysJson.toString(2)
-            sessKeyText = sessionKeysJson.toString(2)
-            categoriesText = buildCategoriesJsonLocked()
-        }
+        try {
+            synchronized(lock) {
+                dir = captureDir ?: return
+                if (!dirty) return
+                dirty = false
+                udpRawText = serializeJsonArray(udpRawJson)
+                tcpRawText = serializeJsonArray(tcpRawJson)
+                udpDecText = serializeJsonArray(udpDecodedJson)
+                tcpDecText = serializeJsonArray(tcpDecodedJson)
+                httpText = serializeJsonArray(httpJson)
+                udpKeyText = serializeJsonArray(udpKeysJson)
+                sessKeyText = serializeJsonArray(sessionKeysJson)
+                categoriesText = buildCategoriesJsonLocked()
+            }
 
-        writeAtomicText(File(dir, "Udp_PaCkets.json"), udpRawText)
-        writeAtomicText(File(dir, "Tcp_PaCket.json"), tcpRawText)
-        writeAtomicText(File(dir, "Udp_DeCoded_DaTa.json"), udpDecText)
-        writeAtomicText(File(dir, "Tcp_DeCoded_DaTa.json"), tcpDecText)
-        writeAtomicText(File(dir, "Https.json"), httpText)
-        writeAtomicText(File(dir, "Packet_Categories.json"), categoriesText)
-        writeAtomicText(File(dir, "UdpxKey.json"), udpKeyText)
-        writeAtomicText(File(dir, "session_keys.json"), sessKeyText)
+            writeAtomicText(File(dir, "Udp_PaCkets.json"), udpRawText)
+            writeAtomicText(File(dir, "Tcp_PaCket.json"), tcpRawText)
+            writeAtomicText(File(dir, "Udp_DeCoded_DaTa.json"), udpDecText)
+            writeAtomicText(File(dir, "Tcp_DeCoded_DaTa.json"), tcpDecText)
+            writeAtomicText(File(dir, "Https.json"), httpText)
+            writeAtomicText(File(dir, "Packet_Categories.json"), categoriesText)
+            writeAtomicText(File(dir, "UdpxKey.json"), udpKeyText)
+            writeAtomicText(File(dir, "session_keys.json"), sessKeyText)
+        } catch (_: OutOfMemoryError) {
+            synchronized(lock) {
+                trimArraysForLowMemoryLocked()
+                dirty = true
+            }
+        } catch (_: Throwable) {
+        }
     }
 
     fun getCaptureFiles(context: Context): List<CaptureFileEntry> {
@@ -894,12 +938,58 @@ object CaptureStore {
         }
     }
 
-    private fun loadArrayInto(file: File, target: JSONArray, sanitizeLegacy: Boolean): Boolean {
+    private fun appendBoundedJsonLocked(arr: JSONArray, obj: JSONObject, maxSize: Int) {
+        while (arr.length() >= maxSize && arr.length() > 0) {
+            arr.remove(0)
+        }
+        arr.put(obj)
+    }
+
+    private fun trimJsonArrayTo(arr: JSONArray, keepNewest: Int) {
+        while (arr.length() > keepNewest && arr.length() > 0) {
+            arr.remove(0)
+        }
+    }
+
+    private fun trimArraysForLowMemoryLocked() {
+        while (packets.size > 500) {
+            packets.removeLast()
+        }
+        trimJsonArrayTo(udpRawJson, 300)
+        trimJsonArrayTo(tcpRawJson, 300)
+        trimJsonArrayTo(udpDecodedJson, 300)
+        trimJsonArrayTo(tcpDecodedJson, 300)
+        trimJsonArrayTo(httpJson, 150)
+    }
+
+    private fun serializeJsonArray(arr: JSONArray): String {
+        return if (arr.length() <= 150) arr.toString(2) else arr.toString()
+    }
+
+    private fun maxSeqInJsonArray(arr: JSONArray): Long {
+        var maxSeq = 0L
+        for (i in 0 until arr.length()) {
+            val s = arr.optJSONObject(i)?.optLong("seq", 0L) ?: 0L
+            if (s > maxSeq) maxSeq = s
+        }
+        return maxSeq
+    }
+
+    private fun loadArrayInto(file: File, target: JSONArray, sanitizeLegacy: Boolean, maxItems: Int): Boolean {
         if (!file.exists()) return false
+        if (file.length() > MAX_LOAD_FILE_BYTES) {
+            try {
+                writeAtomicText(file, "[]")
+            } catch (_: Throwable) {
+            }
+            return true
+        }
         var changed = false
         try {
             val arr = JSONArray(file.readText())
-            for (i in 0 until arr.length()) {
+            val startIdx = (arr.length() - maxItems).coerceAtLeast(0)
+            if (startIdx > 0) changed = true
+            for (i in startIdx until arr.length()) {
                 val item = arr.get(i)
                 if (sanitizeLegacy && item is JSONObject) {
                     val cmdNum = item.optJSONObject("udp_header")?.optInt("cmd", -1)?.takeIf { it >= 0 }
@@ -939,7 +1029,10 @@ object CaptureStore {
                 }
                 target.put(item)
             }
-        } catch (_: Exception) {
+        } catch (_: OutOfMemoryError) {
+            clearJsonArray(target)
+            changed = true
+        } catch (_: Throwable) {
         }
         return changed
     }
@@ -1049,7 +1142,8 @@ object CaptureStore {
                 for ((k, arr) in buckets) put(k, arr)
             })
         }
-        return root.toString(2)
+        val totalItems = udpRawJson.length() + tcpRawJson.length() + httpJson.length()
+        return if (totalItems <= 150) root.toString(2) else root.toString()
     }
 
     private fun clearJsonArray(arr: JSONArray) {

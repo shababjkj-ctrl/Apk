@@ -93,6 +93,8 @@ class MainActivity : AppCompatActivity() {
         getSharedPreferences("nettrace_updater", Context.MODE_PRIVATE)
     }
 
+    private fun isUiAlive(): Boolean = !isFinishing && !isDestroyed
+
     private companion object {
         const val ACTION_APK_INSTALL_STATUS = "com.nettrace.vpncapture.ACTION_APK_INSTALL_STATUS"
     }
@@ -613,7 +615,11 @@ class MainActivity : AppCompatActivity() {
         val intent = Intent(this, OverlayControlService::class.java).apply {
             action = OverlayControlService.ACTION_SHOW
         }
-        ContextCompat.startForegroundService(this, intent)
+        try {
+            ContextCompat.startForegroundService(this, intent)
+        } catch (e: Exception) {
+            Toast.makeText(this, "Could not start HUD: ${e.message ?: "Restricted"}", Toast.LENGTH_SHORT).show()
+        }
     }
 
     private fun updateOverlayButtonUi() {
@@ -629,27 +635,39 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun updateRootButtonUi() {
-        val caPresent = try {
+        val sysCa = try {
             RootCaManager.isSystemCaPresentOnDevice(this)
         } catch (_: Exception) {
             false
         }
+        val userCa = try {
+            !sysCa && RootCaManager.isUserCaInstalled(this)
+        } catch (_: Exception) {
+            false
+        }
+        val anyCa = sysCa || userCa
         val mitmActive = CaptureStore.isRootActive.value
         val enabled = RootCaManager.isRootHttpsEnabled(this)
         when {
             mitmActive -> {
                 val count = CaptureStore.mitmDecryptCount.value
-                binding.btnRootSetup.text = if (count > 0) "ROOT TLS:$count" else "ROOT ON ●"
+                val prefix = if (sysCa) "ROOT" else "MITM"
+                binding.btnRootSetup.text = if (count > 0) "$prefix TLS:$count" else "$prefix ON ●"
                 binding.btnRootSetup.setTextColor(Color.parseColor("#34D399"))
                 binding.btnRootSetup.setBackgroundResource(R.drawable.bg_tab_selected)
             }
-            caPresent && enabled -> {
+            sysCa && enabled -> {
                 binding.btnRootSetup.text = "ROOT CA ●"
                 binding.btnRootSetup.setTextColor(Color.parseColor("#34D399"))
                 binding.btnRootSetup.setBackgroundResource(R.drawable.bg_tab_selected)
             }
-            caPresent -> {
-                binding.btnRootSetup.text = "ROOT OFF"
+            userCa && enabled -> {
+                binding.btnRootSetup.text = "USER CA ●"
+                binding.btnRootSetup.setTextColor(Color.parseColor("#22D3EE"))
+                binding.btnRootSetup.setBackgroundResource(R.drawable.bg_tab_selected)
+            }
+            anyCa -> {
+                binding.btnRootSetup.text = if (sysCa) "ROOT OFF" else "USER OFF"
                 binding.btnRootSetup.setTextColor(Color.parseColor("#FBBF24"))
                 binding.btnRootSetup.setBackgroundResource(R.drawable.bg_cyber_outline)
             }
@@ -687,12 +705,14 @@ class MainActivity : AppCompatActivity() {
                 val st = withContext(Dispatchers.IO) {
                     RootCaManager.inspectRootStatus(this@MainActivity)
                 }
+                if (!isUiAlive()) return@launch
                 val mitmCount = CaptureStore.mitmDecryptCount.value
                 val pinned = RootTlsMitmProxy.getPinnedBypassList()
                 tvStatus.text = buildString {
-                    appendLine("Root Shell (su): ${if (st.hasRoot) "GRANTED (${st.suDetail})" else "NOT DETECTED"}")
+                    appendLine("Root Shell (su): ${if (st.hasRoot) "GRANTED (${st.suDetail})" else "NOT DETECTED (Non-Root mode)"}")
                     appendLine("CA Filename    : ${st.caHashFile}")
                     appendLine("/system CA     : ${if (st.systemCaInstalled) "INSTALLED" else "Not installed"}")
+                    appendLine("User CA Store  : ${if (st.userCaInstalled) "INSTALLED (Non-Root)" else "Not installed"}")
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
                         appendLine("Conscrypt APEX : ${if (st.apexCaInstalled) "MOUNTED (Android 14+)" else "Not mounted"}")
                     }
@@ -801,10 +821,45 @@ class MainActivity : AppCompatActivity() {
         row2.addView(btnClearPinned, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         root.addView(row2)
 
+        val btnInstallUserCa = makeActionBtn("INSTALL USER CA (NON-ROOT)", "#60A5FA") {
+            lifecycleScope.launch {
+                val savedPath = withContext(Dispatchers.IO) {
+                    RootCaManager.exportCaToDownloads(this@MainActivity)
+                }
+                RootCaManager.setRootHttpsEnabled(this@MainActivity, true)
+                swRootHttps.isChecked = true
+                try {
+                    startActivity(RootCaManager.buildUserCaInstallIntent(this@MainActivity))
+                    Toast.makeText(
+                        this@MainActivity,
+                        if (savedPath != null) "Select CA certificate (${savedPath})" else "Confirm User CA install",
+                        Toast.LENGTH_LONG
+                    ).show()
+                } catch (_: Exception) {
+                    try {
+                        startActivity(Intent(Settings.ACTION_SECURITY_SETTINGS))
+                    } catch (_: Exception) {
+                    }
+                    Toast.makeText(
+                        this@MainActivity,
+                        if (savedPath != null) "Open Security > Install CA Certificate > select $savedPath" else "Open Security Settings to install CA",
+                        Toast.LENGTH_LONG
+                    ).show()
+                }
+                refreshStatusAsync()
+            }
+        }
+        val row3 = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(0, (2 * dp).toInt(), 0, (4 * dp).toInt())
+            addView(btnInstallUserCa, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        }
+        root.addView(row3)
+
         val scroll = ScrollView(this).apply { addView(root) }
 
         AlertDialog.Builder(this)
-            .setTitle("Root Edition · System CA & HTTPS")
+            .setTitle("CA & HTTPS · Root + Non-Root")
             .setView(scroll)
             .setPositiveButton("Save Settings") { _, _ ->
                 RootCaManager.setRootHttpsEnabled(this, swRootHttps.isChecked)
@@ -857,16 +912,23 @@ class MainActivity : AppCompatActivity() {
             action = NetTraceVpnService.ACTION_START
             putExtra(NetTraceVpnService.EXTRA_FREEFIRE_ONLY, true)
         }
-        ContextCompat.startForegroundService(this, intent)
-        binding.btnToggleVpn.postDelayed({ updateToggleUi() }, 250)
+        try {
+            ContextCompat.startForegroundService(this, intent)
+        } catch (e: Exception) {
+            Toast.makeText(this, "VPN start blocked: ${e.message ?: "Try again"}", Toast.LENGTH_SHORT).show()
+        }
+        binding.btnToggleVpn.postDelayed({ if (isUiAlive()) updateToggleUi() }, 250)
     }
 
     private fun stopVpnService() {
         val intent = Intent(this, NetTraceVpnService::class.java).apply {
             action = NetTraceVpnService.ACTION_STOP
         }
-        startService(intent)
-        binding.btnToggleVpn.postDelayed({ updateToggleUi() }, 250)
+        try {
+            startService(intent)
+        } catch (_: Exception) {
+        }
+        binding.btnToggleVpn.postDelayed({ if (isUiAlive()) updateToggleUi() }, 250)
     }
 
     private fun updateToggleUi() {
@@ -1205,61 +1267,77 @@ class MainActivity : AppCompatActivity() {
             val entries = withContext(Dispatchers.IO) {
                 CaptureStore.getCaptureFiles(this@MainActivity)
             }
+            if (!isUiAlive()) return@launch
             val labels = entries.map { e ->
                 val kb = e.file.length() / 1024.0
                 "${e.label} (${e.fileName}) · ${e.itemCount} items · %.1f KB".format(kb)
             }.toTypedArray()
 
-            AlertDialog.Builder(this@MainActivity)
-                .setTitle("Captured Files (Tap File to Download / Delete)")
-                .setItems(labels) { _, idx ->
-                    val chosen = entries[idx]
-                    showSingleFileActionDialog(chosen)
-                }
-                .setPositiveButton("Download All (${entries.size})") { _, _ ->
-                    requestDownloadAll()
-                }
-                .setNeutralButton("Delete All") { _, _ ->
-                    lifecycleScope.launch {
-                        val count = withContext(Dispatchers.IO) {
-                            CaptureStore.deleteAllCaptureFiles(this@MainActivity)
-                        }
-                        ProtocolDecoder.resetSessionHints()
-                        pendingFeedUpdate = null
-                        Toast.makeText(this@MainActivity, "Deleted $count capture files", Toast.LENGTH_SHORT).show()
+            try {
+                AlertDialog.Builder(this@MainActivity)
+                    .setTitle("Captured Files (Tap File to Download / Delete)")
+                    .setItems(labels) { _, idx ->
+                        val chosen = entries[idx]
+                        showSingleFileActionDialog(chosen)
                     }
-                }
-                .setNegativeButton("Close", null)
-                .show()
+                    .setPositiveButton("Download All (${entries.size})") { _, _ ->
+                        requestDownloadAll()
+                    }
+                    .setNeutralButton("Delete All") { _, _ ->
+                        lifecycleScope.launch {
+                            val count = withContext(Dispatchers.IO) {
+                                CaptureStore.deleteAllCaptureFiles(this@MainActivity)
+                            }
+                            ProtocolDecoder.resetSessionHints()
+                            pendingFeedUpdate = null
+                            if (isUiAlive()) {
+                                Toast.makeText(this@MainActivity, "Deleted $count capture files", Toast.LENGTH_SHORT).show()
+                            }
+                        }
+                    }
+                    .setNegativeButton("Close", null)
+                    .show()
+            } catch (_: Exception) {
+            }
         }
     }
 
     private fun showSingleFileActionDialog(entry: CaptureStore.CaptureFileEntry) {
-        AlertDialog.Builder(this)
-            .setTitle(entry.fileName)
-            .setMessage("${entry.label}\nEntries: ${entry.itemCount}\nSize: ${entry.file.length()} bytes")
-            .setPositiveButton("Download") { _, _ ->
-                requestDownloadSingle(entry.file)
-            }
-            .setNeutralButton("Share") { _, _ ->
-                val uri = FileProvider.getUriForFile(this, "${packageName}.fileprovider", entry.file)
-                val i = Intent(Intent.ACTION_SEND).apply {
-                    type = "application/json"
-                    putExtra(Intent.EXTRA_STREAM, uri)
-                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        if (!isUiAlive()) return
+        try {
+            AlertDialog.Builder(this)
+                .setTitle(entry.fileName)
+                .setMessage("${entry.label}\nEntries: ${entry.itemCount}\nSize: ${entry.file.length()} bytes")
+                .setPositiveButton("Download") { _, _ ->
+                    requestDownloadSingle(entry.file)
                 }
-                startActivity(Intent.createChooser(i, "Share ${entry.fileName}"))
-            }
-            .setNegativeButton("Delete") { _, _ ->
-                lifecycleScope.launch {
-                    withContext(Dispatchers.IO) {
-                        CaptureStore.deleteSingleCaptureFile(this@MainActivity, entry.fileName)
+                .setNeutralButton("Share") { _, _ ->
+                    try {
+                        val uri = FileProvider.getUriForFile(this, "${packageName}.fileprovider", entry.file)
+                        val i = Intent(Intent.ACTION_SEND).apply {
+                            type = "application/json"
+                            putExtra(Intent.EXTRA_STREAM, uri)
+                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                        }
+                        startActivity(Intent.createChooser(i, "Share ${entry.fileName}"))
+                    } catch (e: Exception) {
+                        Toast.makeText(this, "Could not share file: ${e.message}", Toast.LENGTH_SHORT).show()
                     }
-                    Toast.makeText(this@MainActivity, "Deleted ${entry.fileName}", Toast.LENGTH_SHORT).show()
-                    showCaptureFilesDialog()
                 }
-            }
-            .show()
+                .setNegativeButton("Delete") { _, _ ->
+                    lifecycleScope.launch {
+                        withContext(Dispatchers.IO) {
+                            CaptureStore.deleteSingleCaptureFile(this@MainActivity, entry.fileName)
+                        }
+                        if (isUiAlive()) {
+                            Toast.makeText(this@MainActivity, "Deleted ${entry.fileName}", Toast.LENGTH_SHORT).show()
+                            showCaptureFilesDialog()
+                        }
+                    }
+                }
+                .show()
+        } catch (_: Exception) {
+        }
     }
 
     private fun cleanupOldUpdateFilesOnLaunch() {
@@ -1404,8 +1482,11 @@ class MainActivity : AppCompatActivity() {
             val result = withContext(Dispatchers.IO) {
                 fetchLatestGithubRelease(repo)
             }
-            if (!checkingDialog.isShowing) return@launch
-            checkingDialog.dismiss()
+            if (!isUiAlive()) return@launch
+            try {
+                if (checkingDialog.isShowing) checkingDialog.dismiss()
+            } catch (_: Exception) {
+            }
 
             result.onSuccess { rel ->
                 val isNewer = rel.remoteBuild > BuildConfig.VERSION_CODE
@@ -1414,37 +1495,43 @@ class MainActivity : AppCompatActivity() {
                     rel.remoteBuild == 0 -> "Latest NetTrace-VPN.apk found on GitHub!"
                     else -> "You are already on the latest version (or reinstall anyway)."
                 }
-                AlertDialog.Builder(this@MainActivity)
-                    .setTitle(rel.title)
-                    .setMessage(
-                        "$statusLine\n\n" +
-                            "Installed: v${BuildConfig.VERSION_NAME} (#${BuildConfig.VERSION_CODE})\n" +
-                            "GitHub: ${rel.title} (${rel.sizeMb})\n\n" +
-                            "Note: Updating in-place keeps Overlay & VPN permissions (if package fails with signature conflict once, uninstall old debug APK once and install this signed release)."
-                    )
-                    .setPositiveButton(if (isNewer || rel.remoteBuild == 0) "Update Now" else "Reinstall APK") { _, _ ->
-                        downloadAndInstallApk(rel.downloadUrl)
-                    }
-                    .setNeutralButton("Change Repo") { _, _ ->
-                        showGithubRepoInputDialog()
-                    }
-                    .setNegativeButton("Close", null)
-                    .show()
+                try {
+                    AlertDialog.Builder(this@MainActivity)
+                        .setTitle(rel.title)
+                        .setMessage(
+                            "$statusLine\n\n" +
+                                "Installed: v${BuildConfig.VERSION_NAME} (#${BuildConfig.VERSION_CODE})\n" +
+                                "GitHub: ${rel.title} (${rel.sizeMb})\n\n" +
+                                "Note: Updating in-place keeps Overlay & VPN permissions (if package fails with signature conflict once, uninstall old debug APK once and install this signed release)."
+                        )
+                        .setPositiveButton(if (isNewer || rel.remoteBuild == 0) "Update Now" else "Reinstall APK") { _, _ ->
+                            downloadAndInstallApk(rel.downloadUrl)
+                        }
+                        .setNeutralButton("Change Repo") { _, _ ->
+                            showGithubRepoInputDialog()
+                        }
+                        .setNegativeButton("Close", null)
+                        .show()
+                } catch (_: Exception) {
+                }
             }.onFailure { err ->
-                AlertDialog.Builder(this@MainActivity)
-                    .setTitle("Update Check Failed")
-                    .setMessage(
-                        "Repo: $repo\nError: ${err.message}\n\n" +
-                            "Make sure the GitHub repository is public and 'Build Android VPN APK' workflow has published the 'latest' release."
-                    )
-                    .setPositiveButton("Try Direct Download") { _, _ ->
-                        downloadAndInstallApk("https://github.com/$repo/releases/latest/download/NetTrace-VPN.apk")
-                    }
-                    .setNeutralButton("Change Repo") { _, _ ->
-                        showGithubRepoInputDialog()
-                    }
-                    .setNegativeButton("Close", null)
-                    .show()
+                try {
+                    AlertDialog.Builder(this@MainActivity)
+                        .setTitle("Update Check Failed")
+                        .setMessage(
+                            "Repo: $repo\nError: ${err.message}\n\n" +
+                                "Make sure the GitHub repository is public and 'Build Android VPN APK' workflow has published the 'latest' release."
+                        )
+                        .setPositiveButton("Try Direct Download") { _, _ ->
+                            downloadAndInstallApk("https://github.com/$repo/releases/latest/download/NetTrace-VPN.apk")
+                        }
+                        .setNeutralButton("Change Repo") { _, _ ->
+                            showGithubRepoInputDialog()
+                        }
+                        .setNegativeButton("Close", null)
+                        .show()
+                } catch (_: Exception) {
+                }
             }
         }
     }
@@ -1629,7 +1716,7 @@ class MainActivity : AppCompatActivity() {
                                     val pct = ((readSum * 100) / total).toInt().coerceIn(0, 100)
                                     val mb = readSum / (1024.0 * 1024.0)
                                     withContext(Dispatchers.Main) {
-                                        if (dlg.isShowing) {
+                                        if (isUiAlive() && dlg.isShowing) {
                                             statusTv.text = "Downloading NetTrace-VPN.apk... $pct% (%.2f MB)".format(mb)
                                         }
                                     }
@@ -1646,7 +1733,11 @@ class MainActivity : AppCompatActivity() {
                     Result.failure(e)
                 }
             }
-            if (dlg.isShowing) dlg.dismiss()
+            if (!isUiAlive()) return@launch
+            try {
+                if (dlg.isShowing) dlg.dismiss()
+            } catch (_: Exception) {
+            }
 
             res.onSuccess { apkFile ->
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !packageManager.canRequestPackageInstalls()) {

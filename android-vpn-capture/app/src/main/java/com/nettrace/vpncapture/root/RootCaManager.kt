@@ -2,9 +2,11 @@ package com.nettrace.vpncapture.root
 
 import android.content.ContentValues
 import android.content.Context
+import android.content.Intent
 import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
+import android.security.KeyChain
 import android.util.Base64
 import org.bouncycastle.asn1.DERUTF8String
 import org.bouncycastle.asn1.x500.X500Name
@@ -56,6 +58,16 @@ object RootCaManager {
     private var cachedCaKey: PrivateKey? = null
     private var cachedCaCert: X509Certificate? = null
     private var cachedCaX500Name: X500Name? = null
+    private var cachedLeafKeyPair: KeyPair? = null
+
+    private fun ensureLeafKeyPair(): KeyPair = synchronized(lock) {
+        cachedLeafKeyPair?.let { return it }
+        val kpg = KeyPairGenerator.getInstance("RSA")
+        kpg.initialize(2048, random)
+        val kp = kpg.generateKeyPair()
+        cachedLeafKeyPair = kp
+        kp
+    }
 
     private val hostSslCache = object : LinkedHashMap<String, SSLContext>(64, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, SSLContext>?): Boolean {
@@ -69,6 +81,7 @@ object RootCaManager {
         val systemCaInstalled: Boolean,
         val apexCaInstalled: Boolean,
         val magiskModuleInstalled: Boolean,
+        val userCaInstalled: Boolean,
         val caHashFile: String
     )
 
@@ -101,6 +114,41 @@ object RootCaManager {
         val hashName = getCaHashFileName(context)
         return File("/system/etc/security/cacerts/$hashName").exists() ||
             File("/apex/com.android.conscrypt/cacerts/$hashName").exists()
+    }
+
+    fun isUserCaInstalled(context: Context): Boolean {
+        return try {
+            val (_, caCert) = ensureCa(context)
+            val expectedDer = caCert.encoded
+            val ks = KeyStore.getInstance("AndroidCAStore")
+            ks.load(null, null)
+            val aliases = ks.aliases()
+            while (aliases.hasMoreElements()) {
+                val alias = aliases.nextElement()
+                if (alias.startsWith("user:")) {
+                    val cert = ks.getCertificate(alias) as? X509Certificate
+                    if (cert != null && cert.encoded.contentEquals(expectedDer)) {
+                        return true
+                    }
+                }
+            }
+            false
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    fun isAnyCaInstalled(context: Context): Boolean {
+        return isSystemCaPresentOnDevice(context) || isUserCaInstalled(context)
+    }
+
+    fun buildUserCaInstallIntent(context: Context): Intent {
+        val (_, cert) = ensureCa(context)
+        @Suppress("DEPRECATION")
+        val intent = KeyChain.createInstallIntent()
+        intent.putExtra(KeyChain.EXTRA_CERTIFICATE, cert.encoded)
+        intent.putExtra(KeyChain.EXTRA_NAME, "NetTrace CA")
+        return intent
     }
 
     private fun buildCaX500Name(): X500Name {
@@ -219,9 +267,7 @@ object RootCaManager {
         val (caKey, caCert) = ensureCa(context)
         val caIssuer = cachedCaX500Name ?: X500Name.getInstance(caCert.subjectX500Principal.encoded)
 
-        val kpg = KeyPairGenerator.getInstance("RSA")
-        kpg.initialize(2048, random)
-        val leafKp = kpg.generateKeyPair()
+        val leafKp = ensureLeafKeyPair()
 
         val now = System.currentTimeMillis()
         val notBefore = Date(now - 24L * 3600_000L)
@@ -356,6 +402,7 @@ object RootCaManager {
             """.trimIndent(),
             timeoutSec = 8L
         )
+        val userInstalled = isUserCaInstalled(context)
         if (res.exitCode != 0 || !res.stdout.contains("UID=0")) {
             return RootStatus(
                 hasRoot = false,
@@ -363,6 +410,7 @@ object RootCaManager {
                 systemCaInstalled = false,
                 apexCaInstalled = false,
                 magiskModuleInstalled = false,
+                userCaInstalled = userInstalled,
                 caHashFile = hashName
             )
         }
@@ -377,6 +425,7 @@ object RootCaManager {
             systemCaInstalled = map["SYS"] == "1",
             apexCaInstalled = map["APEX"] == "1",
             magiskModuleInstalled = map["MOD"] == "1",
+            userCaInstalled = userInstalled,
             caHashFile = hashName
         )
     }

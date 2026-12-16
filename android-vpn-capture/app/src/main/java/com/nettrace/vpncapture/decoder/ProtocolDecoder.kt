@@ -48,9 +48,22 @@ object ProtocolDecoder {
     private const val MAX_TCP_STREAM_BYTES = 256 * 1024
     private const val MAX_TCP_FLOWS = 48
 
-    // Known static Free Fire Login/Lobby AES-128-CBC key & IV
+    // Known static Free Fire Login/Lobby/TCP AES-128-CBC keys & IVs
     private val STATIC_AES_KEY = "Yg&tc%DEuh6%Zc^8".toByteArray(Charsets.US_ASCII)
     private val STATIC_AES_IV = "6oyZDr22E3ychjM%".toByteArray(Charsets.US_ASCII)
+    // Alternate / newer Login/HTTP/TCP AES-128-CBC key & IV: "&l87h*%W9j45j$ya" / "Jh7%$ga$yei*tap#"
+    private val ALT_STATIC_AES_KEY = hexLiteral("266C3837682A2557396A34356A247961")
+    private val ALT_STATIC_AES_IV = hexLiteral("4A683725246761247965692A74617023")
+    // Static UDP Auth AES-128-CBC key & IV
+    private val UDP_AUTH_AES_KEY = hexLiteral("1947B974D973F37F4206013842001030")
+    private val UDP_AUTH_AES_IV = hexLiteral("287FCA7AF967F37A6502011040400030")
+    private val UDP_AES_OFFSETS = intArrayOf(0, 1, 2, 3, 4, 5, 6, 8, 12, 16, 18, 20, 22, 24)
+
+    private fun hexLiteral(hex: String): ByteArray {
+        return ByteArray(hex.length / 2) { i ->
+            hex.substring(i * 2, i * 2 + 2).toInt(16).toByte()
+        }
+    }
 
     // Confirmed non-skill CMDs that must never be classified or saved under SKILL
     val NON_SKILL_CMDS = setOf(
@@ -110,17 +123,20 @@ object ProtocolDecoder {
     @Volatile
     private var discoveredSessionIv: ByteArray? = null
 
-    @Volatile
-    private var confirmedBruteKey: Pair<Int, String>? = null
+    private data class EndpointBruteState(
+        var locked: Triple<Int, String, IntArray>? = null,
+        var consecutiveMisses: Int = 0,
+        var crcPacketsSeen: Int = 0,
+        val candidateScores: MutableMap<String, Int> = HashMap(),
+        var survivingCandidates: MutableSet<String>? = null
+    )
 
-    @Volatile
-    private var cachedBruteMatch: Triple<Int, String, IntArray>? = null
-    private val bruteVotes = HashMap<Pair<Int, String>, Int>()
+    private val endpointBruteMap = ConcurrentHashMap<String, EndpointBruteState>()
+    private val recordedEndpointKeys = Collections.synchronizedSet(HashSet<String>())
 
     private fun clearBruteCache() {
-        confirmedBruteKey = null
-        cachedBruteMatch = null
-        synchronized(bruteVotes) { bruteVotes.clear() }
+        endpointBruteMap.clear()
+        recordedEndpointKeys.clear()
     }
 
     private data class TcpFlowBuffer(
@@ -316,7 +332,7 @@ object ProtocolDecoder {
             return pkt
         }
 
-        if (pkt.decoded || pkt.ipPacket.isEmpty()) return pkt
+        if ((pkt.decoded && pkt.error == null) || pkt.ipPacket.isEmpty()) return pkt
         val parsedIp = com.nettrace.vpncapture.vpn.IpPacketCodec.parse(pkt.ipPacket, pkt.ipPacket.size) ?: return pkt
         if (parsedIp.payloadLength <= 0 || parsedIp.payloadOffset + parsedIp.payloadLength > pkt.ipPacket.size) {
             return pkt
@@ -445,6 +461,8 @@ object ProtocolDecoder {
                 add(Triple("HTTP_SESSION_AES", activeSessionKey, activeSessionIv))
             }
             add(Triple("HTTP_STATIC_AES", STATIC_AES_KEY, STATIC_AES_IV))
+            add(Triple("HTTP_ALT_AES", ALT_STATIC_AES_KEY, ALT_STATIC_AES_IV))
+            add(Triple("HTTP_UDP_AUTH_AES", UDP_AUTH_AES_KEY, UDP_AUTH_AES_IV))
         }
 
         for ((aesLabel, k, iv) in keyPairs) {
@@ -741,17 +759,35 @@ object ProtocolDecoder {
                 var plainHex: String? = null
                 var jwtSummary: String? = null
                 var decodedAuth = false
-                if (activeSessionKey != null && activeSessionIv != null && ct.size >= 16 && ct.size % 16 == 0) {
-                    val pt = aesDecryptCbc(ct, activeSessionKey, activeSessionIv)
-                    val txt = if (pt != null) tryDecodePrintableUtf8(pt) else null
-                    if (pt != null && txt != null) {
-                        decodedAuth = true
-                        plainHex = pt.toHex()
-                        if (txt.startsWith("eyJ")) {
-                            val claims = decodeJwtClaims(txt)
-                            jwtSummary = claims?.toString() ?: txt.take(160)
-                        } else {
-                            jwtSummary = txt.take(160)
+                var decodeLabel = if (activeSessionKey != null && activeSessionIv != null) {
+                    "AUTH_SESSION@$hdrLen"
+                } else {
+                    "AUTH_FRAME@$hdrLen"
+                }
+                val authKeys = buildList {
+                    if (activeSessionKey != null && activeSessionIv != null) {
+                        add(Triple("AUTH_SESSION@$hdrLen", activeSessionKey, activeSessionIv))
+                    }
+                    add(Triple("AUTH_STATIC@$hdrLen", STATIC_AES_KEY, STATIC_AES_IV))
+                    add(Triple("AUTH_ALT@$hdrLen", ALT_STATIC_AES_KEY, ALT_STATIC_AES_IV))
+                    add(Triple("AUTH_UDP@$hdrLen", UDP_AUTH_AES_KEY, UDP_AUTH_AES_IV))
+                }
+                if (ct.size >= 16 && ct.size % 16 == 0) {
+                    for ((label, k, iv) in authKeys) {
+                        val isSession = label.startsWith("AUTH_SESSION")
+                        val pt = aesDecryptCbcStrict(ct, k, iv) ?: if (isSession) aesDecryptCbc(ct, k, iv) else null
+                        val txt = if (pt != null) tryDecodePrintableUtf8(pt) else null
+                        if (pt != null && txt != null && (isSession || txt.startsWith("eyJ") || txt.trimStart().startsWith("{"))) {
+                            decodedAuth = true
+                            decodeLabel = label
+                            plainHex = pt.toHex()
+                            if (txt.startsWith("eyJ")) {
+                                val claims = decodeJwtClaims(txt)
+                                jwtSummary = claims?.toString() ?: txt.take(160)
+                            } else {
+                                jwtSummary = txt.take(160)
+                            }
+                            break
                         }
                     }
                 }
@@ -768,7 +804,7 @@ object ProtocolDecoder {
                     payloadHex = hex,
                     ipPacket = event.ipPacket,
                     decoded = decodedAuth,
-                    decodeMethod = if (decodedAuth) "AUTH_SESSION@$hdrLen" else "AUTH_FRAME@$hdrLen",
+                    decodeMethod = decodeLabel,
                     summary = buildString {
                         append("Auth %02x19 · UID=%d".format(Locale.US, msg, uid))
                         if (decodedAuth) append(" · JWT decrypted")
@@ -862,9 +898,12 @@ object ProtocolDecoder {
                             add(Triple("S2C_SESSION@5", activeSessionKey, activeSessionIv))
                         }
                         add(Triple("S2C_STATIC@5", STATIC_AES_KEY, STATIC_AES_IV))
+                        add(Triple("S2C_ALT@5", ALT_STATIC_AES_KEY, ALT_STATIC_AES_IV))
+                        add(Triple("S2C_UDP_AUTH@5", UDP_AUTH_AES_KEY, UDP_AUTH_AES_IV))
                     }
                     for ((methodLabel, k, v) in keyPairs) {
-                        val pt = aesDecryptCbc(body, k, v) ?: continue
+                        val rawPt = aesDecryptCbc(body, k, v) ?: continue
+                        val pt = if (looksLikeProto(rawPt) && isValidProtobuf(rawPt)) rawPt else decompressHttpBody(rawPt, "")
                         if (!isValidProtobuf(pt)) continue
                         val tree = decodeProtobufRecursive(pt)
                         if (tree.isEmpty()) continue
@@ -914,6 +953,8 @@ object ProtocolDecoder {
                         add(Triple("SESSION@6", activeSessionKey, activeSessionIv))
                     }
                     add(Triple("STATIC@6", STATIC_AES_KEY, STATIC_AES_IV))
+                    add(Triple("ALT@6", ALT_STATIC_AES_KEY, ALT_STATIC_AES_IV))
+                    add(Triple("UDP_AUTH@6", UDP_AUTH_AES_KEY, UDP_AUTH_AES_IV))
                 }
                 for ((methodLabel, k, v) in keyPairs) {
                     val pt = aesDecryptCbc(ct, k, v) ?: continue
@@ -1051,16 +1092,18 @@ object ProtocolDecoder {
             )?.let { return it }
         }
 
-        // 7. Static Free Fire Login/Lobby AES-128-CBC
-        tryDecryptTcpAes(
-            seq = seq,
-            event = event,
-            hex = hex,
-            data = data,
-            key = STATIC_AES_KEY,
-            iv = STATIC_AES_IV,
-            label = "STATIC_AES"
-        )?.let { return it }
+        // 7. Static Free Fire Login/Lobby/Alternate AES-128-CBC (strict PKCS5 pass first, then fallback)
+        val staticTcpKeys = listOf(
+            Triple("STATIC_AES", STATIC_AES_KEY, STATIC_AES_IV),
+            Triple("ALT_AES", ALT_STATIC_AES_KEY, ALT_STATIC_AES_IV),
+            Triple("UDP_AUTH_AES", UDP_AUTH_AES_KEY, UDP_AUTH_AES_IV)
+        )
+        for ((lbl, k, v) in staticTcpKeys) {
+            tryDecryptTcpAes(seq, event, hex, data, k, v, lbl, strictOnly = true)?.let { return it }
+        }
+        for ((lbl, k, v) in staticTcpKeys) {
+            tryDecryptTcpAes(seq, event, hex, data, k, v, lbl, strictOnly = false)?.let { return it }
+        }
 
         // 8. Fallback scan if a split TCP segment contains /MajorLogin key+IV fields
         if (data.size >= 36 && tryExtractSessionKeys(data, "", "tcp_chunk_scan")) {
@@ -1117,48 +1160,84 @@ object ProtocolDecoder {
         data: ByteArray,
         key: ByteArray,
         iv: ByteArray,
-        label: String
+        label: String,
+        strictOnly: Boolean = false
     ): DecodedPacket? {
         for (offset in AES_OFFSETS) {
             if (offset >= data.size) continue
             val subLen = data.size - offset
             if (subLen < 16 || subLen % 16 != 0) continue
-            val pt = aesDecryptCbc(data.copyOfRange(offset, data.size), key, iv) ?: continue
-            if (!looksLikeProto(pt) || !isValidProtobuf(pt)) continue
-            val tree = decodeProtobufRecursive(pt)
-            if (tree.isEmpty()) continue
-            val keyFound = tryExtractSessionKeys(pt, "", "${label.lowercase(Locale.US)}@$offset")
-            if (config.autoDetectRudp) passivelyInspectMatchFrame(tree)
-            val (tag, detail, src) = if (keyFound) {
-                Classification("SESSION_KEY", "Captured Session Key + IV via $label@$offset", "known_cmd")
-            } else {
-                classifyTcp(null, data.size, tree, false)
+            val slice = data.copyOfRange(offset, data.size)
+            val rawPt = if (strictOnly) aesDecryptCbcStrict(slice, key, iv) else aesDecryptCbc(slice, key, iv)
+            if (rawPt == null) continue
+            val pt = if (looksLikeProto(rawPt) && isValidProtobuf(rawPt)) rawPt else decompressHttpBody(rawPt, "")
+            if (looksLikeProto(pt) && isValidProtobuf(pt)) {
+                val tree = decodeProtobufRecursive(pt)
+                if (tree.isEmpty()) continue
+                val keyFound = tryExtractSessionKeys(pt, "", "${label.lowercase(Locale.US)}@$offset")
+                if (config.autoDetectRudp) passivelyInspectMatchFrame(tree)
+                val (tag, detail, src) = if (keyFound) {
+                    Classification("SESSION_KEY", "Captured Session Key + IV via $label@$offset", "known_cmd")
+                } else {
+                    classifyTcp(null, data.size, tree, false)
+                }
+                val (uidStr, nickStr) = extractPlayerIdentities(tree)
+                return DecodedPacket(
+                    seq = seq,
+                    timestampMs = event.timestampMs,
+                    protocol = event.protocol,
+                    direction = event.direction,
+                    srcIp = event.srcIp,
+                    srcPort = event.srcPort,
+                    dstIp = event.dstIp,
+                    dstPort = event.dstPort,
+                    payloadLength = data.size,
+                    payloadHex = hex,
+                    ipPacket = event.ipPacket,
+                    decoded = true,
+                    decodeMethod = "$label@$offset",
+                    summary = "$label@$offset · Protobuf (${tree.size} fields)",
+                    actionTag = tag,
+                    actionDetail = detail,
+                    category = CaptureStore.resolveCategory(tag),
+                    labelSource = src,
+                    plainHex = pt.toHex(),
+                    protobufTree = tree,
+                    capturedUid = uidStr,
+                    capturedNickname = nickStr
+                )
             }
-            val (uidStr, nickStr) = extractPlayerIdentities(tree)
-            return DecodedPacket(
-                seq = seq,
-                timestampMs = event.timestampMs,
-                protocol = event.protocol,
-                direction = event.direction,
-                srcIp = event.srcIp,
-                srcPort = event.srcPort,
-                dstIp = event.dstIp,
-                dstPort = event.dstPort,
-                payloadLength = data.size,
-                payloadHex = hex,
-                ipPacket = event.ipPacket,
-                decoded = true,
-                decodeMethod = "$label@$offset",
-                summary = "$label@$offset · Protobuf (${tree.size} fields)",
-                actionTag = tag,
-                actionDetail = detail,
-                category = CaptureStore.resolveCategory(tag),
-                labelSource = src,
-                plainHex = pt.toHex(),
-                protobufTree = tree,
-                capturedUid = uidStr,
-                capturedNickname = nickStr
-            )
+            val strictPt = aesDecryptCbcStrict(data.copyOfRange(offset, data.size), key, iv) ?: continue
+            val strictDecomp = decompressHttpBody(strictPt, "")
+            val decTxt = tryDecodePrintableUtf8(strictDecomp)
+            if (decTxt != null && (decTxt.trimStart().startsWith("{") || decTxt.trimStart().startsWith("[") || decTxt.startsWith("eyJ"))) {
+                val pretty = prettyPrintJsonIfValid(decTxt)
+                val (uidStr, nickStr) = extractPlayerIdentities(null, pretty)
+                return DecodedPacket(
+                    seq = seq,
+                    timestampMs = event.timestampMs,
+                    protocol = event.protocol,
+                    direction = event.direction,
+                    srcIp = event.srcIp,
+                    srcPort = event.srcPort,
+                    dstIp = event.dstIp,
+                    dstPort = event.dstPort,
+                    payloadLength = data.size,
+                    payloadHex = hex,
+                    ipPacket = event.ipPacket,
+                    decoded = true,
+                    decodeMethod = "${label}_TXT@$offset",
+                    summary = "$label@$offset · ${pretty.replace('\n', ' ').take(64)}",
+                    actionTag = "LOBBY_FRAME",
+                    actionDetail = pretty.take(160),
+                    category = CaptureStore.resolveCategory("LOBBY_FRAME"),
+                    labelSource = "known_cmd",
+                    plainHex = strictDecomp.toHex(),
+                    decodedText = pretty.take(8192),
+                    capturedUid = uidStr,
+                    capturedNickname = nickStr
+                )
+            }
         }
         return null
     }
@@ -1216,6 +1295,8 @@ object ProtocolDecoder {
         // Path 1: User-configured or passively-discovered TEA key + mask
         val activeTeaKey = parseHexBytes(config.teaKeyHex, 16) ?: discoveredTeaKey
         val activeMask = config.udpMask.takeIf { it.length == 5 } ?: discoveredMask
+        val activeSessionKey = parseHexBytes(config.aesKeyHex, 16) ?: discoveredSessionKey
+        val activeSessionIv = parseHexBytes(config.aesIvHex, 16) ?: discoveredSessionIv
 
         if (activeTeaKey != null) {
             val xorKey = activeTeaKey[0].toInt() and 0xFF
@@ -1288,24 +1369,37 @@ object ProtocolDecoder {
             }
         }
 
-        // Path 2: Cached brute-force fast path + full XOR/layout brute force
+        // Path 1.5: UDP Auth / Encrypted Login datagrams via static_udp_auth_aes, ALT AES, STATIC AES, or Session AES
+        tryDecryptUdpAes(
+            seq = seq,
+            event = event,
+            hex = hex,
+            data = data,
+            crc7Ok = crc7Ok,
+            sessionKey = activeSessionKey,
+            sessionIv = activeSessionIv
+        )?.let { return it }
+
+        // Path 2: Per-endpoint multi-packet XOR/layout confirmation (prevents wrong CMD scrambling)
         if (config.autoDetectRudp) {
-            val cachedHit = cachedBruteMatch?.let { (ck, cname, clayout) ->
-                val h = parseUdpHeader(data, clayout, ck)
-                if (h != null && h.flags <= 7 && h.sendOption <= 7 && h.length == data.size - h.headerLen) {
-                    BruteMatch(h, "$cname(cached)", clayout, ck, 100)
-                } else null
+            val endpointKey = if (event.direction == Direction.C2S) {
+                "${event.dstIp}:${event.dstPort}"
+            } else {
+                "${event.srcIp}:${event.srcPort}"
             }
-            val brute = cachedHit ?: bruteForceUdpHeader(data, crc7Ok)?.also {
-                cachedBruteMatch = Triple(it.xorByte, it.mode, it.layout)
-            }
+            val brute = decodeUdpHeaderWithEndpoint(endpointKey, data, crc7Ok)
             if (brute != null) {
                 val (hdr, modeName, layout, xorByte) = brute
                 val body = data.copyOfRange(hdr.headerLen, data.size)
                 val encrypted = (hdr.flags and 1) != 0
-                val tree = if (!encrypted && body.size in 2..16384 && isValidProtobuf(body)) {
-                    decodeProtobufRecursive(body)
-                } else emptyList()
+                val aesBodyHit = if (encrypted && body.size >= 16 && body.size % 16 == 0) {
+                    decryptUdpAesBlock(body, activeSessionKey, activeSessionIv)
+                } else null
+                val tree = when {
+                    aesBodyHit != null -> aesBodyHit.tree
+                    !encrypted && body.size in 2..16384 && isValidProtobuf(body) -> decodeProtobufRecursive(body)
+                    else -> emptyList()
+                }
                 val cmdName = CMD_NAMES[hdr.cmd] ?: "CMD_${hdr.cmd}"
                 val info = UdpHeaderInfo(
                     sendOption = hdr.sendOption,
@@ -1321,8 +1415,13 @@ object ProtocolDecoder {
                     bruteForced = true,
                     xorByte = xorByte
                 )
-                val (tag, detail, src) = classifyUdp(event.timestampMs, event.direction, data.size, info, tree)
-                val (uidStr, nickStr) = extractPlayerIdentities(tree)
+                val (tag, detail, src) = if (aesBodyHit?.keyFound == true) {
+                    Classification("SESSION_KEY", "Extracted Key + IV from ${aesBodyHit.label} RUDP body", "known_cmd")
+                } else {
+                    classifyUdp(event.timestampMs, event.direction, data.size, info, tree)
+                }
+                val (uidStr, nickStr) = extractPlayerIdentities(tree, aesBodyHit?.text)
+                val stillEncrypted = encrypted && aesBodyHit == null
                 return DecodedPacket(
                     seq = seq,
                     timestampMs = event.timestampMs,
@@ -1336,18 +1435,23 @@ object ProtocolDecoder {
                     payloadHex = hex,
                     ipPacket = event.ipPacket,
                     decoded = true,
-                    decodeMethod = "RUDP_AUTO",
-                    summary = "$cmdName (${hdr.cmd}) · XOR 0x%02X · layout ${info.layout} · ${if (encrypted) "TEA encrypted (add key)" else "plain"}".format(xorByte),
+                    decodeMethod = if (aesBodyHit != null) "RUDP_${aesBodyHit.label}" else "RUDP_AUTO",
+                    summary = when {
+                        aesBodyHit != null -> "$cmdName (${hdr.cmd}) · ${aesBodyHit.label} · ${tree.size} proto fields"
+                        stillEncrypted -> "$cmdName (${hdr.cmd}) · XOR 0x%02X · layout ${info.layout} · TEA encrypted (add key)".format(xorByte)
+                        else -> "$cmdName (${hdr.cmd}) · XOR 0x%02X · layout ${info.layout} · plain".format(xorByte)
+                    },
                     actionTag = tag,
                     actionDetail = detail,
                     category = CaptureStore.resolveCategory(tag, hdr.cmd),
                     labelSource = src,
                     udpHeader = info,
-                    plainHex = if (!encrypted) body.toHex() else null,
+                    plainHex = aesBodyHit?.plainBytes?.toHex() ?: if (!encrypted) body.toHex() else null,
                     protobufTree = tree.takeIf { it.isNotEmpty() },
                     capturedUid = uidStr,
                     capturedNickname = nickStr,
-                    error = if (encrypted) "Header decoded; configure 16-byte TEA key to decrypt payload" else null
+                    decodedText = aesBodyHit?.text?.take(8192),
+                    error = if (stillEncrypted) "Header decoded; configure 16-byte TEA key to decrypt payload" else null
                 )
             }
         }
@@ -1373,6 +1477,105 @@ object ProtocolDecoder {
             category = CaptureStore.resolveCategory(rawTag),
             labelSource = "auto_analysis"
         )
+    }
+
+    private data class UdpAesHit(
+        val label: String,
+        val plainBytes: ByteArray,
+        val tree: List<ProtoField>,
+        val text: String?,
+        val keyFound: Boolean
+    )
+
+    private fun decryptUdpAesBlock(
+        block: ByteArray,
+        sessionKey: ByteArray?,
+        sessionIv: ByteArray?
+    ): UdpAesHit? {
+        if (block.size < 16 || block.size % 16 != 0) return null
+        val keyPairs = buildList {
+            add(Triple("UDP_AUTH_AES", UDP_AUTH_AES_KEY, UDP_AUTH_AES_IV))
+            add(Triple("UDP_ALT_AES", ALT_STATIC_AES_KEY, ALT_STATIC_AES_IV))
+            add(Triple("UDP_STATIC_AES", STATIC_AES_KEY, STATIC_AES_IV))
+            if (sessionKey != null && sessionIv != null) {
+                add(Triple("UDP_SESSION_AES", sessionKey, sessionIv))
+            }
+        }
+        for ((label, k, iv) in keyPairs) {
+            val rawPt = aesDecryptCbcStrict(block, k, iv) ?: continue
+            val pt = if (looksLikeProto(rawPt) && isValidProtobuf(rawPt)) rawPt else decompressHttpBody(rawPt, "")
+            if (looksLikeProto(pt) && isValidProtobuf(pt)) {
+                val tree = decodeProtobufRecursive(pt)
+                if (tree.isNotEmpty()) {
+                    val keyFound = tryExtractSessionKeys(pt, "", label.lowercase(Locale.US))
+                    if (config.autoDetectRudp) passivelyInspectMatchFrame(tree)
+                    return UdpAesHit(label, pt, tree, null, keyFound)
+                }
+            }
+            val txt = tryDecodePrintableUtf8(pt)
+            if (txt != null && (txt.trimStart().startsWith("{") || txt.trimStart().startsWith("[") || txt.startsWith("eyJ"))) {
+                val pretty = prettyPrintJsonIfValid(txt)
+                val keyFound = tryExtractSessionKeys(pt, "", "${label.lowercase(Locale.US)}_txt")
+                return UdpAesHit(label, pt, emptyList(), pretty, keyFound)
+            }
+        }
+        return null
+    }
+
+    private fun tryDecryptUdpAes(
+        seq: Long,
+        event: RawPacketEvent,
+        hex: String,
+        data: ByteArray,
+        crc7Ok: Boolean,
+        sessionKey: ByteArray?,
+        sessionIv: ByteArray?
+    ): DecodedPacket? {
+        if (data.size < 16) return null
+        for (offset in UDP_AES_OFFSETS) {
+            if (offset >= data.size) continue
+            val subLen = data.size - offset
+            if (subLen < 16 || subLen % 16 != 0) continue
+            val hit = decryptUdpAesBlock(data.copyOfRange(offset, data.size), sessionKey, sessionIv) ?: continue
+            val (uidStr, nickStr) = extractPlayerIdentities(hit.tree, hit.text)
+            val tag = if (hit.keyFound) "SESSION_KEY" else "MATCH_AUTH"
+            val detail = when {
+                hit.keyFound -> "Extracted Key + IV via ${hit.label}@$offset"
+                hit.tree.isNotEmpty() -> "Decrypted UDP Auth (${hit.label}@$offset · ${hit.tree.size} proto fields)"
+                else -> "Decrypted UDP Auth (${hit.label}@$offset): ${hit.text?.replace('\n', ' ')?.take(96).orEmpty()}"
+            }
+            return DecodedPacket(
+                seq = seq,
+                timestampMs = event.timestampMs,
+                protocol = event.protocol,
+                direction = event.direction,
+                srcIp = event.srcIp,
+                srcPort = event.srcPort,
+                dstIp = event.dstIp,
+                dstPort = event.dstPort,
+                payloadLength = data.size,
+                payloadHex = hex,
+                ipPacket = event.ipPacket,
+                decoded = true,
+                decodeMethod = "${hit.label}@$offset",
+                summary = buildString {
+                    append("${hit.label}@$offset · ")
+                    if (hit.tree.isNotEmpty()) append("Protobuf (${hit.tree.size} fields)")
+                    else append(hit.text?.replace('\n', ' ')?.take(48) ?: "UDP Auth")
+                    if (crc7Ok) append(" · CRC7 OK")
+                },
+                actionTag = tag,
+                actionDetail = detail,
+                category = CaptureStore.resolveCategory(tag),
+                labelSource = "known_cmd",
+                plainHex = hit.plainBytes.toHex(),
+                protobufTree = hit.tree.takeIf { it.isNotEmpty() },
+                capturedUid = uidStr,
+                capturedNickname = nickStr,
+                decodedText = hit.text?.take(8192)
+            )
+        }
+        return null
     }
 
     private fun passivelyInspectMatchFrame(tree: List<ProtoField>) {
@@ -1419,7 +1622,7 @@ object ProtocolDecoder {
         }
         val activeKey = fk ?: discoveredTeaKey
         if (updated && activeKey != null) {
-            val activeMask = fm ?: discoveredMask ?: confirmedBruteKey?.second ?: "auto"
+            val activeMask = fm ?: discoveredMask ?: "auto"
             CaptureStore.recordUdpKey(
                 keyHex = activeKey.toHex(),
                 mask = activeMask,
@@ -1572,6 +1775,12 @@ object ProtocolDecoder {
             if (payloadLen <= 22 && intervalMs >= 700.0) {
                 return Classification("HEARTBEAT", "Small periodic C2S keepalive", "auto_analysis")
             }
+            // High-rate continuous C2S stream (>= ~6.5 pkt/s) or coordinate float stream is movement, even if sequenced
+            if ((count >= 5 && intervalMs < 155.0 && avgLen in 18.0..185.0) ||
+                ((!reliable || intervalMs < 200.0) && (floatLikeCount >= 2 || fixed32Count >= 2) && payloadLen in 20..185)
+            ) {
+                return Classification("C2S_MOVE?", "Fast C2S stream (~${hz} pkt/s, CMD ${hdr.cmd})", "auto_analysis")
+            }
             if (reliable && payloadLen in 20..185) {
                 lastC2sActionMs = timestampMs
                 val looksLikeSkill = !isNonSkillCmd &&
@@ -1585,11 +1794,6 @@ object ProtocolDecoder {
                     return Classification("SKILL_ACT?", "Character skill/ability trigger (CMD ${hdr.cmd}, ${payloadLen}B)", "auto_analysis")
                 }
                 return Classification("C2S_ACT", "Reliable C2S shot/action (CMD ${hdr.cmd}, order=${hdr.orderId ?: "-"})", "auto_analysis")
-            }
-            if ((count >= 5 && intervalMs < 200.0 && !reliable && avgLen in 18.0..135.0) ||
-                (!reliable && (floatLikeCount >= 2 || fixed32Count >= 2) && payloadLen in 20..140)
-            ) {
-                return Classification("C2S_MOVE?", "Fast C2S stream (~${hz} pkt/s, CMD ${hdr.cmd})", "auto_analysis")
             }
             if (count >= 5 && intervalMs < 280.0) {
                 lastC2sActionMs = timestampMs
@@ -1691,50 +1895,127 @@ object ProtocolDecoder {
         return ParsedUdpHeader(sendOption, cmd, orderId, flags, length, off)
     }
 
-    private fun bruteForceUdpHeader(data: ByteArray, crcOk: Boolean): BruteMatch? {
-        confirmedBruteKey?.let { (kHint, layoutStr) ->
-            val layout = layoutStr.map { it - '0' }.toIntArray()
-            val h = parseUdpHeader(data, layout, kHint)
-            if (h != null && h.flags <= 7 && h.sendOption <= 7 && h.length == data.size - h.headerLen) {
-                return BruteMatch(h, "RUDP", layout, kHint, 100)
+    private fun decodeUdpHeaderWithEndpoint(
+        endpointKey: String,
+        data: ByteArray,
+        crcOk: Boolean
+    ): BruteMatch? {
+        val state = endpointBruteMap.computeIfAbsent(endpointKey) { EndpointBruteState() }
+
+        synchronized(state) {
+            state.locked?.let { (lkXor, lkMode, lkLayout) ->
+                val h = parseUdpHeader(data, lkLayout, lkXor)
+                val bodyLen = if (h != null) data.size - h.headerLen else -1
+                val plausibleEnc = h != null && ((h.flags and 1) == 0 || bodyLen == 0 || bodyLen % 8 == 0)
+                if (h != null && h.flags <= 7 && h.sendOption <= 7 && h.length == bodyLen && plausibleEnc) {
+                    state.consecutiveMisses = 0
+                    return BruteMatch(h, "$lkMode(locked)", lkLayout, lkXor, 100)
+                }
+                if (crcOk) {
+                    state.consecutiveMisses++
+                    if (state.consecutiveMisses < 4) return null
+                    // Session rotated (new match on same port): reset and re-discover clean XOR/layout
+                    state.locked = null
+                    state.consecutiveMisses = 0
+                    state.crcPacketsSeen = 0
+                    state.candidateScores.clear()
+                    state.survivingCandidates = null
+                } else {
+                    return null
+                }
             }
         }
 
-        var best: BruteMatch? = null
+        val candidates = ArrayList<Pair<String, BruteMatch>>()
         for (k in 0..255) {
             for ((mode, layout) in RUDP_LAYOUTS) {
                 val h = parseUdpHeader(data, layout, k) ?: continue
                 if (h.flags > 7 || h.sendOption > 7) continue
-                if (h.length != data.size - h.headerLen) continue
+                val bodyLen = data.size - h.headerLen
+                if (h.length != bodyLen) continue
+
                 val body = data.copyOfRange(h.headerLen, data.size)
-                var score = if (crcOk) 5 else 0
-                if (h.cmd in CMD_NAMES) score += 30
                 val encrypted = (h.flags and 1) != 0
-                if (!encrypted && isValidProtobuf(body)) score += 25
-                else if (encrypted && body.size % 8 == 0) score += 4
+                if (encrypted && body.isNotEmpty() && body.size % 8 != 0) continue
 
-                if (best == null || score > best.score) {
-                    best = BruteMatch(h, mode, layout, k, score)
+                var score = if (crcOk) 15 else 0
+                if (mode == "RUDP") score += 22
+                score += when {
+                    h.cmd in CMD_NAMES -> 40
+                    h.cmd in 1..4095 -> 14
+                    h.cmd == 0 -> -20
+                    h.cmd > 16384 -> -15
+                    else -> 2
+                }
+                score += if (h.sendOption in 0..4) 8 else -4
+                score += if (h.flags in 0..3) 8 else -4
+                if (!encrypted) {
+                    score += if (body.size >= 2 && isValidProtobuf(body)) 28 else if (body.isNotEmpty()) -20 else 4
+                } else if (body.size >= 8) {
+                    score += 10
+                }
+
+                val m = BruteMatch(h, mode, layout, k, score)
+                val candId = "$k|$mode|${layout.joinToString("")}"
+                candidates.add(candId to m)
+            }
+        }
+
+        if (candidates.isEmpty()) return null
+        candidates.sortByDescending { it.second.score }
+        val topMatch = candidates.first().second
+
+        if (!crcOk) {
+            // Never lock or poison endpoint state from non-CRC7 packets (QUIC/Voice/Auth/Noise)
+            return if (topMatch.score >= 25) topMatch else null
+        }
+
+        synchronized(state) {
+            state.crcPacketsSeen++
+            val plausibleIds = candidates.filter { it.second.score >= 15 }.mapTo(HashSet()) { it.first }
+            val activeIds = if (plausibleIds.isNotEmpty()) plausibleIds else candidates.mapTo(HashSet()) { it.first }
+
+            for ((id, m) in candidates) {
+                if (id in activeIds) {
+                    state.candidateScores[id] = (state.candidateScores[id] ?: 0) + m.score
+                }
+            }
+
+            val prevSurviving = state.survivingCandidates
+            val surviving = if (prevSurviving == null) {
+                activeIds.toMutableSet()
+            } else {
+                prevSurviving.retainAll(activeIds)
+                if (prevSurviving.isEmpty() && state.crcPacketsSeen <= 4) {
+                    activeIds.toMutableSet()
+                } else {
+                    prevSurviving
+                }
+            }
+            state.survivingCandidates = surviving
+
+            val readyToLock = (surviving.size == 1 && state.crcPacketsSeen >= 2 && topMatch.score >= 40) ||
+                (surviving.isNotEmpty() && state.crcPacketsSeen >= 3)
+
+            if (readyToLock) {
+                val winnerId = surviving.maxByOrNull { state.candidateScores[it] ?: 0 }
+                val winner = candidates.firstOrNull { it.first == winnerId }?.second
+                if (winner != null) {
+                    state.locked = Triple(winner.xorByte, winner.mode, winner.layout)
+                    val recordTag = "$endpointKey:${winner.xorByte}:${winner.layout.joinToString("")}"
+                    if (recordedEndpointKeys.add(recordTag)) {
+                        com.nettrace.vpncapture.storage.CaptureStore.recordUdpKey(
+                            keyHex = "XOR_0x%02X".format(winner.xorByte),
+                            mask = winner.layout.joinToString(""),
+                            source = "rudp_confirmed_$endpointKey"
+                        )
+                    }
+                    return winner
                 }
             }
         }
 
-        best?.let {
-            val voteKey = it.xorByte to it.layout.joinToString("")
-            synchronized(bruteVotes) {
-                val count = (bruteVotes[voteKey] ?: 0) + 1
-                bruteVotes[voteKey] = count
-                if (count >= 3 && confirmedBruteKey == null) {
-                    confirmedBruteKey = voteKey
-                    com.nettrace.vpncapture.storage.CaptureStore.recordUdpKey(
-                        keyHex = "XOR_0x%02X".format(voteKey.first),
-                        mask = voteKey.second,
-                        source = "rudp_xor_confirmed"
-                    )
-                }
-            }
-        }
-        return best
+        return topMatch
     }
 
     fun crc7(buf: ByteArray, start: Int = 0, end: Int = buf.size): Int {
@@ -1797,6 +2078,16 @@ object ProtocolDecoder {
         val start = 3 + padLen
         val end = padded.size - 7
         return if (start in 0..end) padded.copyOfRange(start, end) else null
+    }
+
+    private fun aesDecryptCbcStrict(data: ByteArray, key: ByteArray, iv: ByteArray): ByteArray? {
+        return try {
+            val cipher = Cipher.getInstance("AES/CBC/PKCS5Padding")
+            cipher.init(Cipher.DECRYPT_MODE, SecretKeySpec(key, "AES"), IvParameterSpec(iv))
+            cipher.doFinal(data)
+        } catch (_: Exception) {
+            null
+        }
     }
 
     private fun aesDecryptCbc(data: ByteArray, key: ByteArray, iv: ByteArray): ByteArray? {
