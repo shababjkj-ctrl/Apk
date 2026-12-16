@@ -55,8 +55,8 @@ import com.nettrace.vpncapture.model.Direction
 import com.nettrace.vpncapture.model.ProtoField
 import com.nettrace.vpncapture.model.ProtocolType
 import com.nettrace.vpncapture.overlay.OverlayControlService
-import com.nettrace.vpncapture.proxy.LocalConfigManager
-import com.nettrace.vpncapture.proxy.LocalHttpProxyServer
+import com.nettrace.vpncapture.root.RootCaManager
+import com.nettrace.vpncapture.root.RootTlsMitmProxy
 import com.nettrace.vpncapture.storage.CaptureStore
 import com.nettrace.vpncapture.ui.TelemetryScopeView
 import com.nettrace.vpncapture.vpn.NetTraceVpnService
@@ -243,16 +243,6 @@ class MainActivity : AppCompatActivity() {
         consumePendingApkAndInstall(showDeniedToast = true)
     }
 
-    private val allFilesAccessLauncher = registerForActivityResult(
-        ActivityResultContracts.StartActivityForResult()
-    ) {
-        updateLocalConfigButtonUi()
-        if (LocalConfigManager.hasStorageAccess(this)) {
-            Toast.makeText(this, "Storage access granted! You can now install localconfig.json", Toast.LENGTH_SHORT).show()
-            showLocalConfigDialog()
-        }
-    }
-
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         CaptureStore.init(this)
@@ -302,7 +292,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         binding.btnUpdateApp.setOnClickListener { handleUpdateAppClick() }
-        binding.btnLocalConfig.setOnClickListener { showLocalConfigDialog() }
+        binding.btnRootSetup.setOnClickListener { showRootSetupDialog() }
         binding.btnOverlay.setOnClickListener { toggleOverlayButton() }
         binding.btnSavedFiles.setOnClickListener { showCaptureFilesDialog() }
         binding.btnDownloadAll.setOnClickListener { showCaptureFilesDialog() }
@@ -438,8 +428,14 @@ class MainActivity : AppCompatActivity() {
         }
 
         lifecycleScope.launch {
-            CaptureStore.isHttpProxyRunning.collectLatest {
-                updateLocalConfigButtonUi()
+            CaptureStore.isRootActive.collectLatest {
+                updateRootButtonUi()
+            }
+        }
+
+        lifecycleScope.launch {
+            CaptureStore.mitmDecryptCount.collectLatest {
+                updateRootButtonUi()
             }
         }
 
@@ -464,7 +460,7 @@ class MainActivity : AppCompatActivity() {
         updateToggleUi()
         updateAutoStopUi()
         updateOverlayButtonUi()
-        updateLocalConfigButtonUi()
+        updateRootButtonUi()
 
         if (intent?.getBooleanExtra(OverlayControlService.EXTRA_AUTO_START_VPN, false) == true) {
             requestAndStartVpn()
@@ -483,7 +479,7 @@ class MainActivity : AppCompatActivity() {
         updateToggleUi()
         updateAutoStopUi()
         updateOverlayButtonUi()
-        updateLocalConfigButtonUi()
+        updateRootButtonUi()
         updateKeysButtonUi()
         consumePendingApkAndInstall(showDeniedToast = false)
     }
@@ -578,7 +574,7 @@ class MainActivity : AppCompatActivity() {
                 searchQuery.isNotBlank() ->
                     "No packets matching \"$searchQuery\" in ${currentFilter.label}.\nTap ✕ to clear search or switch to All."
                 currentFilter == FilterMode.ALL ->
-                    "No Free Fire packets captured yet.\nTap Start Capture or configure LOCALCFG to inspect live TCP, UDP & HTTP traffic."
+                    "No Free Fire packets captured yet.\nTap Start Capture to inspect live UDP, TCP & HTTP traffic via VPN."
                 else ->
                     "No ${currentFilter.label} packets captured yet.\nSwitch tabs or play in a Free Fire match while VPN is active."
             }
@@ -632,40 +628,40 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun updateLocalConfigButtonUi() {
-        val vpnOn = CaptureStore.isVpnRunning
-        val proxyOn = CaptureStore.isHttpProxyRunning.value
-        val httpOn = LocalConfigManager.isHttpCaptureEnabled(this)
-        val hasCfg = try {
-            LocalConfigManager.findActiveLocalConfigPaths(this).isNotEmpty()
+    private fun updateRootButtonUi() {
+        val caPresent = try {
+            RootCaManager.isSystemCaPresentOnDevice(this)
         } catch (_: Exception) {
             false
         }
+        val mitmActive = CaptureStore.isRootActive.value
+        val enabled = RootCaManager.isRootHttpsEnabled(this)
         when {
-            vpnOn && httpOn -> {
-                binding.btnLocalConfig.text = "VPN HTTP ●"
-                binding.btnLocalConfig.setTextColor(Color.parseColor("#34D399"))
-                binding.btnLocalConfig.setBackgroundResource(R.drawable.bg_tab_selected)
+            mitmActive -> {
+                val count = CaptureStore.mitmDecryptCount.value
+                binding.btnRootSetup.text = if (count > 0) "ROOT TLS:$count" else "ROOT ON ●"
+                binding.btnRootSetup.setTextColor(Color.parseColor("#34D399"))
+                binding.btnRootSetup.setBackgroundResource(R.drawable.bg_tab_selected)
             }
-            proxyOn -> {
-                binding.btnLocalConfig.text = "PROXY ●"
-                binding.btnLocalConfig.setTextColor(Color.parseColor("#34D399"))
-                binding.btnLocalConfig.setBackgroundResource(R.drawable.bg_tab_selected)
+            caPresent && enabled -> {
+                binding.btnRootSetup.text = "ROOT CA ●"
+                binding.btnRootSetup.setTextColor(Color.parseColor("#34D399"))
+                binding.btnRootSetup.setBackgroundResource(R.drawable.bg_tab_selected)
             }
-            hasCfg && httpOn -> {
-                binding.btnLocalConfig.text = "HTTP CFG ●"
-                binding.btnLocalConfig.setTextColor(Color.parseColor("#F472B6"))
-                binding.btnLocalConfig.setBackgroundResource(R.drawable.bg_tab_selected)
+            caPresent -> {
+                binding.btnRootSetup.text = "ROOT OFF"
+                binding.btnRootSetup.setTextColor(Color.parseColor("#FBBF24"))
+                binding.btnRootSetup.setBackgroundResource(R.drawable.bg_cyber_outline)
             }
             else -> {
-                binding.btnLocalConfig.text = "HTTP CFG"
-                binding.btnLocalConfig.setTextColor(Color.parseColor("#F472B6"))
-                binding.btnLocalConfig.setBackgroundResource(R.drawable.bg_cyber_outline)
+                binding.btnRootSetup.text = "ROOT CA"
+                binding.btnRootSetup.setTextColor(Color.parseColor("#F472B6"))
+                binding.btnRootSetup.setBackgroundResource(R.drawable.bg_cyber_outline)
             }
         }
     }
 
-    private fun showLocalConfigDialog() {
+    private fun showRootSetupDialog() {
         val dp = resources.displayMetrics.density
         val pad = (14 * dp).toInt()
         val gap = (8 * dp).toInt()
@@ -676,69 +672,60 @@ class MainActivity : AppCompatActivity() {
             setBackgroundColor(Color.parseColor("#0B1324"))
         }
 
-        val vpnOn = CaptureStore.isVpnRunning
-        val proxyActive = LocalHttpProxyServer.isRunning()
-        val httpOn = LocalConfigManager.isHttpCaptureEnabled(this)
-        val storageOk = LocalConfigManager.hasStorageAccess(this)
-        val activeFiles = LocalConfigManager.findActiveLocalConfigPaths(this)
-        val installedPkgs = LocalConfigManager.getInstalledTargetPackages(this)
-        val portNow = LocalConfigManager.getProxyPort(this)
-
         val tvStatus = TextView(this).apply {
             typeface = Typeface.MONOSPACE
             textSize = 11f
             setTextColor(Color.parseColor("#93C5FD"))
             setPadding((10 * dp).toInt(), (8 * dp).toInt(), (10 * dp).toInt(), (8 * dp).toInt())
             setBackgroundResource(R.drawable.bg_stat_tile)
-            text = buildString {
-                appendLine(
-                    "VPN HTTP Bridge: ${
-                        when {
-                            vpnOn && httpOn -> "ACTIVE (Port 80 + ${LocalConfigManager.VPN_GATEWAY_IP} -> HTTPS)"
-                            vpnOn -> "PLAIN HTTP IN VPN ONLY (Port-80 Upgrade OFF)"
-                            proxyActive -> "PROXY ONLY (${LocalConfigManager.PROXY_HOST}:${LocalHttpProxyServer.getPort()})"
-                            else -> "READY (Auto-starts with VPN)"
-                        }
-                    }"
-                )
-                appendLine("Storage Permission: ${if (storageOk) "GRANTED" else "NOT GRANTED (needed to write Android/data)"}")
-                appendLine("Free Fire Found: ${if (installedPkgs.isEmpty()) "None" else installedPkgs.joinToString(", ")}")
-                append("Active localconfig.json: ${if (activeFiles.isEmpty()) "Not installed (plain VPN HTTP still captured)" else activeFiles.joinToString("\n")}")
-            }
+            text = "Checking root (su) & System CA store..."
         }
         root.addView(tvStatus)
 
-        val swHttp = SwitchMaterial(this).apply {
-            text = "VPN HTTP-to-HTTPS Bridge (Port 80 + ${LocalConfigManager.VPN_GATEWAY_IP} -> HTTPS)"
-            isChecked = httpOn
+        fun refreshStatusAsync() {
+            lifecycleScope.launch {
+                val st = withContext(Dispatchers.IO) {
+                    RootCaManager.inspectRootStatus(this@MainActivity)
+                }
+                val mitmCount = CaptureStore.mitmDecryptCount.value
+                val pinned = RootTlsMitmProxy.getPinnedBypassList()
+                tvStatus.text = buildString {
+                    appendLine("Root Shell (su): ${if (st.hasRoot) "GRANTED (${st.suDetail})" else "NOT DETECTED"}")
+                    appendLine("CA Filename    : ${st.caHashFile}")
+                    appendLine("/system CA     : ${if (st.systemCaInstalled) "INSTALLED" else "Not installed"}")
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                        appendLine("Conscrypt APEX : ${if (st.apexCaInstalled) "MOUNTED (Android 14+)" else "Not mounted"}")
+                    }
+                    appendLine("Magisk/KSU Mod : ${if (st.magiskModuleInstalled) "ACTIVE (Persists on reboot)" else "Session/None"}")
+                    appendLine("TLS Decrypted  : $mitmCount flows (${if (CaptureStore.isRootActive.value) "MITM LIVE" else "Standby"})")
+                    if (pinned.isNotEmpty()) {
+                        append("Pinned Bypassed: ${pinned.joinToString(", ")}")
+                    } else {
+                        append("Pinned Bypassed: 0 hosts")
+                    }
+                }
+                updateRootButtonUi()
+            }
+        }
+
+        val swRootHttps = SwitchMaterial(this).apply {
+            text = "Root HTTPS Decrypt (Port 443 TLS MITM in VPN)"
+            isChecked = RootCaManager.isRootHttpsEnabled(this@MainActivity)
             setTextColor(Color.parseColor("#E2E8F0"))
             textSize = 12f
-            setPadding(0, gap, 0, gap)
+            setPadding(0, gap, 0, (4 * dp).toInt())
         }
-        root.addView(swHttp)
+        root.addView(swRootHttps)
 
-        val lblHost = TextView(this).apply {
-            text = "Upstream Target HTTPS Host (for relative / 10.8.0.1 requests):"
-            textSize = 11f
-            setTextColor(Color.parseColor("#94A3B8"))
-        }
-        root.addView(lblHost)
-
-        val etHost = EditText(this).apply {
-            setText(LocalConfigManager.getUpstreamHost(this@MainActivity))
-            hint = LocalConfigManager.DEFAULT_UPSTREAM_HOST
-            setSingleLine(true)
-            typeface = Typeface.MONOSPACE
+        val swAutoBypass = SwitchMaterial(this).apply {
+            text = "Auto-Bypass SSL-Pinned Hosts (keeps game online)"
+            isChecked = RootCaManager.isAutoBypassPinnedEnabled(this@MainActivity)
+            setTextColor(Color.parseColor("#CBD5E1"))
             textSize = 12f
-            setTextColor(Color.parseColor("#F8FAFC"))
-            setHintTextColor(Color.parseColor("#64748B"))
-        }
-        root.addView(etHost)
-
-        val presetRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
             setPadding(0, 0, 0, gap)
         }
+        root.addView(swAutoBypass)
+
         fun makeActionBtn(label: String, textHex: String, onClick: () -> Unit): TextView {
             return TextView(this).apply {
                 text = label
@@ -747,237 +734,92 @@ class MainActivity : AppCompatActivity() {
                 setTextColor(Color.parseColor(textHex))
                 gravity = Gravity.CENTER
                 setBackgroundResource(R.drawable.bg_cyber_outline)
-                setPadding((8 * dp).toInt(), (7 * dp).toInt(), (8 * dp).toInt(), (7 * dp).toInt())
+                setPadding((8 * dp).toInt(), (9 * dp).toInt(), (8 * dp).toInt(), (9 * dp).toInt())
                 setOnClickListener { onClick() }
             }
         }
 
-        val btnPreset1 = makeActionBtn("loginbp.ggblueshark.com", "#38BDF8") {
-            etHost.setText("loginbp.ggblueshark.com")
-        }
-        val btnPreset2 = makeActionBtn("loginbp.common.ggbluefox.com", "#A78BFA") {
-            etHost.setText("loginbp.common.ggbluefox.com")
-        }
-        presetRow.addView(btnPreset1, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
-            marginEnd = (6 * dp).toInt()
-        })
-        presetRow.addView(btnPreset2, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-        root.addView(presetRow)
-
-        val lblPort = TextView(this).apply {
-            text = "Internal Bridge / Proxy Port (10.8.0.1 & 127.0.0.1):"
-            textSize = 11f
-            setTextColor(Color.parseColor("#94A3B8"))
-        }
-        root.addView(lblPort)
-
-        val etPort = EditText(this).apply {
-            setText(portNow.toString())
-            hint = "3030"
-            setSingleLine(true)
-            inputType = android.text.InputType.TYPE_CLASS_NUMBER
-            typeface = Typeface.MONOSPACE
-            textSize = 12f
-            setTextColor(Color.parseColor("#F8FAFC"))
-        }
-        root.addView(etPort)
-
-        val lblJson = TextView(this).apply {
-            text = "Optional localconfig.json (VPN routes 10.8.0.1 or http://host port 80):"
-            textSize = 11f
-            setTextColor(Color.parseColor("#94A3B8"))
-            setPadding(0, gap, 0, (4 * dp).toInt())
-        }
-        root.addView(lblJson)
-
-        val etJson = EditText(this).apply {
-            setText(LocalConfigManager.getEffectiveConfigJson(this@MainActivity))
-            typeface = Typeface.MONOSPACE
-            textSize = 11f
-            minLines = 6
-            setTextColor(Color.parseColor("#6EE7B7"))
-            setBackgroundResource(R.drawable.bg_stat_tile)
-            setPadding((10 * dp).toInt(), (8 * dp).toInt(), (10 * dp).toInt(), (8 * dp).toInt())
-        }
-        root.addView(etJson)
-
-        val modeRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            setPadding(0, gap, 0, 0)
-        }
-        val btnModeVpnGw = makeActionBtn("VPN GW (10.8.0.1)", "#34D399") {
-            val portVal = etPort.text.toString().trim().toIntOrNull()?.coerceIn(1024, 65535)
-                ?: LocalConfigManager.DEFAULT_PROXY_PORT
-            etJson.setText(LocalConfigManager.buildDefaultConfigJson(portVal))
-        }
-        val btnModePort80 = makeActionBtn("VPN PORT-80 HOST", "#38BDF8") {
-            etJson.setText(LocalConfigManager.buildDomainConfigJson(etHost.text.toString()))
-        }
-        val btnModeLocal = makeActionBtn("127.0.0.1", "#94A3B8") {
-            val portVal = etPort.text.toString().trim().toIntOrNull()?.coerceIn(1024, 65535)
-                ?: LocalConfigManager.DEFAULT_PROXY_PORT
-            etJson.setText(LocalConfigManager.buildLocalLoopbackConfigJson(portVal))
-        }
-        modeRow.addView(btnModeVpnGw, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.15f).apply {
-            marginEnd = (5 * dp).toInt()
-        })
-        modeRow.addView(btnModePort80, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.25f).apply {
-            marginEnd = (5 * dp).toInt()
-        })
-        modeRow.addView(btnModeLocal, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 0.85f))
-        root.addView(modeRow)
-
-        fun persistInputs(): Int {
-            val portVal = etPort.text.toString().trim().toIntOrNull()?.coerceIn(1024, 65535)
-                ?: LocalConfigManager.DEFAULT_PROXY_PORT
-            LocalConfigManager.setHttpCaptureEnabled(this, swHttp.isChecked)
-            LocalConfigManager.setProxyPort(this, portVal)
-            LocalConfigManager.setUpstreamHost(this, etHost.text.toString())
-            val jsonText = etJson.text.toString().trim()
-            if (jsonText.isNotEmpty()) {
-                LocalConfigManager.setCustomConfigJson(this, jsonText)
-            }
-            return portVal
-        }
-
-        val actionRow1 = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            setPadding(0, gap, 0, (6 * dp).toInt())
-        }
-        val btnInstall = makeActionBtn("INSTALL TO FF", "#34D399") {
-            persistInputs()
-            val res = LocalConfigManager.installToFreeFire(this)
-            updateLocalConfigButtonUi()
-            when {
-                res.writtenPaths.isNotEmpty() -> {
-                    Toast.makeText(
-                        this,
-                        "Installed localconfig.json:\n${res.writtenPaths.joinToString("\n")}",
-                        Toast.LENGTH_LONG
-                    ).show()
-                }
-                res.needsStoragePermission -> {
-                    requestStorageForLocalConfig()
-                }
-                else -> {
-                    val saved = LocalConfigManager.exportToDownloads(this)
-                    Toast.makeText(
-                        this,
-                        "Could not write Android/data directly (${res.failedMessages.firstOrNull()}). Exported to ${saved ?: "Downloads"} instead.",
-                        Toast.LENGTH_LONG
-                    ).show()
-                }
-            }
-        }
-        val btnRemove = makeActionBtn("REMOVE FROM FF", "#FCA5A5") {
-            val (removed, failed) = LocalConfigManager.removeFromFreeFire(this)
-            updateLocalConfigButtonUi()
-            Toast.makeText(
-                this,
-                when {
-                    removed > 0 -> "Removed $removed localconfig.json file(s)"
-                    failed > 0 -> "Permission needed to remove Android/data/localconfig.json"
-                    else -> "No localconfig.json found in Free Fire folder"
-                },
-                Toast.LENGTH_LONG
-            ).show()
-        }
-        actionRow1.addView(btnInstall, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
-            marginEnd = (6 * dp).toInt()
-        })
-        actionRow1.addView(btnRemove, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-        root.addView(actionRow1)
-
-        val actionRow2 = LinearLayout(this).apply {
+        val row1 = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             setPadding(0, 0, 0, (6 * dp).toInt())
         }
-        val btnExport = makeActionBtn("EXPORT DOWNLOADS", "#22D3EE") {
-            persistInputs()
-            val path = LocalConfigManager.exportToDownloads(this)
-            Toast.makeText(
-                this,
-                if (path != null) "Saved to $path" else "Could not export localconfig.json",
-                Toast.LENGTH_LONG
-            ).show()
-        }
-        val btnCopy = makeActionBtn("COPY JSON", "#FDE047") {
-            val txt = etJson.text.toString()
-            val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-            cm.setPrimaryClip(ClipData.newPlainText("localconfig.json", txt))
-            Toast.makeText(this, "localconfig.json copied", Toast.LENGTH_SHORT).show()
-        }
-        val btnResetJson = makeActionBtn("RESET VPN JSON", "#94A3B8") {
-            val portVal = etPort.text.toString().trim().toIntOrNull()?.coerceIn(1024, 65535)
-                ?: LocalConfigManager.DEFAULT_PROXY_PORT
-            LocalConfigManager.resetCustomConfigJson(this)
-            etJson.setText(LocalConfigManager.buildDefaultConfigJson(portVal))
-        }
-        actionRow2.addView(btnExport, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.25f).apply {
-            marginEnd = (6 * dp).toInt()
-        })
-        actionRow2.addView(btnCopy, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 0.9f).apply {
-            marginEnd = (6 * dp).toInt()
-        })
-        actionRow2.addView(btnResetJson, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 0.9f))
-        root.addView(actionRow2)
-
-        if (!storageOk && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            val btnPerm = makeActionBtn("GRANT ALL FILES ACCESS (Android/data)", "#F472B6") {
-                requestStorageForLocalConfig()
+        val btnInstallCa = makeActionBtn("INSTALL SYSTEM CA (SU)", "#34D399") {
+            tvStatus.text = "Requesting su & mounting System/APEX CA store..."
+            lifecycleScope.launch {
+                val res = withContext(Dispatchers.IO) {
+                    RootCaManager.installCaToSystemStore(this@MainActivity)
+                }
+                if (res.success) {
+                    RootCaManager.setRootHttpsEnabled(this@MainActivity, true)
+                    swRootHttps.isChecked = true
+                    RootTlsMitmProxy.clearPinnedBypass()
+                }
+                Toast.makeText(this@MainActivity, res.message, Toast.LENGTH_LONG).show()
+                refreshStatusAsync()
             }
-            root.addView(btnPerm)
         }
+        val btnRemoveCa = makeActionBtn("REMOVE SYSTEM CA", "#FCA5A5") {
+            tvStatus.text = "Removing NetTrace System CA & module..."
+            lifecycleScope.launch {
+                val res = withContext(Dispatchers.IO) {
+                    RootCaManager.removeCaFromSystemStore(this@MainActivity)
+                }
+                Toast.makeText(this@MainActivity, res.message, Toast.LENGTH_LONG).show()
+                refreshStatusAsync()
+            }
+        }
+        row1.addView(btnInstallCa, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.15f).apply {
+            marginEnd = (6 * dp).toInt()
+        })
+        row1.addView(btnRemoveCa, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 0.9f))
+        root.addView(row1)
+
+        val row2 = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(0, 0, 0, (4 * dp).toInt())
+        }
+        val btnExportCrt = makeActionBtn("EXPORT CA (.CRT)", "#22D3EE") {
+            lifecycleScope.launch {
+                val saved = withContext(Dispatchers.IO) {
+                    RootCaManager.exportCaToDownloads(this@MainActivity)
+                }
+                Toast.makeText(
+                    this@MainActivity,
+                    if (saved != null) "Saved $saved" else "Failed to export NetTrace_RootCA.crt",
+                    Toast.LENGTH_LONG
+                ).show()
+            }
+        }
+        val btnClearPinned = makeActionBtn("RESET PINNED CACHE", "#FBBF24") {
+            RootTlsMitmProxy.clearPinnedBypass()
+            Toast.makeText(this, "Pinned bypass list cleared — next HTTPS retries MITM", Toast.LENGTH_SHORT).show()
+            refreshStatusAsync()
+        }
+        row2.addView(btnExportCrt, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+            marginEnd = (6 * dp).toInt()
+        })
+        row2.addView(btnClearPinned, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        root.addView(row2)
 
         val scroll = ScrollView(this).apply { addView(root) }
 
         AlertDialog.Builder(this)
-            .setTitle("VPN HTTP + localconfig.json")
+            .setTitle("Root Edition · System CA & HTTPS")
             .setView(scroll)
-            .setPositiveButton("Save & Enable") { _, _ ->
-                val portVal = persistInputs()
-                if (swHttp.isChecked) {
-                    val ok = LocalHttpProxyServer.start(this, portVal)
-                    Toast.makeText(
-                        this,
-                        if (ok) "VPN HTTP Bridge active (Port 80 + ${LocalConfigManager.VPN_GATEWAY_IP}:$portVal) · Https.json"
-                        else "Could not start HTTP bridge on port $portVal",
-                        Toast.LENGTH_LONG
-                    ).show()
-                } else {
-                    LocalHttpProxyServer.stop()
-                    Toast.makeText(this, "Port-80 HTTPS bridge disabled (raw VPN HTTP still active)", Toast.LENGTH_SHORT).show()
-                }
-                updateLocalConfigButtonUi()
-            }
-            .setNeutralButton(if (proxyActive) "Stop Bridge" else "Save Only") { _, _ ->
-                persistInputs()
-                if (proxyActive) {
-                    LocalHttpProxyServer.stop()
-                    Toast.makeText(this, "HTTP Bridge stopped", Toast.LENGTH_SHORT).show()
-                } else {
-                    Toast.makeText(this, "VPN HTTP settings saved", Toast.LENGTH_SHORT).show()
-                }
-                updateLocalConfigButtonUi()
+            .setPositiveButton("Save Settings") { _, _ ->
+                RootCaManager.setRootHttpsEnabled(this, swRootHttps.isChecked)
+                RootCaManager.setAutoBypassPinnedEnabled(this, swAutoBypass.isChecked)
+                updateRootButtonUi()
+                Toast.makeText(
+                    this,
+                    if (CaptureStore.isVpnRunning) "Saved (restart VPN capture if toggling MITM)" else "Root HTTPS settings saved",
+                    Toast.LENGTH_SHORT
+                ).show()
             }
             .setNegativeButton("Close", null)
             .show()
-    }
 
-    private fun requestStorageForLocalConfig() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            try {
-                val i = Intent(
-                    Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
-                    Uri.parse("package:$packageName")
-                )
-                allFilesAccessLauncher.launch(i)
-            } catch (_: Exception) {
-                allFilesAccessLauncher.launch(Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION))
-            }
-        } else {
-            legacyStorageLauncher.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE)
-        }
+        refreshStatusAsync()
     }
 
     private fun maybePromptAutoStopThenStartVpn() {
@@ -1122,8 +964,8 @@ class MainActivity : AppCompatActivity() {
             statusSb.appendLine("KEY: ${latest.keyHex}")
             statusSb.appendLine("IV : ${latest.ivHex}")
         } else {
-            val proxyInfo = if (CaptureStore.isHttpProxyRunning.value) "Proxy ACTIVE (127.0.0.1:${LocalHttpProxyServer.getPort()})" else "Open LOCALCFG to capture HTTP"
-            statusSb.appendLine("SESSION KEY: 0 loaded ($proxyInfo · /MajorLogin HTTP auto-extracts Session Key + IV)")
+            val rootTxt = if (CaptureStore.isRootActive.value) "Root HTTPS LIVE" else "Install System CA in ROOT CA"
+            statusSb.appendLine("SESSION KEY: 0 loaded ($rootTxt · /MajorLogin HTTPS/TCP auto-extracts Session Key + IV)")
         }
 
         if (udpKeys.isNotEmpty()) {

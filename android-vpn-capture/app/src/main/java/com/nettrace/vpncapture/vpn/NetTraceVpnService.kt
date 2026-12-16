@@ -21,8 +21,8 @@ import com.nettrace.vpncapture.decoder.ProtocolDecoder
 import com.nettrace.vpncapture.model.Direction
 import com.nettrace.vpncapture.model.ProtocolType
 import com.nettrace.vpncapture.model.RawPacketEvent
-import com.nettrace.vpncapture.proxy.LocalConfigManager
-import com.nettrace.vpncapture.proxy.LocalHttpProxyServer
+import com.nettrace.vpncapture.root.RootCaManager
+import com.nettrace.vpncapture.root.RootTlsMitmProxy
 import com.nettrace.vpncapture.storage.CaptureStore
 import kotlinx.coroutines.*
 import kotlinx.coroutines.channels.BufferOverflow
@@ -48,7 +48,6 @@ class NetTraceVpnService : VpnService() {
         const val EXTRA_FREEFIRE_ONLY = "extra_freefire_only"
 
         private const val VPN_ADDR = "10.8.0.2"
-        private const val VPN_HTTP_GATEWAY_IP = "10.8.0.1"
         private const val VPN_MTU = 1500
         private const val NOTIF_ID = 7071
         private const val CHANNEL_ID = "nettrace_vpn_channel"
@@ -219,8 +218,14 @@ class NetTraceVpnService : VpnService() {
         sawAnyGameTraffic = false
         CaptureStore.setVpnRunning(true)
         CaptureStore.startSession(applicationContext)
-        if (LocalConfigManager.isHttpCaptureEnabled(applicationContext)) {
-            LocalHttpProxyServer.start(applicationContext)
+        if (RootCaManager.isRootHttpsEnabled(applicationContext) &&
+            RootCaManager.isSystemCaPresentOnDevice(applicationContext)
+        ) {
+            RootTlsMitmProxy.start(
+                context = applicationContext,
+                protectFn = { sock -> protect(sock) },
+                emitFn = { ev -> captureQueue.trySend(ev) }
+            )
         }
 
         // 1. Background async decoder worker (strictly decoupled from forwarding hot path)
@@ -420,21 +425,19 @@ class NetTraceVpnService : VpnService() {
                 val ch = SocketChannel.open()
                 ch.configureBlocking(false)
 
-                val httpBridgeEnabled = LocalConfigManager.isHttpCaptureEnabled(applicationContext)
-                val configuredProxyPort = LocalConfigManager.getProxyPort(applicationContext)
-                val isVpnHttpBridge = pkt.dstIp == VPN_HTTP_GATEWAY_IP ||
-                    (httpBridgeEnabled && pkt.dstPort == 80) ||
-                    (pkt.dstIp == LocalConfigManager.PROXY_HOST && pkt.dstPort == configuredProxyPort)
+                val useRootMitm = RootTlsMitmProxy.isRunning() &&
+                    pkt.dstPort == 443 &&
+                    !RootTlsMitmProxy.isPinnedBypass(pkt.dstIp, pkt.dstPort)
 
-                val targetConnectAddr = if (isVpnHttpBridge) {
-                    if (!LocalHttpProxyServer.isRunning()) {
-                        LocalHttpProxyServer.start(applicationContext, configuredProxyPort)
-                    }
+                val targetConnectAddr = if (useRootMitm) {
                     try {
                         protect(ch.socket())
                     } catch (_: Exception) {
                     }
-                    InetSocketAddress(LocalConfigManager.PROXY_HOST, LocalHttpProxyServer.getPort())
+                    ch.bind(InetSocketAddress(InetAddress.getByName("127.0.0.1"), 0))
+                    val localPort = ch.socket().localPort
+                    RootTlsMitmProxy.registerTarget(localPort, pkt.dstIp, pkt.dstPort)
+                    InetSocketAddress(InetAddress.getByName("127.0.0.1"), RootTlsMitmProxy.getPort())
                 } else {
                     if (!protect(ch.socket())) {
                         ch.close()
@@ -453,8 +456,7 @@ class NetTraceVpnService : VpnService() {
 
                 val connectedNow = ch.connect(targetConnectAddr)
                 val initSeq = ((System.nanoTime() xor (pkt.srcPort.toLong() shl 16)) and 0x7FFFFFFFL)
-                // Bridged HTTP flows are decoded & logged cleanly by LocalHttpProxyServer into Https.json
-                val exclude = isVpnHttpBridge || isExcludedPort(pkt.dstPort) || isExcludedPort(pkt.srcPort)
+                val exclude = useRootMitm || isExcludedPort(pkt.dstPort) || isExcludedPort(pkt.srcPort)
 
                 val session = TcpSession(
                     keyStr = key,
@@ -1060,7 +1062,7 @@ class NetTraceVpnService : VpnService() {
         if (!running && !CaptureStore.isVpnRunning) return
         running = false
         CaptureStore.setVpnRunning(false)
-        LocalHttpProxyServer.stop()
+        RootTlsMitmProxy.stop()
         try { tunInterface?.close() } catch (_: Exception) {}
         try { selector?.close() } catch (_: Exception) {}
         udpSessions.values.forEach { closeUdpSession(it) }

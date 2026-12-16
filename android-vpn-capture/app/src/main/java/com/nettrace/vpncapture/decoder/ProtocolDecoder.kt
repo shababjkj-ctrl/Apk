@@ -192,7 +192,30 @@ object ProtocolDecoder {
                 val ptype = ((remainder[0].toInt() and 0xFF) shl 8) or (remainder[1].toInt() and 0xFF)
                 if (ptype in SKIP_TCP_TYPES) return emptyList()
             }
-            return listOf(decodeSingleTcp(seqProvider(), event, remainder, isReassembled = false))
+            val trimmedRemainder = trimLeadingCrLf(remainder)
+            if (looksLikeHttp(trimmedRemainder)) {
+                val out = ArrayList<DecodedPacket>(2)
+                var rest = trimmedRemainder
+                while (looksLikeHttp(rest)) {
+                    val popped = tryPopHttpMessage(rest) ?: break
+                    val (msg, consumed) = popped
+                    out.add(
+                        decodeSingleTcp(
+                            seq = seqProvider(),
+                            event = event,
+                            data = if (msg.rawWireBytes.isNotEmpty()) msg.rawWireBytes else rest,
+                            isReassembled = true,
+                            forcedHttp = msg
+                        )
+                    )
+                    rest = trimLeadingCrLf(rest.copyOfRange(consumed, rest.size))
+                }
+                if (rest.isNotEmpty()) {
+                    out.add(decodeSingleTcp(seqProvider(), event, rest, isReassembled = true))
+                }
+                return out
+            }
+            return listOf(decodeSingleTcp(seqProvider(), event, remainder, isReassembled = true))
         }
 
         val data = event.payload
@@ -378,23 +401,39 @@ object ProtocolDecoder {
             sourcePrefix = "http_raw:${firstLine.take(40)}"
         ))
 
-        // 1. Direct Protobuf
-        if (looksLikeProto(decompressed) && isValidProtobuf(decompressed)) {
-            val tree = decodeProtobufRecursive(decompressed)
-            if (tree.isNotEmpty()) {
-                if (config.autoDetectRudp) passivelyInspectMatchFrame(tree)
-                val (uid, nick) = extractPlayerIdentities(tree, null)
-                val method = if (keyFound) "HTTP_KEY" else "${defaultMethod}_PROTO"
-                return HttpBodyDecodeResult(
-                    plainBytes = decompressed,
-                    tree = tree,
-                    text = null,
-                    keyFound = keyFound,
-                    methodTag = method,
-                    uid = uid,
-                    nick = nick,
-                    detailLine = "HTTP Protobuf (${tree.size} fields · ${decompressed.size}B)"
-                )
+        // 1. Direct Protobuf (or 4-byte length-prefixed Protobuf)
+        val protoCandidates = buildList {
+            add(decompressed)
+            if (decompressed.size > 6) {
+                val beLen = readU32BE(decompressed, 0)
+                val leLen = (decompressed[0].toInt() and 0xFF) or
+                    ((decompressed[1].toInt() and 0xFF) shl 8) or
+                    ((decompressed[2].toInt() and 0xFF) shl 16) or
+                    ((decompressed[3].toInt() and 0xFF) shl 24)
+                if (beLen == decompressed.size - 4 || leLen == decompressed.size - 4) {
+                    add(decompressed.copyOfRange(4, decompressed.size))
+                }
+            }
+        }
+        for (protoBuf in protoCandidates) {
+            if (looksLikeProto(protoBuf) && isValidProtobuf(protoBuf)) {
+                val tree = decodeProtobufRecursive(protoBuf)
+                if (tree.isNotEmpty()) {
+                    keyFound = tryExtractSessionKeys(protoBuf, "", "http_proto") || keyFound
+                    if (config.autoDetectRudp) passivelyInspectMatchFrame(tree)
+                    val (uid, nick) = extractPlayerIdentities(tree, null)
+                    val method = if (keyFound) "HTTP_KEY" else "${defaultMethod}_PROTO"
+                    return HttpBodyDecodeResult(
+                        plainBytes = protoBuf,
+                        tree = tree,
+                        text = null,
+                        keyFound = keyFound,
+                        methodTag = method,
+                        uid = uid,
+                        nick = nick,
+                        detailLine = "HTTP Protobuf (${tree.size} fields · ${protoBuf.size}B)"
+                    )
+                }
             }
         }
 
@@ -413,7 +452,8 @@ object ProtocolDecoder {
                 if (offset >= decompressed.size) continue
                 val subLen = decompressed.size - offset
                 if (subLen < 16 || subLen % 16 != 0) continue
-                val pt = aesDecryptCbc(decompressed.copyOfRange(offset, decompressed.size), k, iv) ?: continue
+                val rawPt = aesDecryptCbc(decompressed.copyOfRange(offset, decompressed.size), k, iv) ?: continue
+                val pt = decompressHttpBody(rawPt, "")
                 if (looksLikeProto(pt) && isValidProtobuf(pt)) {
                     val tree = decodeProtobufRecursive(pt)
                     if (tree.isNotEmpty()) {
@@ -450,58 +490,82 @@ object ProtocolDecoder {
             }
         }
 
-        // 3. Printable UTF-8 / JSON / Base64-wrapped binary
+        // 3. Printable UTF-8 / JSON / Form-Encoded / Base64 / Hex-wrapped binary
         val utf8 = tryDecodePrintableUtf8(decompressed)
         if (utf8 != null) {
             val trimmed = utf8.trim()
-            if (trimmed.length >= 24 && trimmed.length % 4 == 0 &&
-                trimmed.all { it in 'A'..'Z' || it in 'a'..'z' || it in '0'..'9' || it == '+' || it == '/' || it == '=' || it == '-' || it == '_' }
-            ) {
-                val b64 = try {
-                    Base64.decode(trimmed, if ('-' in trimmed || '_' in trimmed) Base64.URL_SAFE else Base64.DEFAULT)
-                } catch (_: Exception) {
-                    null
+            val encodedBlob: ByteArray? = when {
+                trimmed.length >= 16 && trimmed.length % 2 == 0 &&
+                    trimmed.all { it in '0'..'9' || it in 'a'..'f' || it in 'A'..'F' } -> {
+                    hexToBytesOrNull(trimmed)
                 }
-                if (b64 != null && b64.size >= 4) {
-                    if (looksLikeProto(b64) && isValidProtobuf(b64)) {
-                        val tree = decodeProtobufRecursive(b64)
-                        if (tree.isNotEmpty()) {
-                            keyFound = tryExtractSessionKeys(b64, "", "http_b64") || keyFound
-                            if (config.autoDetectRudp) passivelyInspectMatchFrame(tree)
-                            val (uid, nick) = extractPlayerIdentities(tree, null)
+                trimmed.length >= 24 && trimmed.length % 4 == 0 &&
+                    trimmed.all { it in 'A'..'Z' || it in 'a'..'z' || it in '0'..'9' || it == '+' || it == '/' || it == '=' || it == '-' || it == '_' } -> {
+                    try {
+                        Base64.decode(trimmed, if ('-' in trimmed || '_' in trimmed) Base64.URL_SAFE else Base64.DEFAULT)
+                    } catch (_: Exception) {
+                        null
+                    }
+                }
+                else -> null
+            }
+
+            if (encodedBlob != null && encodedBlob.size >= 4) {
+                val blob = decompressHttpBody(encodedBlob, "")
+                if (looksLikeProto(blob) && isValidProtobuf(blob)) {
+                    val tree = decodeProtobufRecursive(blob)
+                    if (tree.isNotEmpty()) {
+                        keyFound = tryExtractSessionKeys(blob, "", "http_b64") || keyFound
+                        if (config.autoDetectRudp) passivelyInspectMatchFrame(tree)
+                        val (uid, nick) = extractPlayerIdentities(tree, null)
+                        return HttpBodyDecodeResult(
+                            plainBytes = blob,
+                            tree = tree,
+                            text = utf8,
+                            keyFound = keyFound,
+                            methodTag = if (keyFound) "HTTP_KEY" else "${defaultMethod}_B64_PROTO",
+                            uid = uid,
+                            nick = nick,
+                            detailLine = "Encoded HTTP Protobuf (${tree.size} fields)"
+                        )
+                    }
+                }
+                for ((aesLabel, k, iv) in keyPairs) {
+                    if (blob.size >= 16 && blob.size % 16 == 0) {
+                        val rawPt = aesDecryptCbc(blob, k, iv) ?: continue
+                        val pt = decompressHttpBody(rawPt, "")
+                        if (looksLikeProto(pt) && isValidProtobuf(pt)) {
+                            val tree = decodeProtobufRecursive(pt)
+                            if (tree.isNotEmpty()) {
+                                keyFound = tryExtractSessionKeys(pt, "", "http_b64_aes") || keyFound
+                                if (config.autoDetectRudp) passivelyInspectMatchFrame(tree)
+                                val (uid, nick) = extractPlayerIdentities(tree, null)
+                                return HttpBodyDecodeResult(
+                                    plainBytes = pt,
+                                    tree = tree,
+                                    text = null,
+                                    keyFound = keyFound,
+                                    methodTag = if (keyFound) "HTTP_KEY" else "${aesLabel}_B64",
+                                    uid = uid,
+                                    nick = nick,
+                                    detailLine = "Decrypted Encoded HTTP ($aesLabel · ${tree.size} proto fields)"
+                                )
+                            }
+                        }
+                        val ptTxt = tryDecodePrintableUtf8(pt)
+                        if (ptTxt != null && ptTxt.isNotBlank() && ptTxt.any { it.isLetterOrDigit() }) {
+                            val pretty = prettyPrintJsonIfValid(ptTxt)
+                            val (uid, nick) = extractPlayerIdentities(null, pretty)
                             return HttpBodyDecodeResult(
-                                plainBytes = b64,
-                                tree = tree,
-                                text = utf8,
+                                plainBytes = pt,
+                                tree = emptyList(),
+                                text = pretty,
                                 keyFound = keyFound,
-                                methodTag = if (keyFound) "HTTP_KEY" else "${defaultMethod}_B64_PROTO",
+                                methodTag = "${aesLabel}_B64",
                                 uid = uid,
                                 nick = nick,
-                                detailLine = "Base64 HTTP Protobuf (${tree.size} fields)"
+                                detailLine = "Decrypted Encoded HTTP text ($aesLabel): ${pretty.replace('\n', ' ').take(96)}"
                             )
-                        }
-                    }
-                    for ((aesLabel, k, iv) in keyPairs) {
-                        if (b64.size >= 16 && b64.size % 16 == 0) {
-                            val pt = aesDecryptCbc(b64, k, iv)
-                            if (pt != null && looksLikeProto(pt) && isValidProtobuf(pt)) {
-                                val tree = decodeProtobufRecursive(pt)
-                                if (tree.isNotEmpty()) {
-                                    keyFound = tryExtractSessionKeys(pt, "", "http_b64_aes") || keyFound
-                                    if (config.autoDetectRudp) passivelyInspectMatchFrame(tree)
-                                    val (uid, nick) = extractPlayerIdentities(tree, null)
-                                    return HttpBodyDecodeResult(
-                                        plainBytes = pt,
-                                        tree = tree,
-                                        text = null,
-                                        keyFound = keyFound,
-                                        methodTag = if (keyFound) "HTTP_KEY" else "${aesLabel}_B64",
-                                        uid = uid,
-                                        nick = nick,
-                                        detailLine = "Decrypted Base64 HTTP ($aesLabel · ${tree.size} proto fields)"
-                                    )
-                                }
-                            }
                         }
                     }
                 }
@@ -1962,11 +2026,12 @@ object ProtocolDecoder {
                 }
             }
 
-            if (looksLikeHttp(state.bytes)) {
+            if (looksLikeHttp(trimLeadingCrLf(state.bytes))) {
+                state.bytes = trimLeadingCrLf(state.bytes)
                 while (looksLikeHttp(state.bytes)) {
                     val parsed = tryPopHttpMessage(state.bytes) ?: break
                     val (msg, consumed) = parsed
-                    state.bytes = state.bytes.copyOfRange(consumed, state.bytes.size)
+                    state.bytes = trimLeadingCrLf(state.bytes.copyOfRange(consumed, state.bytes.size))
                     results.add(AssembledTcpResult(httpMessage = msg, fromMultiChunk = true))
                 }
                 return results
@@ -1982,24 +2047,35 @@ object ProtocolDecoder {
         }
     }
 
-    private fun parseSingleHttpPacket(data: ByteArray): ParsedHttpPacket? {
-        if (!looksLikeHttp(data)) return null
-        val split = findHeaderBodySplit(data)
-        if (split == null) {
-            val preview = String(data, 0, min(data.size, 96), Charsets.UTF_8).replace("\r\n", " ")
-            return ParsedHttpPacket(preview, preview, "", ByteArray(0), data)
+    private fun trimLeadingCrLf(buf: ByteArray): ByteArray {
+        var idx = 0
+        while (idx < buf.size && (buf[idx] == '\r'.code.toByte() || buf[idx] == '\n'.code.toByte())) {
+            idx++
         }
-        val hdrText = String(data, 0, split.firstHeaderEnd, Charsets.US_ASCII)
+        return if (idx == 0) buf else buf.copyOfRange(idx, buf.size)
+    }
+
+    private fun parseSingleHttpPacket(data: ByteArray): ParsedHttpPacket? {
+        val clean = trimLeadingCrLf(data)
+        if (!looksLikeHttp(clean)) return null
+        val split = findHeaderBodySplit(clean)
+        if (split == null) {
+            val preview = String(clean, 0, min(clean.size, 96), Charsets.UTF_8).replace("\r\n", " ")
+            return ParsedHttpPacket(preview, preview, "", ByteArray(0), clean)
+        }
+        val hdrText = String(clean, 0, split.firstHeaderEnd, Charsets.US_ASCII)
         val firstLine = hdrText.lineSequence().firstOrNull()?.trim() ?: "HTTP"
         val enc = extractHeaderValue(hdrText, "content-encoding")
         val te = extractHeaderValue(hdrText, "transfer-encoding").lowercase(Locale.US)
-        val rawBody = data.copyOfRange(split.bodyStart, data.size)
+        val rawBody = clean.copyOfRange(split.bodyStart, clean.size)
         val finalBody = if ("chunked" in te) {
-            decodeChunkedHttpBody(data, split.bodyStart)?.first ?: rawBody
+            decodeChunkedHttpBody(clean, split.bodyStart)?.first
+                ?: decodeChunkedHttpBodyLenient(clean, split.bodyStart)
+                ?: rawBody
         } else {
             rawBody
         }
-        return ParsedHttpPacket(firstLine, hdrText, enc, finalBody, data)
+        return ParsedHttpPacket(firstLine, hdrText, enc, finalBody, clean)
     }
 
     private fun tryPopHttpMessage(buf: ByteArray): Pair<ParsedHttpPacket, Int>? {
@@ -2025,11 +2101,17 @@ object ProtocolDecoder {
         }
 
         val upperFirst = firstLine.uppercase(Locale.US)
-        val isBodylessRequest = upperFirst.startsWith("GET ") ||
+        val statusCode = if (upperFirst.startsWith("HTTP/")) {
+            upperFirst.substringAfter(' ', "").trimStart().substringBefore(' ').toIntOrNull()
+        } else null
+        val isBodylessMessage = upperFirst.startsWith("GET ") ||
             upperFirst.startsWith("HEAD ") ||
             upperFirst.startsWith("DELETE ") ||
-            upperFirst.startsWith("OPTIONS ")
-        if (isBodylessRequest) {
+            upperFirst.startsWith("OPTIONS ") ||
+            statusCode == 204 ||
+            statusCode == 304 ||
+            (statusCode != null && statusCode in 100..199)
+        if (isBodylessMessage) {
             val wire = buf.copyOfRange(0, split.bodyStart)
             return ParsedHttpPacket(firstLine, hdrText, enc, ByteArray(0), wire) to split.bodyStart
         }
@@ -2088,7 +2170,7 @@ object ProtocolDecoder {
             val chunkSize = sizeLine.toIntOrNull(16) ?: return null
             pos = lineEnd + 2
             if (chunkSize == 0) {
-                if (pos + 2 > buf.size) return null
+                if (pos + 2 > buf.size) return out.toByteArray() to buf.size
                 return out.toByteArray() to (pos + 2)
             }
             if (pos + chunkSize + 2 > buf.size) return null
@@ -2096,6 +2178,32 @@ object ProtocolDecoder {
             pos += chunkSize + 2
         }
         return null
+    }
+
+    private fun decodeChunkedHttpBodyLenient(buf: ByteArray, start: Int): ByteArray? {
+        val out = ByteArrayOutputStream()
+        var pos = start
+        var parsedAnyChunk = false
+        while (pos < buf.size) {
+            var lineEnd = -1
+            for (i in pos until buf.size - 1) {
+                if (buf[i] == '\r'.code.toByte() && buf[i + 1] == '\n'.code.toByte()) {
+                    lineEnd = i
+                    break
+                }
+            }
+            if (lineEnd < 0) break
+            val sizeLine = String(buf, pos, lineEnd - pos, Charsets.US_ASCII).substringBefore(';').trim()
+            val chunkSize = sizeLine.toIntOrNull(16) ?: break
+            pos = lineEnd + 2
+            parsedAnyChunk = true
+            if (chunkSize == 0) break
+            val avail = min(chunkSize, buf.size - pos)
+            if (avail > 0) out.write(buf, pos, avail)
+            if (pos + chunkSize + 2 > buf.size) break
+            pos += chunkSize + 2
+        }
+        return if (parsedAnyChunk && out.size() > 0) out.toByteArray() else null
     }
 
     private fun decompressHttpBody(raw: ByteArray, encoding: String): ByteArray {

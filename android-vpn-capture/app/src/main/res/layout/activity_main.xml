@@ -29,7 +29,7 @@
         android:layout_marginTop="2dp"
         android:fontFamily="monospace"
         android:letterSpacing="0.04"
-        android:text="PASSIVE VPN TELEMETRY · FREE FIRE"
+        android:text="ROOT VPN + HTTPS TELEMETRY · FREE FIRE"
         android:textColor="#22D3EE"
         android:textSize="10sp"
         app:layout_constraintEnd_toStartOf="@id/btnUpdateApp"
@@ -354,16 +354,16 @@
             android:orientation="horizontal">
 
             <TextView
-                android:id="@+id/btnLocalConfig"
+                android:id="@+id/btnRootSetup"
                 android:layout_width="0dp"
                 android:layout_height="38dp"
-                android:layout_weight="1.25"
+                android:layout_weight="1.15"
                 android:background="@drawable/bg_cyber_outline"
                 android:clickable="true"
                 android:focusable="true"
                 android:fontFamily="monospace"
                 android:gravity="center"
-                android:text="HTTP CFG"
+                android:text="ROOT CA"
                 android:textColor="#F472B6"
                 android:textSize="10.5sp"
                 android:textStyle="bold" />

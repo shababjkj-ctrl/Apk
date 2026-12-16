@@ -60,7 +60,9 @@ object CaptureStore {
 
     val lastError = MutableStateFlow<String?>(null)
     val isOverlayRunning = MutableStateFlow(false)
-    val isHttpProxyRunning = MutableStateFlow(false)
+    val isRootActive = MutableStateFlow(false)
+    val mitmDecryptCount = MutableStateFlow(0L)
+    val pinnedBypassHosts = MutableStateFlow<List<String>>(emptyList())
     val vpnRunningState = MutableStateFlow(false)
     val cmdLabelsFlow = MutableStateFlow<Map<Int, String>>(emptyMap())
     val tlsFlowCount = MutableStateFlow(0L)
@@ -629,6 +631,7 @@ object CaptureStore {
             tlsFlowCount.value = 0L
             sessionKeyCount.value = 0
             udpKeyCount.value = 0
+            mitmDecryptCount.value = 0L
             _liveRate.value = LiveRate()
             _stats.value = CaptureStats()
             _packetFeed.value = emptyList()
@@ -680,7 +683,7 @@ object CaptureStore {
             val totalCategorized = udpRawJson.length() + tcpRawJson.length() + httpJson.length()
             listOf(
                 CaptureFileEntry("By Packet Type (Zone/Move/Fire/Dmg/Http)", "Packet_Categories.json", File(dir, "Packet_Categories.json"), totalCategorized),
-                CaptureFileEntry("HTTP / LocalConfig APIs", "Https.json", File(dir, "Https.json"), httpJson.length()),
+                CaptureFileEntry("HTTP Traffic (VPN)", "Https.json", File(dir, "Https.json"), httpJson.length()),
                 CaptureFileEntry("UDP Raw", "Udp_PaCkets.json", File(dir, "Udp_PaCkets.json"), udpRawJson.length()),
                 CaptureFileEntry("TCP Raw", "Tcp_PaCket.json", File(dir, "Tcp_PaCket.json"), tcpRawJson.length()),
                 CaptureFileEntry("UDP Decoded", "Udp_DeCoded_DaTa.json", File(dir, "Udp_DeCoded_DaTa.json"), udpDecodedJson.length()),

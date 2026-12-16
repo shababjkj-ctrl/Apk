@@ -1,0 +1,564 @@
+package com.nettrace.vpncapture.root
+
+import android.content.ContentValues
+import android.content.Context
+import android.os.Build
+import android.os.Environment
+import android.provider.MediaStore
+import android.util.Base64
+import org.bouncycastle.asn1.DERUTF8String
+import org.bouncycastle.asn1.x500.X500Name
+import org.bouncycastle.asn1.x500.X500NameBuilder
+import org.bouncycastle.asn1.x500.style.BCStyle
+import org.bouncycastle.asn1.x509.BasicConstraints
+import org.bouncycastle.asn1.x509.ExtendedKeyUsage
+import org.bouncycastle.asn1.x509.Extension
+import org.bouncycastle.asn1.x509.GeneralName
+import org.bouncycastle.asn1.x509.GeneralNames
+import org.bouncycastle.asn1.x509.KeyPurposeId
+import org.bouncycastle.asn1.x509.KeyUsage
+import org.bouncycastle.cert.jcajce.JcaX509CertificateConverter
+import org.bouncycastle.cert.jcajce.JcaX509ExtensionUtils
+import org.bouncycastle.cert.jcajce.JcaX509v3CertificateBuilder
+import org.bouncycastle.jce.provider.BouncyCastleProvider
+import org.bouncycastle.operator.jcajce.JcaContentSignerBuilder
+import java.io.ByteArrayInputStream
+import java.io.File
+import java.io.FileOutputStream
+import java.math.BigInteger
+import java.net.InetAddress
+import java.security.KeyPair
+import java.security.KeyPairGenerator
+import java.security.KeyStore
+import java.security.MessageDigest
+import java.security.PrivateKey
+import java.security.SecureRandom
+import java.security.cert.X509Certificate
+import java.util.Date
+import java.util.Locale
+import java.util.concurrent.TimeUnit
+import javax.net.ssl.KeyManagerFactory
+import javax.net.ssl.SSLContext
+
+object RootCaManager {
+    private const val PREF_ROOT = "nettrace_root_prefs"
+    private const val KEY_ROOT_HTTPS_ENABLED = "root_https_enabled"
+    private const val KEY_AUTO_BYPASS_PINNED = "auto_bypass_pinned"
+
+    private const val CA_FILE_NAME = "nettrace_ca.p12"
+    private const val CA_ALIAS = "nettrace_ca"
+    private val CA_PASSWORD = charArrayOf('n', 'e', 't', 't', 'r', 'a', 'c', 'e')
+
+    private val lock = Any()
+    private val random = SecureRandom()
+    private val bcProvider = BouncyCastleProvider()
+
+    private var cachedCaKey: PrivateKey? = null
+    private var cachedCaCert: X509Certificate? = null
+    private var cachedCaX500Name: X500Name? = null
+
+    private val hostSslCache = object : LinkedHashMap<String, SSLContext>(64, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, SSLContext>?): Boolean {
+            return size > 96
+        }
+    }
+
+    data class RootStatus(
+        val hasRoot: Boolean,
+        val suDetail: String,
+        val systemCaInstalled: Boolean,
+        val apexCaInstalled: Boolean,
+        val magiskModuleInstalled: Boolean,
+        val caHashFile: String
+    )
+
+    data class RootActionResult(
+        val success: Boolean,
+        val message: String
+    )
+
+    private fun prefs(context: Context) =
+        context.applicationContext.getSharedPreferences(PREF_ROOT, Context.MODE_PRIVATE)
+
+    fun isRootHttpsEnabled(context: Context): Boolean {
+        val p = prefs(context)
+        return p.getBoolean(KEY_ROOT_HTTPS_ENABLED, true)
+    }
+
+    fun setRootHttpsEnabled(context: Context, enabled: Boolean) {
+        prefs(context).edit().putBoolean(KEY_ROOT_HTTPS_ENABLED, enabled).apply()
+    }
+
+    fun isAutoBypassPinnedEnabled(context: Context): Boolean {
+        return prefs(context).getBoolean(KEY_AUTO_BYPASS_PINNED, true)
+    }
+
+    fun setAutoBypassPinnedEnabled(context: Context, enabled: Boolean) {
+        prefs(context).edit().putBoolean(KEY_AUTO_BYPASS_PINNED, enabled).apply()
+    }
+
+    fun isSystemCaPresentOnDevice(context: Context): Boolean {
+        val hashName = getCaHashFileName(context)
+        return File("/system/etc/security/cacerts/$hashName").exists() ||
+            File("/apex/com.android.conscrypt/cacerts/$hashName").exists()
+    }
+
+    private fun buildCaX500Name(): X500Name {
+        return X500NameBuilder(BCStyle.INSTANCE)
+            .addRDN(BCStyle.O, DERUTF8String("nettrace"))
+            .addRDN(BCStyle.CN, DERUTF8String("nettrace"))
+            .build()
+    }
+
+    fun ensureCa(context: Context): Pair<PrivateKey, X509Certificate> = synchronized(lock) {
+        val existingKey = cachedCaKey
+        val existingCert = cachedCaCert
+        if (existingKey != null && existingCert != null) {
+            return existingKey to existingCert
+        }
+
+        val dir = File(context.applicationContext.filesDir, "certs").apply { mkdirs() }
+        val p12File = File(dir, CA_FILE_NAME)
+        if (p12File.exists()) {
+            try {
+                val ks = KeyStore.getInstance("PKCS12")
+                p12File.inputStream().use { ks.load(it, CA_PASSWORD) }
+                val key = ks.getKey(CA_ALIAS, CA_PASSWORD) as? PrivateKey
+                val cert = ks.getCertificate(CA_ALIAS) as? X509Certificate
+                if (key != null && cert != null && cert.notAfter.after(Date())) {
+                    cachedCaKey = key
+                    cachedCaCert = cert
+                    cachedCaX500Name = X500Name.getInstance(cert.subjectX500Principal.encoded)
+                    return key to cert
+                }
+            } catch (_: Exception) {
+            }
+        }
+
+        val kpg = KeyPairGenerator.getInstance("RSA")
+        kpg.initialize(2048, random)
+        val kp: KeyPair = kpg.generateKeyPair()
+
+        val now = System.currentTimeMillis()
+        val notBefore = Date(now - 24L * 3600_000L)
+        val notAfter = Date(now + 3650L * 24L * 3600_000L)
+        val serial = BigInteger(64, random).abs().max(BigInteger.ONE)
+
+        val subject = buildCaX500Name()
+        val builder = JcaX509v3CertificateBuilder(
+            subject,
+            serial,
+            notBefore,
+            notAfter,
+            subject,
+            kp.public
+        )
+        val extUtils = JcaX509ExtensionUtils()
+        builder.addExtension(Extension.basicConstraints, true, BasicConstraints(true))
+        builder.addExtension(
+            Extension.keyUsage,
+            true,
+            KeyUsage(KeyUsage.keyCertSign or KeyUsage.cRLSign or KeyUsage.digitalSignature)
+        )
+        builder.addExtension(
+            Extension.subjectKeyIdentifier,
+            false,
+            extUtils.createSubjectKeyIdentifier(kp.public)
+        )
+
+        val signer = JcaContentSignerBuilder("SHA256withRSA").build(kp.private)
+        val certHolder = builder.build(signer)
+        val cert = JcaX509CertificateConverter()
+            .setProvider(bcProvider)
+            .getCertificate(certHolder)
+
+        val ks = KeyStore.getInstance("PKCS12")
+        ks.load(null, null)
+        ks.setKeyEntry(CA_ALIAS, kp.private, CA_PASSWORD, arrayOf(cert))
+        FileOutputStream(p12File).use { ks.store(it, CA_PASSWORD) }
+
+        cachedCaKey = kp.private
+        cachedCaCert = cert
+        cachedCaX500Name = subject
+        return kp.private to cert
+    }
+
+    fun getCaHashFileName(context: Context): String {
+        ensureCa(context)
+        val x500 = cachedCaX500Name ?: buildCaX500Name()
+        val encoded = x500.encoded
+        // Strip outer ASN.1 SEQUENCE header so SHA-1 matches OpenSSL X509_NAME_hash canonical form
+        val innerStart = if (encoded.size >= 2 && (encoded[0].toInt() and 0xFF) == 0x30) {
+            val lenByte = encoded[1].toInt() and 0xFF
+            if ((lenByte and 0x80) == 0) 2 else 2 + (lenByte and 0x7F)
+        } else 0
+        val digest = MessageDigest.getInstance("SHA-1")
+        digest.update(encoded, innerStart, encoded.size - innerStart)
+        val md = digest.digest()
+        val hashVal = ((md[0].toLong() and 0xFFL) or
+            ((md[1].toLong() and 0xFFL) shl 8) or
+            ((md[2].toLong() and 0xFFL) shl 16) or
+            ((md[3].toLong() and 0xFFL) shl 24)) and 0xFFFFFFFFL
+        return "%08x.0".format(Locale.US, hashVal)
+    }
+
+    fun getCaPemText(context: Context): String {
+        val (_, cert) = ensureCa(context)
+        val b64 = Base64.encodeToString(cert.encoded, Base64.NO_WRAP)
+            .chunked(64)
+            .joinToString("\n")
+        return "-----BEGIN CERTIFICATE-----\n$b64\n-----END CERTIFICATE-----\n"
+    }
+
+    fun getOrCreateHostSslContext(context: Context, sniHost: String?, dstIp: String): SSLContext {
+        val hostKey = sniHost?.trim()?.lowercase(Locale.US)?.takeIf { it.isNotEmpty() } ?: dstIp
+        synchronized(hostSslCache) {
+            hostSslCache[hostKey]?.let { return it }
+        }
+
+        val (caKey, caCert) = ensureCa(context)
+        val caIssuer = cachedCaX500Name ?: X500Name.getInstance(caCert.subjectX500Principal.encoded)
+
+        val kpg = KeyPairGenerator.getInstance("RSA")
+        kpg.initialize(2048, random)
+        val leafKp = kpg.generateKeyPair()
+
+        val now = System.currentTimeMillis()
+        val notBefore = Date(now - 24L * 3600_000L)
+        val notAfter = Date(now + 365L * 24L * 3600_000L)
+        val serial = BigInteger(64, random).abs().max(BigInteger.ONE)
+
+        val leafSubject = X500NameBuilder(BCStyle.INSTANCE)
+            .addRDN(BCStyle.O, DERUTF8String("nettrace"))
+            .addRDN(BCStyle.CN, DERUTF8String(hostKey.take(64)))
+            .build()
+
+        val builder = JcaX509v3CertificateBuilder(
+            caIssuer,
+            serial,
+            notBefore,
+            notAfter,
+            leafSubject,
+            leafKp.public
+        )
+        val extUtils = JcaX509ExtensionUtils()
+        builder.addExtension(Extension.basicConstraints, false, BasicConstraints(false))
+        builder.addExtension(
+            Extension.keyUsage,
+            true,
+            KeyUsage(KeyUsage.digitalSignature or KeyUsage.keyEncipherment)
+        )
+        builder.addExtension(
+            Extension.extendedKeyUsage,
+            false,
+            ExtendedKeyUsage(KeyPurposeId.id_kp_serverAuth)
+        )
+        builder.addExtension(
+            Extension.authorityKeyIdentifier,
+            false,
+            extUtils.createAuthorityKeyIdentifier(caCert)
+        )
+        builder.addExtension(
+            Extension.subjectKeyIdentifier,
+            false,
+            extUtils.createSubjectKeyIdentifier(leafKp.public)
+        )
+
+        val sanList = mutableListOf<GeneralName>()
+        val isIpHost = isIpv4Literal(hostKey)
+        if (!isIpHost && !sniHost.isNullOrBlank()) {
+            sanList.add(GeneralName(GeneralName.dNSName, sniHost.trim()))
+        }
+        if (isIpv4Literal(dstIp)) {
+            try {
+                sanList.add(GeneralName(GeneralName.iPAddress, InetAddress.getByName(dstIp).hostAddress))
+            } catch (_: Exception) {
+                sanList.add(GeneralName(GeneralName.dNSName, dstIp))
+            }
+        }
+        if (sanList.isEmpty()) {
+            sanList.add(GeneralName(GeneralName.dNSName, hostKey))
+        }
+        builder.addExtension(
+            Extension.subjectAlternativeName,
+            false,
+            GeneralNames(sanList.toTypedArray())
+        )
+
+        val signer = JcaContentSignerBuilder("SHA256withRSA").build(caKey)
+        val leafCert = JcaX509CertificateConverter()
+            .setProvider(bcProvider)
+            .getCertificate(builder.build(signer))
+
+        val leafKs = KeyStore.getInstance("PKCS12")
+        leafKs.load(null, null)
+        leafKs.setKeyEntry("host", leafKp.private, CA_PASSWORD, arrayOf(leafCert, caCert))
+
+        val kmf = KeyManagerFactory.getInstance(KeyManagerFactory.getDefaultAlgorithm())
+        kmf.init(leafKs, CA_PASSWORD)
+
+        val sslCtx = SSLContext.getInstance("TLS")
+        sslCtx.init(kmf.keyManagers, null, random)
+
+        synchronized(hostSslCache) {
+            hostSslCache[hostKey] = sslCtx
+        }
+        return sslCtx
+    }
+
+    private fun isIpv4Literal(value: String): Boolean {
+        val parts = value.split('.')
+        if (parts.size != 4) return false
+        return parts.all { p ->
+            val n = p.toIntOrNull()
+            n != null && n in 0..255
+        }
+    }
+
+    private data class ShellOut(val exitCode: Int, val stdout: String, val stderr: String)
+
+    private fun runSuCommand(script: String, timeoutSec: Long = 15L): ShellOut {
+        return try {
+            val pb = ProcessBuilder("su")
+            val proc = pb.start()
+            proc.outputStream.bufferedWriter().use { w ->
+                w.write(script)
+                w.newLine()
+                w.write("exit\n")
+                w.flush()
+            }
+            val finished = proc.waitFor(timeoutSec, TimeUnit.SECONDS)
+            if (!finished) {
+                proc.destroyForcibly()
+                return ShellOut(-1, "", "Root command timed out")
+            }
+            val out = proc.inputStream.bufferedReader().use { it.readText() }.trim()
+            val err = proc.errorStream.bufferedReader().use { it.readText() }.trim()
+            ShellOut(proc.exitValue(), out, err)
+        } catch (e: Exception) {
+            ShellOut(-1, "", e.message ?: "su not available")
+        }
+    }
+
+    fun inspectRootStatus(context: Context): RootStatus {
+        val hashName = getCaHashFileName(context)
+        val res = runSuCommand(
+            """
+            UID_STR=${'$'}(id -u 2>/dev/null || echo "")
+            SU_VER=${'$'}(su -v 2>/dev/null || magisk -v 2>/dev/null || echo "su")
+            SYS_CA=0
+            APEX_CA=0
+            MOD_CA=0
+            [ -f "/system/etc/security/cacerts/$hashName" ] && SYS_CA=1
+            [ -f "/apex/com.android.conscrypt/cacerts/$hashName" ] && APEX_CA=1
+            [ -f "/data/adb/modules/nettrace_ca/system/etc/security/cacerts/$hashName" ] && MOD_CA=1
+            echo "UID=${'$'}UID_STR|VER=${'$'}SU_VER|SYS=${'$'}SYS_CA|APEX=${'$'}APEX_CA|MOD=${'$'}MOD_CA"
+            """.trimIndent(),
+            timeoutSec = 8L
+        )
+        if (res.exitCode != 0 || !res.stdout.contains("UID=0")) {
+            return RootStatus(
+                hasRoot = false,
+                suDetail = res.stderr.ifBlank { "No root shell (su denied or unrooted device)" },
+                systemCaInstalled = false,
+                apexCaInstalled = false,
+                magiskModuleInstalled = false,
+                caHashFile = hashName
+            )
+        }
+        val map = HashMap<String, String>()
+        for (part in res.stdout.lines().lastOrNull().orEmpty().split('|')) {
+            val eq = part.indexOf('=')
+            if (eq > 0) map[part.substring(0, eq)] = part.substring(eq + 1)
+        }
+        return RootStatus(
+            hasRoot = true,
+            suDetail = map["VER"].orEmpty().ifBlank { "Root UID 0" },
+            systemCaInstalled = map["SYS"] == "1",
+            apexCaInstalled = map["APEX"] == "1",
+            magiskModuleInstalled = map["MOD"] == "1",
+            caHashFile = hashName
+        )
+    }
+
+    fun installCaToSystemStore(context: Context): RootActionResult {
+        val hashName = getCaHashFileName(context)
+        val pemText = getCaPemText(context)
+        val stageDir = File(context.applicationContext.filesDir, "certs").apply { mkdirs() }
+        val stageFile = File(stageDir, hashName)
+        stageFile.writeText(pemText)
+
+        val script = """
+            set +e
+            SRC="${stageFile.absolutePath}"
+            CA_NAME="$hashName"
+            TMP_SYS="/dev/nettrace_cacerts"
+            TMP_APEX="/dev/nettrace_apex_cacerts"
+
+            if [ ! -f "${'$'}SRC" ]; then
+              echo "ERR:CA_SOURCE_MISSING"
+              exit 2
+            fi
+
+            # 1. Persistent Magisk / KernelSU / APatch module if /data/adb/modules exists
+            MOD_OK=0
+            if [ -d "/data/adb/modules" ]; then
+              MOD_DIR="/data/adb/modules/nettrace_ca"
+              mkdir -p "${'$'}MOD_DIR/system/etc/security/cacerts"
+              cp "${'$'}SRC" "${'$'}MOD_DIR/system/etc/security/cacerts/${'$'}CA_NAME"
+              chmod 0644 "${'$'}MOD_DIR/system/etc/security/cacerts/${'$'}CA_NAME"
+              cat > "${'$'}MOD_DIR/module.prop" << 'EOF'
+id=nettrace_ca
+name=NetTrace Root CA
+version=v1.0
+versionCode=1
+author=NetTrace
+description=Installs NetTrace Root CA into system & Android 14+ Conscrypt stores
+EOF
+              cat > "${'$'}MOD_DIR/post-fs-data.sh" << 'EOF'
+#!/system/bin/sh
+MODDIR=${'$'}{0%/*}
+if [ -d "/apex/com.android.conscrypt/cacerts" ]; then
+  mkdir -p /dev/nettrace_boot_apex
+  mount -t tmpfs tmpfs /dev/nettrace_boot_apex 2>/dev/null
+  cp -f /apex/com.android.conscrypt/cacerts/* /dev/nettrace_boot_apex/ 2>/dev/null
+  cp -f "${'$'}MODDIR/system/etc/security/cacerts/"* /dev/nettrace_boot_apex/ 2>/dev/null
+  chown root:root /dev/nettrace_boot_apex/* 2>/dev/null
+  chmod 0644 /dev/nettrace_boot_apex/* 2>/dev/null
+  chcon u:object_r:system_security_cacerts_file:s0 /dev/nettrace_boot_apex/* 2>/dev/null
+  mount --bind /dev/nettrace_boot_apex /apex/com.android.conscrypt/cacerts 2>/dev/null
+fi
+EOF
+              chmod 0755 "${'$'}MOD_DIR/post-fs-data.sh"
+              MOD_OK=1
+            fi
+
+            # 2. Live tmpfs bind-mount onto /system/etc/security/cacerts (works immediately without reboot)
+            mkdir -p "${'$'}TMP_SYS"
+            umount "${'$'}TMP_SYS" 2>/dev/null || true
+            umount /system/etc/security/cacerts 2>/dev/null || true
+            mount -t tmpfs tmpfs "${'$'}TMP_SYS"
+            cp -f /system/etc/security/cacerts/* "${'$'}TMP_SYS/" 2>/dev/null || true
+            cp -f "${'$'}SRC" "${'$'}TMP_SYS/${'$'}CA_NAME"
+            chown root:root "${'$'}TMP_SYS/"* 2>/dev/null || true
+            chmod 0644 "${'$'}TMP_SYS/"* 2>/dev/null || true
+            chcon u:object_r:system_security_cacerts_file:s0 "${'$'}TMP_SYS/"* 2>/dev/null || true
+            mount --bind "${'$'}TMP_SYS" /system/etc/security/cacerts
+
+            # 3. Android 14+ Conscrypt APEX store + zygote/system_server namespace propagation
+            APEX_OK=0
+            if [ -d "/apex/com.android.conscrypt/cacerts" ]; then
+              mkdir -p "${'$'}TMP_APEX"
+              umount "${'$'}TMP_APEX" 2>/dev/null || true
+              umount /apex/com.android.conscrypt/cacerts 2>/dev/null || true
+              mount -t tmpfs tmpfs "${'$'}TMP_APEX"
+              cp -f /apex/com.android.conscrypt/cacerts/* "${'$'}TMP_APEX/" 2>/dev/null || true
+              cp -f "${'$'}SRC" "${'$'}TMP_APEX/${'$'}CA_NAME"
+              chown root:root "${'$'}TMP_APEX/"* 2>/dev/null || true
+              chmod 0644 "${'$'}TMP_APEX/"* 2>/dev/null || true
+              chcon u:object_r:system_security_cacerts_file:s0 "${'$'}TMP_APEX/"* 2>/dev/null || true
+              mount --bind "${'$'}TMP_APEX" /apex/com.android.conscrypt/cacerts
+
+              ZYGOTE_PIDS=${'$'}(pidof zygote zygote64 system_server 2>/dev/null)
+              for ZPID in ${'$'}ZYGOTE_PIDS; do
+                nsenter --mount=/proc/${'$'}ZPID/ns/mnt -- /bin/mount --bind "${'$'}TMP_APEX" /apex/com.android.conscrypt/cacerts 2>/dev/null || true
+              done
+              [ -f "/apex/com.android.conscrypt/cacerts/${'$'}CA_NAME" ] && APEX_OK=1
+            fi
+
+            SYS_OK=0
+            [ -f "/system/etc/security/cacerts/${'$'}CA_NAME" ] && SYS_OK=1
+            echo "SYS=${'$'}SYS_OK|APEX=${'$'}APEX_OK|MOD=${'$'}MOD_OK"
+        """.trimIndent()
+
+        val res = runSuCommand(script, timeoutSec = 15L)
+        if (res.exitCode != 0 && !res.stdout.contains("SYS=1")) {
+            return RootActionResult(
+                false,
+                "Root System CA install failed: ${res.stderr.ifBlank { res.stdout.ifBlank { "su denied" } }}"
+            )
+        }
+        val sysOk = res.stdout.contains("SYS=1")
+        val apexOk = res.stdout.contains("APEX=1")
+        val modOk = res.stdout.contains("MOD=1")
+        return if (sysOk || apexOk) {
+            val parts = mutableListOf<String>()
+            if (sysOk) parts.add("/system/cacerts mounted")
+            if (apexOk) parts.add("Android 14+ Conscrypt APEX mounted")
+            if (modOk) parts.add("Magisk/KSU reboot module saved")
+            RootActionResult(true, "Root CA ($hashName) installed: ${parts.joinToString(" · ")}. Force-stop & reopen Free Fire once!")
+        } else {
+            RootActionResult(false, "Could not mount Root CA into system store (${res.stderr.ifBlank { res.stdout }})")
+        }
+    }
+
+    fun removeCaFromSystemStore(context: Context): RootActionResult {
+        val hashName = getCaHashFileName(context)
+        val res = runSuCommand(
+            """
+            set +e
+            rm -rf /data/adb/modules/nettrace_ca 2>/dev/null || true
+            umount /system/etc/security/cacerts 2>/dev/null || true
+            umount /dev/nettrace_cacerts 2>/dev/null || true
+            rm -rf /dev/nettrace_cacerts 2>/dev/null || true
+            if [ -d "/apex/com.android.conscrypt/cacerts" ]; then
+              umount /apex/com.android.conscrypt/cacerts 2>/dev/null || true
+              for ZPID in ${'$'}(pidof zygote zygote64 system_server 2>/dev/null); do
+                nsenter --mount=/proc/${'$'}ZPID/ns/mnt -- /bin/umount /apex/com.android.conscrypt/cacerts 2>/dev/null || true
+              done
+              umount /dev/nettrace_apex_cacerts 2>/dev/null || true
+              rm -rf /dev/nettrace_apex_cacerts 2>/dev/null || true
+            fi
+            REM=1
+            [ -f "/system/etc/security/cacerts/$hashName" ] && REM=0
+            echo "REMOVED=${'$'}REM"
+            """.trimIndent(),
+            timeoutSec = 12L
+        )
+        return if (res.exitCode == 0 || res.stdout.contains("REMOVED=1")) {
+            RootActionResult(true, "Removed NetTrace Root CA & Magisk module cleanly.")
+        } else {
+            RootActionResult(false, "Remove failed: ${res.stderr.ifBlank { "su required" }}")
+        }
+    }
+
+    fun exportCaToDownloads(context: Context): String? {
+        val pemBytes = getCaPemText(context).toByteArray(Charsets.UTF_8)
+        val fileName = "NetTrace_RootCA.crt"
+        val subFolder = "NetTraceVPN"
+
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val resolver = context.contentResolver
+            for (mime in listOf("application/x-x509-ca-cert", "application/octet-stream", "text/plain")) {
+                try {
+                    val values = ContentValues().apply {
+                        put(MediaStore.Downloads.DISPLAY_NAME, fileName)
+                        put(MediaStore.Downloads.MIME_TYPE, mime)
+                        put(MediaStore.Downloads.RELATIVE_PATH, "${Environment.DIRECTORY_DOWNLOADS}/$subFolder")
+                        put(MediaStore.Downloads.IS_PENDING, 1)
+                    }
+                    val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values) ?: continue
+                    resolver.openOutputStream(uri)?.use { it.write(pemBytes) }
+                    val done = ContentValues().apply { put(MediaStore.Downloads.IS_PENDING, 0) }
+                    resolver.update(uri, done, null, null)
+                    return "${Environment.DIRECTORY_DOWNLOADS}/$subFolder/$fileName"
+                } catch (_: Exception) {
+                }
+            }
+            null
+        } else {
+            try {
+                @Suppress("DEPRECATION")
+                val dlDir = File(
+                    Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
+                    subFolder
+                ).apply { mkdirs() }
+                val dest = File(dlDir, fileName)
+                dest.writeBytes(pemBytes)
+                dest.absolutePath
+            } catch (_: Exception) {
+                null
+            }
+        }
+    }
+}
