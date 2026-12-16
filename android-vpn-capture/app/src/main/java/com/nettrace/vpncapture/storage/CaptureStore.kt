@@ -65,6 +65,8 @@ object CaptureStore {
     val lastError = MutableStateFlow<String?>(null)
     val isOverlayRunning = MutableStateFlow(false)
     val isRootActive = MutableStateFlow(false)
+    val isLocalConfigActive = MutableStateFlow(false)
+    val localConfigSummary = MutableStateFlow("")
     val mitmDecryptCount = MutableStateFlow(0L)
     val pinnedBypassHosts = MutableStateFlow<List<String>>(emptyList())
     val vpnRunningState = MutableStateFlow(false)
@@ -1204,6 +1206,8 @@ object CaptureStore {
                 hObj.put("flags", hdr.flags)
                 hObj.put("layout", hdr.layout)
                 hObj.put("crc7_ok", hdr.crc7Ok)
+                hdr.extId?.let { hObj.put("ext_id", it) }
+                hdr.extHex?.let { hObj.put("ext_hex", it) }
                 obj.put("udp_header", hObj)
             }
             pkt.protobufTree?.let { obj.put("protobuf", protoToJson(it)) }

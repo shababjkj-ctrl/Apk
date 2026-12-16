@@ -46,6 +46,7 @@ object RootCaManager {
     private const val PREF_ROOT = "nettrace_root_prefs"
     private const val KEY_ROOT_HTTPS_ENABLED = "root_https_enabled"
     private const val KEY_AUTO_BYPASS_PINNED = "auto_bypass_pinned"
+    private const val KEY_LOCAL_CONFIG_ENABLED = "local_config_enabled"
 
     private const val CA_FILE_NAME = "nettrace_ca.p12"
     private const val CA_ALIAS = "nettrace_ca"
@@ -108,6 +109,21 @@ object RootCaManager {
 
     fun setAutoBypassPinnedEnabled(context: Context, enabled: Boolean) {
         prefs(context).edit().putBoolean(KEY_AUTO_BYPASS_PINNED, enabled).apply()
+    }
+
+    fun isLocalConfigRelayEnabled(context: Context): Boolean {
+        return prefs(context).getBoolean(KEY_LOCAL_CONFIG_ENABLED, false)
+    }
+
+    fun setLocalConfigRelayEnabled(context: Context, enabled: Boolean) {
+        prefs(context).edit().putBoolean(KEY_LOCAL_CONFIG_ENABLED, enabled).apply()
+    }
+
+    fun runRootScript(script: String, timeoutSec: Long = 10L): Pair<Boolean, String> {
+        val out = runSuCommand(script, timeoutSec = timeoutSec, preferMountMaster = true)
+        val ok = out.exitCode == 0
+        val msg = out.stdout.ifBlank { out.stderr }
+        return ok to msg
     }
 
     fun isSystemCaPresentOnDevice(context: Context): Boolean {
@@ -363,27 +379,50 @@ object RootCaManager {
 
     private data class ShellOut(val exitCode: Int, val stdout: String, val stderr: String)
 
-    private fun runSuCommand(script: String, timeoutSec: Long = 15L): ShellOut {
-        return try {
-            val pb = ProcessBuilder("su")
-            val proc = pb.start()
-            proc.outputStream.bufferedWriter().use { w ->
-                w.write(script)
-                w.newLine()
-                w.write("exit\n")
-                w.flush()
-            }
-            val finished = proc.waitFor(timeoutSec, TimeUnit.SECONDS)
-            if (!finished) {
-                proc.destroyForcibly()
-                return ShellOut(-1, "", "Root command timed out")
-            }
-            val out = proc.inputStream.bufferedReader().use { it.readText() }.trim()
-            val err = proc.errorStream.bufferedReader().use { it.readText() }.trim()
-            ShellOut(proc.exitValue(), out, err)
-        } catch (e: Exception) {
-            ShellOut(-1, "", e.message ?: "su not available")
+    private fun runSuCommand(script: String, timeoutSec: Long = 15L, preferMountMaster: Boolean = true): ShellOut {
+        val candidates = if (preferMountMaster) {
+            listOf(listOf("su", "--mount-master"), listOf("su", "-mm"), listOf("su"))
+        } else {
+            listOf(listOf("su"))
         }
+        var lastOut = ShellOut(-1, "", "su not available")
+        for (cmd in candidates) {
+            try {
+                val pb = ProcessBuilder(cmd)
+                val proc = pb.start()
+                proc.outputStream.bufferedWriter().use { w ->
+                    w.write(script)
+                    w.newLine()
+                    w.write("exit\n")
+                    w.flush()
+                }
+                val finished = proc.waitFor(timeoutSec, TimeUnit.SECONDS)
+                if (!finished) {
+                    proc.destroyForcibly()
+                    lastOut = ShellOut(-1, "", "Root command timed out")
+                    continue
+                }
+                val out = proc.inputStream.bufferedReader().use { it.readText() }.trim()
+                val err = proc.errorStream.bufferedReader().use { it.readText() }.trim()
+                val code = proc.exitValue()
+                lastOut = ShellOut(code, out, err)
+                val errLower = err.lowercase(Locale.US)
+                val unsupportedFlag = cmd.size > 1 && code != 0 && (
+                    out.isBlank() ||
+                        "option" in errLower ||
+                        "usage" in errLower ||
+                        "invalid" in errLower ||
+                        "unrecognized" in errLower ||
+                        "unknown" in errLower
+                    )
+                if (!unsupportedFlag) {
+                    return lastOut
+                }
+            } catch (e: Exception) {
+                lastOut = ShellOut(-1, "", e.message ?: "su not available")
+            }
+        }
+        return lastOut
     }
 
     fun inspectRootStatus(context: Context): RootStatus {
@@ -443,6 +482,8 @@ object RootCaManager {
             CA_NAME="$hashName"
             TMP_SYS="/dev/nettrace_cacerts"
             TMP_APEX="/dev/nettrace_apex_cacerts"
+            MOUNT_BIN=${'$'}(command -v mount 2>/dev/null || ls /system/bin/mount /bin/mount 2>/dev/null | head -n1)
+            NSENTER_BIN=${'$'}(command -v nsenter 2>/dev/null || ls /system/bin/nsenter /vendor/bin/nsenter /sbin/nsenter 2>/dev/null | head -n1)
 
             if [ ! -f "${'$'}SRC" ]; then
               echo "ERR:CA_SOURCE_MISSING"
@@ -472,56 +513,93 @@ if [ -d "/apex/com.android.conscrypt/cacerts" ]; then
   mount -t tmpfs tmpfs /dev/nettrace_boot_apex 2>/dev/null
   cp -f /apex/com.android.conscrypt/cacerts/* /dev/nettrace_boot_apex/ 2>/dev/null
   cp -f "${'$'}MODDIR/system/etc/security/cacerts/"* /dev/nettrace_boot_apex/ 2>/dev/null
-  chown root:root /dev/nettrace_boot_apex/* 2>/dev/null
-  chmod 0644 /dev/nettrace_boot_apex/* 2>/dev/null
-  chcon u:object_r:system_security_cacerts_file:s0 /dev/nettrace_boot_apex/* 2>/dev/null
-  mount --bind /dev/nettrace_boot_apex /apex/com.android.conscrypt/cacerts 2>/dev/null
+  CNT=${'$'}(ls -1 /dev/nettrace_boot_apex 2>/dev/null | wc -l)
+  if [ "${'$'}CNT" -ge 5 ]; then
+    chown root:root /dev/nettrace_boot_apex/* 2>/dev/null
+    chmod 0644 /dev/nettrace_boot_apex/* 2>/dev/null
+    chcon u:object_r:system_security_cacerts_file:s0 /dev/nettrace_boot_apex/* 2>/dev/null
+    mount --bind /dev/nettrace_boot_apex /apex/com.android.conscrypt/cacerts 2>/dev/null
+  else
+    umount /dev/nettrace_boot_apex 2>/dev/null
+  fi
 fi
 EOF
               chmod 0755 "${'$'}MOD_DIR/post-fs-data.sh"
               MOD_OK=1
             fi
 
-            # 2. Live tmpfs bind-mount onto /system/etc/security/cacerts (works immediately without reboot)
-            mkdir -p "${'$'}TMP_SYS"
-            umount "${'$'}TMP_SYS" 2>/dev/null || true
-            umount /system/etc/security/cacerts 2>/dev/null || true
-            mount -t tmpfs tmpfs "${'$'}TMP_SYS"
-            cp -f /system/etc/security/cacerts/* "${'$'}TMP_SYS/" 2>/dev/null || true
-            cp -f "${'$'}SRC" "${'$'}TMP_SYS/${'$'}CA_NAME"
-            chown root:root "${'$'}TMP_SYS/"* 2>/dev/null || true
-            chmod 0644 "${'$'}TMP_SYS/"* 2>/dev/null || true
-            chcon u:object_r:system_security_cacerts_file:s0 "${'$'}TMP_SYS/"* 2>/dev/null || true
-            mount --bind "${'$'}TMP_SYS" /system/etc/security/cacerts
-
-            # 3. Android 14+ Conscrypt APEX store + zygote/system_server namespace propagation
-            APEX_OK=0
-            if [ -d "/apex/com.android.conscrypt/cacerts" ]; then
-              mkdir -p "${'$'}TMP_APEX"
-              umount "${'$'}TMP_APEX" 2>/dev/null || true
-              umount /apex/com.android.conscrypt/cacerts 2>/dev/null || true
-              mount -t tmpfs tmpfs "${'$'}TMP_APEX"
-              cp -f /apex/com.android.conscrypt/cacerts/* "${'$'}TMP_APEX/" 2>/dev/null || true
-              cp -f "${'$'}SRC" "${'$'}TMP_APEX/${'$'}CA_NAME"
-              chown root:root "${'$'}TMP_APEX/"* 2>/dev/null || true
-              chmod 0644 "${'$'}TMP_APEX/"* 2>/dev/null || true
-              chcon u:object_r:system_security_cacerts_file:s0 "${'$'}TMP_APEX/"* 2>/dev/null || true
-              mount --bind "${'$'}TMP_APEX" /apex/com.android.conscrypt/cacerts
-
-              ZYGOTE_PIDS=${'$'}(pidof zygote zygote64 system_server 2>/dev/null)
-              for ZPID in ${'$'}ZYGOTE_PIDS; do
-                nsenter --mount=/proc/${'$'}ZPID/ns/mnt -- /bin/mount --bind "${'$'}TMP_APEX" /apex/com.android.conscrypt/cacerts 2>/dev/null || true
-              done
-              [ -f "/apex/com.android.conscrypt/cacerts/${'$'}CA_NAME" ] && APEX_OK=1
-            fi
+            # 2. Heal any empty/stale mount before copying, then safely tmpfs bind-mount /system/etc/security/cacerts
+            for _TRY in 1 2 3; do
+              CUR_SYS_CNT=${'$'}(ls -1 /system/etc/security/cacerts 2>/dev/null | wc -l)
+              [ "${'$'}CUR_SYS_CNT" -ge 5 ] && break
+              umount -l /system/etc/security/cacerts 2>/dev/null || umount /system/etc/security/cacerts 2>/dev/null || true
+            done
 
             SYS_OK=0
-            [ -f "/system/etc/security/cacerts/${'$'}CA_NAME" ] && SYS_OK=1
+            SYS_ORIG_CNT=${'$'}(ls -1 /system/etc/security/cacerts 2>/dev/null | wc -l)
+            if [ "${'$'}SYS_ORIG_CNT" -ge 5 ]; then
+              mkdir -p "${'$'}TMP_SYS"
+              umount -l "${'$'}TMP_SYS" 2>/dev/null || umount "${'$'}TMP_SYS" 2>/dev/null || true
+              mount -t tmpfs tmpfs "${'$'}TMP_SYS"
+              cp -f /system/etc/security/cacerts/* "${'$'}TMP_SYS/" 2>/dev/null || true
+              cp -f "${'$'}SRC" "${'$'}TMP_SYS/${'$'}CA_NAME"
+              TMP_SYS_CNT=${'$'}(ls -1 "${'$'}TMP_SYS" 2>/dev/null | wc -l)
+              if [ "${'$'}TMP_SYS_CNT" -ge 5 ] && [ -f "${'$'}TMP_SYS/${'$'}CA_NAME" ]; then
+                chown root:root "${'$'}TMP_SYS/"* 2>/dev/null || true
+                chmod 0644 "${'$'}TMP_SYS/"* 2>/dev/null || true
+                chcon u:object_r:system_security_cacerts_file:s0 "${'$'}TMP_SYS/"* 2>/dev/null || true
+                mount --bind "${'$'}TMP_SYS" /system/etc/security/cacerts
+                if [ -n "${'$'}NSENTER_BIN" ] && [ -n "${'$'}MOUNT_BIN" ]; then
+                  SYS_PIDS="1 ${android.os.Process.myPid()} ${'$'}(pidof zygote zygote64 usap32 usap64 system_server com.dts.freefireth com.dts.freefiremax com.nettrace.vpncapture 2>/dev/null)"
+                  for ZPID in ${'$'}SYS_PIDS; do
+                    [ -e "/proc/${'$'}ZPID/ns/mnt" ] && "${'$'}NSENTER_BIN" --mount=/proc/${'$'}ZPID/ns/mnt -- "${'$'}MOUNT_BIN" --bind "${'$'}TMP_SYS" /system/etc/security/cacerts 2>/dev/null || true
+                  done
+                fi
+              else
+                umount "${'$'}TMP_SYS" 2>/dev/null || true
+              fi
+              [ -f "/system/etc/security/cacerts/${'$'}CA_NAME" ] && SYS_OK=1
+            fi
+
+            # 3. Android 14+ Conscrypt APEX store + init/zygote/usap/app namespace propagation
+            APEX_OK=0
+            if [ -d "/apex/com.android.conscrypt/cacerts" ]; then
+              for _TRY in 1 2 3; do
+                CUR_APEX_CNT=${'$'}(ls -1 /apex/com.android.conscrypt/cacerts 2>/dev/null | wc -l)
+                [ "${'$'}CUR_APEX_CNT" -ge 5 ] && break
+                umount -l /apex/com.android.conscrypt/cacerts 2>/dev/null || umount /apex/com.android.conscrypt/cacerts 2>/dev/null || true
+              done
+              APEX_ORIG_CNT=${'$'}(ls -1 /apex/com.android.conscrypt/cacerts 2>/dev/null | wc -l)
+              if [ "${'$'}APEX_ORIG_CNT" -ge 5 ]; then
+                mkdir -p "${'$'}TMP_APEX"
+                umount -l "${'$'}TMP_APEX" 2>/dev/null || umount "${'$'}TMP_APEX" 2>/dev/null || true
+                mount -t tmpfs tmpfs "${'$'}TMP_APEX"
+                cp -f /apex/com.android.conscrypt/cacerts/* "${'$'}TMP_APEX/" 2>/dev/null || true
+                cp -f "${'$'}SRC" "${'$'}TMP_APEX/${'$'}CA_NAME"
+                TMP_APEX_CNT=${'$'}(ls -1 "${'$'}TMP_APEX" 2>/dev/null | wc -l)
+                if [ "${'$'}TMP_APEX_CNT" -ge 5 ] && [ -f "${'$'}TMP_APEX/${'$'}CA_NAME" ]; then
+                  chown root:root "${'$'}TMP_APEX/"* 2>/dev/null || true
+                  chmod 0644 "${'$'}TMP_APEX/"* 2>/dev/null || true
+                  chcon u:object_r:system_security_cacerts_file:s0 "${'$'}TMP_APEX/"* 2>/dev/null || true
+                  mount --bind "${'$'}TMP_APEX" /apex/com.android.conscrypt/cacerts
+                  if [ -n "${'$'}NSENTER_BIN" ] && [ -n "${'$'}MOUNT_BIN" ]; then
+                    APEX_PIDS="1 ${android.os.Process.myPid()} ${'$'}(pidof zygote zygote64 usap32 usap64 system_server com.dts.freefireth com.dts.freefiremax com.nettrace.vpncapture 2>/dev/null)"
+                    for ZPID in ${'$'}APEX_PIDS; do
+                      [ -e "/proc/${'$'}ZPID/ns/mnt" ] && "${'$'}NSENTER_BIN" --mount=/proc/${'$'}ZPID/ns/mnt -- "${'$'}MOUNT_BIN" --bind "${'$'}TMP_APEX" /apex/com.android.conscrypt/cacerts 2>/dev/null || true
+                    done
+                  fi
+                else
+                  umount "${'$'}TMP_APEX" 2>/dev/null || true
+                fi
+                [ -f "/apex/com.android.conscrypt/cacerts/${'$'}CA_NAME" ] && APEX_OK=1
+              fi
+            fi
+
             echo "SYS=${'$'}SYS_OK|APEX=${'$'}APEX_OK|MOD=${'$'}MOD_OK"
         """.trimIndent()
 
         val res = runSuCommand(script, timeoutSec = 15L)
-        if (res.exitCode != 0 && !res.stdout.contains("SYS=1")) {
+        if (res.exitCode != 0 && !res.stdout.contains("SYS=1") && !res.stdout.contains("APEX=1")) {
             return RootActionResult(
                 false,
                 "Root System CA install failed: ${res.stderr.ifBlank { res.stdout.ifBlank { "su denied" } }}"
@@ -546,20 +624,31 @@ EOF
         val res = runSuCommand(
             """
             set +e
+            UMOUNT_BIN=${'$'}(command -v umount 2>/dev/null || ls /system/bin/umount /bin/umount 2>/dev/null | head -n1)
+            NSENTER_BIN=${'$'}(command -v nsenter 2>/dev/null || ls /system/bin/nsenter /vendor/bin/nsenter /sbin/nsenter 2>/dev/null | head -n1)
+            ALL_PIDS="1 ${android.os.Process.myPid()} ${'$'}(pidof zygote zygote64 usap32 usap64 system_server com.dts.freefireth com.dts.freefiremax com.nettrace.vpncapture 2>/dev/null)"
             rm -rf /data/adb/modules/nettrace_ca 2>/dev/null || true
-            umount /system/etc/security/cacerts 2>/dev/null || true
-            umount /dev/nettrace_cacerts 2>/dev/null || true
+            umount -l /system/etc/security/cacerts 2>/dev/null || umount /system/etc/security/cacerts 2>/dev/null || true
+            if [ -n "${'$'}NSENTER_BIN" ] && [ -n "${'$'}UMOUNT_BIN" ]; then
+              for ZPID in ${'$'}ALL_PIDS; do
+                [ -e "/proc/${'$'}ZPID/ns/mnt" ] && "${'$'}NSENTER_BIN" --mount=/proc/${'$'}ZPID/ns/mnt -- "${'$'}UMOUNT_BIN" -l /system/etc/security/cacerts 2>/dev/null || true
+              done
+            fi
+            umount -l /dev/nettrace_cacerts 2>/dev/null || umount /dev/nettrace_cacerts 2>/dev/null || true
             rm -rf /dev/nettrace_cacerts 2>/dev/null || true
             if [ -d "/apex/com.android.conscrypt/cacerts" ]; then
-              umount /apex/com.android.conscrypt/cacerts 2>/dev/null || true
-              for ZPID in ${'$'}(pidof zygote zygote64 system_server 2>/dev/null); do
-                nsenter --mount=/proc/${'$'}ZPID/ns/mnt -- /bin/umount /apex/com.android.conscrypt/cacerts 2>/dev/null || true
-              done
-              umount /dev/nettrace_apex_cacerts 2>/dev/null || true
+              umount -l /apex/com.android.conscrypt/cacerts 2>/dev/null || umount /apex/com.android.conscrypt/cacerts 2>/dev/null || true
+              if [ -n "${'$'}NSENTER_BIN" ] && [ -n "${'$'}UMOUNT_BIN" ]; then
+                for ZPID in ${'$'}ALL_PIDS; do
+                  [ -e "/proc/${'$'}ZPID/ns/mnt" ] && "${'$'}NSENTER_BIN" --mount=/proc/${'$'}ZPID/ns/mnt -- "${'$'}UMOUNT_BIN" -l /apex/com.android.conscrypt/cacerts 2>/dev/null || true
+                done
+              fi
+              umount -l /dev/nettrace_apex_cacerts 2>/dev/null || umount /dev/nettrace_apex_cacerts 2>/dev/null || true
               rm -rf /dev/nettrace_apex_cacerts 2>/dev/null || true
             fi
             REM=1
             [ -f "/system/etc/security/cacerts/$hashName" ] && REM=0
+            [ -f "/apex/com.android.conscrypt/cacerts/$hashName" ] && REM=0
             echo "REMOVED=${'$'}REM"
             """.trimIndent(),
             timeoutSec = 12L

@@ -49,7 +49,7 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="10dp"
-            android:text="Manual Keys (Hex or Base64)"
+            android:text="Manual Keys (32 Hex, Base64, or 16-char ASCII)"
             android:textColor="#94A3B8"
             android:textSize="12sp" />
 
@@ -59,7 +59,7 @@
             android:layout_height="wrap_content"
             android:layout_marginTop="6dp"
             android:fontFamily="monospace"
-            android:hint="Lobby TCP Session Key (32 hex or Base64)"
+            android:hint="HTTP / TCP AES Key (32 hex, Base64, or 16-char)"
             android:inputType="textNoSuggestions"
             android:textSize="12sp" />
 
@@ -69,7 +69,7 @@
             android:layout_height="wrap_content"
             android:layout_marginTop="8dp"
             android:fontFamily="monospace"
-            android:hint="Lobby TCP Session IV (32 hex or Base64)"
+            android:hint="HTTP / TCP AES IV (32 hex, Base64, or 16-char)"
             android:inputType="textNoSuggestions"
             android:textSize="12sp" />
 

@@ -436,6 +436,12 @@ class MainActivity : AppCompatActivity() {
         }
 
         lifecycleScope.launch {
+            CaptureStore.isLocalConfigActive.collectLatest {
+                updateRootButtonUi()
+            }
+        }
+
+        lifecycleScope.launch {
             CaptureStore.mitmDecryptCount.collectLatest {
                 updateRootButtonUi()
             }
@@ -647,8 +653,21 @@ class MainActivity : AppCompatActivity() {
         }
         val anyCa = sysCa || userCa
         val mitmActive = CaptureStore.isRootActive.value
+        val localCfgActive = CaptureStore.isLocalConfigActive.value
+        val localCfgEnabled = RootCaManager.isLocalConfigRelayEnabled(this)
         val enabled = RootCaManager.isRootHttpsEnabled(this)
         when {
+            localCfgActive && mitmActive -> {
+                val count = CaptureStore.mitmDecryptCount.value
+                binding.btnRootSetup.text = if (count > 0) "RELAY+TLS:$count" else "RELAY+TLS ●"
+                binding.btnRootSetup.setTextColor(Color.parseColor("#34D399"))
+                binding.btnRootSetup.setBackgroundResource(R.drawable.bg_tab_selected)
+            }
+            localCfgActive -> {
+                binding.btnRootSetup.text = "LOCAL RELAY ●"
+                binding.btnRootSetup.setTextColor(Color.parseColor("#34D399"))
+                binding.btnRootSetup.setBackgroundResource(R.drawable.bg_tab_selected)
+            }
             mitmActive -> {
                 val count = CaptureStore.mitmDecryptCount.value
                 val prefix = if (sysCa) "ROOT" else "MITM"
@@ -663,6 +682,11 @@ class MainActivity : AppCompatActivity() {
             }
             userCa && enabled -> {
                 binding.btnRootSetup.text = "USER CA ●"
+                binding.btnRootSetup.setTextColor(Color.parseColor("#22D3EE"))
+                binding.btnRootSetup.setBackgroundResource(R.drawable.bg_tab_selected)
+            }
+            localCfgEnabled -> {
+                binding.btnRootSetup.text = "LOCAL MODE ●"
                 binding.btnRootSetup.setTextColor(Color.parseColor("#22D3EE"))
                 binding.btnRootSetup.setBackgroundResource(R.drawable.bg_tab_selected)
             }
@@ -708,6 +732,8 @@ class MainActivity : AppCompatActivity() {
                 if (!isUiAlive()) return@launch
                 val mitmCount = CaptureStore.mitmDecryptCount.value
                 val pinned = RootTlsMitmProxy.getPinnedBypassList()
+                val lcLive = CaptureStore.isLocalConfigActive.value
+                val lcSummary = CaptureStore.localConfigSummary.value
                 tvStatus.text = buildString {
                     appendLine("Root Shell (su): ${if (st.hasRoot) "GRANTED (${st.suDetail})" else "NOT DETECTED (Non-Root mode)"}")
                     appendLine("CA Filename    : ${st.caHashFile}")
@@ -718,6 +744,11 @@ class MainActivity : AppCompatActivity() {
                     }
                     appendLine("Magisk/KSU Mod : ${if (st.magiskModuleInstalled) "ACTIVE (Persists on reboot)" else "Session/None"}")
                     appendLine("TLS Decrypted  : $mitmCount flows (${if (CaptureStore.isRootActive.value) "MITM LIVE" else "Standby"})")
+                    if (lcLive) {
+                        appendLine("LocalConfig    : LIVE ($lcSummary)")
+                    } else if (RootCaManager.isLocalConfigRelayEnabled(this@MainActivity)) {
+                        appendLine("LocalConfig    : Enabled (optional override)")
+                    }
                     if (pinned.isNotEmpty()) {
                         append("Pinned Bypassed: ${pinned.joinToString(", ")}")
                     } else {
@@ -742,9 +773,18 @@ class MainActivity : AppCompatActivity() {
             isChecked = RootCaManager.isAutoBypassPinnedEnabled(this@MainActivity)
             setTextColor(Color.parseColor("#CBD5E1"))
             textSize = 12f
-            setPadding(0, 0, 0, gap)
+            setPadding(0, (2 * dp).toInt(), 0, (4 * dp).toInt())
         }
         root.addView(swAutoBypass)
+
+        val swLocalConfig = SwitchMaterial(this).apply {
+            text = "Optional: LocalConfig.json Redirect (off by default)"
+            isChecked = RootCaManager.isLocalConfigRelayEnabled(this@MainActivity)
+            setTextColor(Color.parseColor("#94A3B8"))
+            textSize = 11f
+            setPadding(0, 0, 0, gap)
+        }
+        root.addView(swLocalConfig)
 
         fun makeActionBtn(label: String, textHex: String, onClick: () -> Unit): TextView {
             return TextView(this).apply {
@@ -862,12 +902,13 @@ class MainActivity : AppCompatActivity() {
             .setTitle("CA & HTTPS · Root + Non-Root")
             .setView(scroll)
             .setPositiveButton("Save Settings") { _, _ ->
+                RootCaManager.setLocalConfigRelayEnabled(this, swLocalConfig.isChecked)
                 RootCaManager.setRootHttpsEnabled(this, swRootHttps.isChecked)
                 RootCaManager.setAutoBypassPinnedEnabled(this, swAutoBypass.isChecked)
                 updateRootButtonUi()
                 Toast.makeText(
                     this,
-                    if (CaptureStore.isVpnRunning) "Saved (restart VPN capture if toggling MITM)" else "Root HTTPS settings saved",
+                    if (CaptureStore.isVpnRunning) "Saved (restart capture to apply toggle)" else "Capture settings saved",
                     Toast.LENGTH_SHORT
                 ).show()
             }

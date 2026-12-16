@@ -9,6 +9,7 @@ import android.app.usage.UsageEvents
 import android.app.usage.UsageStatsManager
 import android.content.Context
 import android.content.Intent
+import android.net.ConnectivityManager
 import android.net.IpPrefix
 import android.net.VpnService
 import android.os.Build
@@ -21,6 +22,7 @@ import com.nettrace.vpncapture.decoder.ProtocolDecoder
 import com.nettrace.vpncapture.model.Direction
 import com.nettrace.vpncapture.model.ProtocolType
 import com.nettrace.vpncapture.model.RawPacketEvent
+import com.nettrace.vpncapture.root.LocalConfigRelayEngine
 import com.nettrace.vpncapture.root.RootCaManager
 import com.nettrace.vpncapture.root.RootTlsMitmProxy
 import com.nettrace.vpncapture.storage.CaptureStore
@@ -29,8 +31,10 @@ import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.channels.Channel
 import java.io.FileInputStream
 import java.io.FileOutputStream
+import java.net.Inet4Address
 import java.net.InetAddress
 import java.net.InetSocketAddress
+import java.net.PortUnreachableException
 import java.nio.ByteBuffer
 import java.nio.channels.DatagramChannel
 import java.nio.channels.SelectionKey
@@ -204,6 +208,19 @@ class NetTraceVpnService : VpnService() {
                 } catch (_: Exception) {
                 }
             }
+            try {
+                val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+                val props = cm?.getLinkProperties(cm.activeNetwork)
+                props?.dnsServers?.forEach { dns ->
+                    if (dns is Inet4Address && !dns.isLoopbackAddress) {
+                        val host = dns.hostAddress
+                        if (!host.isNullOrBlank() && host != "1.1.1.1" && host != "8.8.8.8") {
+                            builder.addDnsServer(dns)
+                        }
+                    }
+                }
+            } catch (_: Exception) {
+            }
 
             var added = 0
             for (pkg in TARGET_PACKAGES) {
@@ -255,6 +272,24 @@ class NetTraceVpnService : VpnService() {
             ProtocolDecoder.resetSessionHints()
             CaptureStore.setVpnRunning(true)
             CaptureStore.startSession(applicationContext)
+            if (RootCaManager.isLocalConfigRelayEnabled(applicationContext)) {
+                try {
+                    val relayStarted = LocalConfigRelayEngine.start(
+                        context = applicationContext,
+                        protectSocketFn = { sock -> protect(sock) },
+                        emitEventFn = { ev -> activeQueue.trySend(ev) }
+                    )
+                    if (relayStarted) {
+                        activeScope.launch(Dispatchers.IO) {
+                            try {
+                                LocalConfigRelayEngine.installLocalConfigFiles(applicationContext)
+                            } catch (_: Throwable) {
+                            }
+                        }
+                    }
+                } catch (_: Throwable) {
+                }
+            }
             if (RootCaManager.isRootHttpsEnabled(applicationContext) &&
                 RootCaManager.isAnyCaInstalled(applicationContext)
             ) {
@@ -479,10 +514,7 @@ class NetTraceVpnService : VpnService() {
                     !RootTlsMitmProxy.isPinnedBypass(pkt.dstIp, pkt.dstPort)
 
                 val targetConnectAddr = if (useRootMitm) {
-                    try {
-                        protect(ch.socket())
-                    } catch (_: Exception) {
-                    }
+                    // Never protect() loopback sockets: binding fwmark to WAN breaks 127.0.0.1 connect on rooted OEM kernels
                     ch.bind(InetSocketAddress(InetAddress.getByName("127.0.0.1"), 0))
                     val localPort = ch.socket().localPort
                     RootTlsMitmProxy.registerTarget(localPort, pkt.dstIp, pkt.dstPort)
@@ -779,6 +811,8 @@ class NetTraceVpnService : VpnService() {
                             readBuf.clear()
                             val n = try {
                                 att.channel.read(readBuf)
+                            } catch (_: PortUnreachableException) {
+                                0
                             } catch (_: Exception) {
                                 closeUdpSession(att)
                                 -1
@@ -788,14 +822,16 @@ class NetTraceVpnService : VpnService() {
                                 val payload = ByteArray(n)
                                 readBuf.flip()
                                 readBuf.get(payload)
-                                val ipPkt = IpPacketCodec.buildUdpPacket(
+                                val udpFragments = IpPacketCodec.buildUdpPackets(
                                     srcIp = att.remoteIpBytes,
                                     srcPort = att.remotePort,
                                     dstIp = att.clientIpBytes,
                                     dstPort = att.clientPort,
                                     payload = payload
                                 )
-                                writeToTun(ipPkt)
+                                for (frag in udpFragments) {
+                                    writeToTun(frag)
+                                }
 
                                 if (!att.excludeCapture) {
                                     captureQueue.trySend(
@@ -807,7 +843,7 @@ class NetTraceVpnService : VpnService() {
                                             srcPort = att.remotePort,
                                             dstIp = VPN_ADDR,
                                             dstPort = att.clientPort,
-                                            ipPacket = ipPkt,
+                                            ipPacket = udpFragments.firstOrNull() ?: ByteArray(0),
                                             payload = payload
                                         )
                                     )
@@ -1118,6 +1154,7 @@ class NetTraceVpnService : VpnService() {
         if (!running && !CaptureStore.isVpnRunning) return
         running = false
         CaptureStore.setVpnRunning(false)
+        try { LocalConfigRelayEngine.stop(applicationContext) } catch (_: Throwable) {}
         try { RootTlsMitmProxy.stop() } catch (_: Throwable) {}
         try { tunInterface?.close() } catch (_: Exception) {}
         try { selector?.close() } catch (_: Exception) {}

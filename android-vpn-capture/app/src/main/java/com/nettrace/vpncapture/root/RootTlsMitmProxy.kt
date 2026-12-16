@@ -48,6 +48,45 @@ object RootTlsMitmProxy {
 
     private val pendingTargets = ConcurrentHashMap<Int, TargetEndpoint>()
     private val pinnedBypassHosts = Collections.newSetFromMap(ConcurrentHashMap<String, Boolean>())
+    private val ipPinFailCounts = ConcurrentHashMap<String, Int>()
+
+    // Strict SSL-pinned Auth / Play Services / Social / Telemetry domains: always raw-passthrough immediately
+    private val BUILTIN_PINNED_SUFFIXES = listOf(
+        "google.com",
+        "googleapis.com",
+        "gstatic.com",
+        "googleusercontent.com",
+        "gvt1.com",
+        "gvt2.com",
+        "android.com",
+        "app-measurement.com",
+        "crashlytics.com",
+        "firebaseio.com",
+        "firebasedatabase.app",
+        "facebook.com",
+        "fbcdn.net",
+        "fbsbx.com",
+        "instagram.com",
+        "twitter.com",
+        "x.com",
+        "twimg.com",
+        "vk.com",
+        "vk.ru",
+        "userapi.com",
+        "apple.com",
+        "appsflyer.com",
+        "adjust.com",
+        "unity3d.com",
+        "unity.com",
+        "byteoversea.com",
+        "tiktokv.com"
+    )
+
+    private fun isBuiltinPinnedHost(host: String?): Boolean {
+        val h = host?.trim()?.lowercase() ?: return false
+        if (h.isEmpty()) return false
+        return BUILTIN_PINNED_SUFFIXES.any { suffix -> h == suffix || h.endsWith(".$suffix") }
+    }
 
     fun isRunning(): Boolean = running.get() && listenPort > 0
 
@@ -65,16 +104,24 @@ object RootTlsMitmProxy {
 
     fun clearPinnedBypass() {
         pinnedBypassHosts.clear()
+        ipPinFailCounts.clear()
         CaptureStore.pinnedBypassHosts.value = emptyList()
     }
 
     private fun markPinnedBypass(host: String?, dstIp: String, dstPort: Int) {
         val ctx = appContext ?: return
         if (!RootCaManager.isAutoBypassPinnedEnabled(ctx)) return
-        val added = if (!host.isNullOrBlank()) {
-            pinnedBypassHosts.add("${host.lowercase()}:$dstPort")
+        var added = false
+        if (!host.isNullOrBlank()) {
+            added = pinnedBypassHosts.add("${host.lowercase()}:$dstPort") || added
+            val ipKey = "$dstIp:$dstPort"
+            val fails = (ipPinFailCounts[ipKey] ?: 0) + 1
+            ipPinFailCounts[ipKey] = fails
+            if (fails >= 3) {
+                added = pinnedBypassHosts.add(ipKey) || added
+            }
         } else {
-            pinnedBypassHosts.add("$dstIp:$dstPort")
+            added = pinnedBypassHosts.add("$dstIp:$dstPort") || added
         }
         if (added) {
             CaptureStore.pinnedBypassHosts.value = pinnedBypassHosts.toList().sorted()
@@ -92,7 +139,7 @@ object RootTlsMitmProxy {
             RootCaManager.ensureCa(ctx)
             val ss = ServerSocket()
             ss.reuseAddress = true
-            ss.bind(InetSocketAddress(InetAddress.getByName("127.0.0.1"), 0), 64)
+            ss.bind(InetSocketAddress(InetAddress.getByName("127.0.0.1"), 0), 128)
             serverSocket = ss
             listenPort = ss.localPort
             appContext = ctx
@@ -155,6 +202,7 @@ object RootTlsMitmProxy {
         workers = null
         acceptThread = null
         pendingTargets.clear()
+        ipPinFailCounts.clear()
     }
 
     private fun awaitTarget(localPort: Int): TargetEndpoint? {
@@ -189,8 +237,9 @@ object RootTlsMitmProxy {
         val sniHost = if (isTls) parseClientHelloSni(firstPeek) else null
         val hostLabel = sniHost ?: target.dstIp
 
-        // If non-TLS or host was already identified as SSL-pinned -> clean raw passthrough
+        // If non-TLS, built-in pinned SDK/Auth domain, or already learned pinned host -> clean raw passthrough
         val shouldBypass = !isTls ||
+            isBuiltinPinnedHost(sniHost) ||
             isPinnedBypass(target.dstIp, target.dstPort) ||
             (sniHost != null && isPinnedBypass(sniHost, target.dstPort))
 
@@ -207,35 +256,47 @@ object RootTlsMitmProxy {
         var upstreamRaw: Socket? = null
         var upstreamSsl: SSLSocket? = null
         try {
-            upstreamRaw = Socket().apply {
-                soTimeout = 15_000
-                tcpNoDelay = true
-            }
-            if (protectSocketFn?.invoke(upstreamRaw) != true) {
-                upstreamRaw.close()
-                clientRaw.close()
+            val connectedUpstreamSsl = try {
+                val raw = Socket().apply {
+                    soTimeout = 15_000
+                    tcpNoDelay = true
+                }
+                upstreamRaw = raw
+                if (protectSocketFn?.invoke(raw) != true) {
+                    raw.close()
+                    clientRaw.close()
+                    return
+                }
+                raw.connect(InetSocketAddress(target.dstIp, target.dstPort), 10_000)
+
+                val factory = SSLSocketFactory.getDefault() as SSLSocketFactory
+                val ssl = factory.createSocket(raw, hostLabel, target.dstPort, true) as SSLSocket
+                upstreamSsl = ssl
+                val upParams = ssl.sslParameters
+                if (!sniHost.isNullOrBlank()) {
+                    try {
+                        upParams.serverNames = listOf(SNIHostName(sniHost))
+                    } catch (_: Exception) {
+                    }
+                }
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    try {
+                        upParams.applicationProtocols = arrayOf("http/1.1")
+                    } catch (_: Exception) {
+                    }
+                }
+                ssl.sslParameters = upParams
+                ssl.soTimeout = 20_000
+                ssl.startHandshake()
+                ssl
+            } catch (_: Exception) {
+                // Upstream handshake/connect failed before we replied to client: fall back seamlessly to raw passthrough
+                try { upstreamSsl?.close() } catch (_: Exception) {}
+                try { upstreamRaw?.close() } catch (_: Exception) {}
+                runRawPassthrough(clientRaw, clientIn, clientOut, target, firstPeek, capturePlain = false)
                 return
             }
-            upstreamRaw.connect(InetSocketAddress(target.dstIp, target.dstPort), 10_000)
-
-            val factory = SSLSocketFactory.getDefault() as SSLSocketFactory
-            upstreamSsl = factory.createSocket(upstreamRaw, hostLabel, target.dstPort, true) as SSLSocket
-            val upParams = upstreamSsl.sslParameters
-            if (!sniHost.isNullOrBlank()) {
-                try {
-                    upParams.serverNames = listOf(SNIHostName(sniHost))
-                } catch (_: Exception) {
-                }
-            }
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                try {
-                    upParams.applicationProtocols = arrayOf("http/1.1")
-                } catch (_: Exception) {
-                }
-            }
-            upstreamSsl.sslParameters = upParams
-            upstreamSsl.soTimeout = 20_000
-            upstreamSsl.startHandshake()
+            upstreamSsl = connectedUpstreamSsl
 
             val sslCtx = RootCaManager.getOrCreateHostSslContext(ctx, sniHost, target.dstIp)
             val engine = sslCtx.createSSLEngine().apply {
@@ -243,7 +304,7 @@ object RootTlsMitmProxy {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                     try {
                         setHandshakeApplicationProtocolSelector { _, clientProtocols ->
-                            if ("http/1.1" in clientProtocols) "http/1.1" else ""
+                            if ("http/1.1" in clientProtocols) "http/1.1" else null
                         }
                     } catch (_: Exception) {
                     }
@@ -544,6 +605,27 @@ object RootTlsMitmProxy {
             appInBuf.clear()
         }
 
+        private fun growNetOutBuf() {
+            val newCap = maxOf(netOutBuf.capacity() * 2, engine.session.packetBufferSize + 4096)
+            if (newCap > 512 * 1024) throw SSLException("TLS wrap buffer overflow exceeded limit")
+            netOutBuf = ByteBuffer.allocate(newCap)
+        }
+
+        private fun growAppInBuf() {
+            val newCap = maxOf(appInBuf.capacity() * 2, engine.session.applicationBufferSize + 4096)
+            if (newCap > 1024 * 1024) throw SSLException("TLS app buffer overflow exceeded limit")
+            appInBuf = ByteBuffer.allocate(newCap)
+        }
+
+        private fun growNetInBuf(): Boolean {
+            val newCap = netInBuf.capacity() * 2
+            if (newCap > 512 * 1024) return false
+            val bigger = ByteBuffer.allocate(newCap)
+            bigger.put(netInBuf)
+            netInBuf = bigger
+            return true
+        }
+
         fun doHandshake() {
             engine.beginHandshake()
             val dummyOut = ByteBuffer.allocate(0)
@@ -564,14 +646,15 @@ object RootTlsMitmProxy {
                             netOutBuf.clear()
                             val res = engine.wrap(dummyOut, netOutBuf)
                             if (res.status == SSLEngineResult.Status.BUFFER_OVERFLOW) {
-                                throw SSLException("TLS wrap buffer overflow")
-                            }
-                            netOutBuf.flip()
-                            if (netOutBuf.hasRemaining()) {
-                                val arr = ByteArray(netOutBuf.remaining())
-                                netOutBuf.get(arr)
-                                output.write(arr)
-                                output.flush()
+                                growNetOutBuf()
+                            } else {
+                                netOutBuf.flip()
+                                if (netOutBuf.hasRemaining()) {
+                                    val arr = ByteArray(netOutBuf.remaining())
+                                    netOutBuf.get(arr)
+                                    output.write(arr)
+                                    output.flush()
+                                }
                             }
                         }
                     }
@@ -585,7 +668,7 @@ object RootTlsMitmProxy {
                                 if (!fillNetIn()) throw SSLException("EOF during TLS handshake ($hs)")
                             }
                             SSLEngineResult.Status.CLOSED -> throw SSLException("Client closed during TLS handshake")
-                            SSLEngineResult.Status.BUFFER_OVERFLOW -> throw SSLException("TLS app buffer overflow")
+                            SSLEngineResult.Status.BUFFER_OVERFLOW -> growAppInBuf()
                         }
                     }
 
@@ -606,22 +689,32 @@ object RootTlsMitmProxy {
                 }
                 when (res.status) {
                     SSLEngineResult.Status.OK -> {
-                        if (res.handshakeStatus == SSLEngineResult.HandshakeStatus.NEED_TASK) {
-                            while (true) {
-                                val t = engine.delegatedTask ?: break
-                                t.run()
-                            }
-                        } else if (res.handshakeStatus == SSLEngineResult.HandshakeStatus.NEED_WRAP) {
-                            synchronized(writeLock) {
-                                netOutBuf.clear()
-                                engine.wrap(ByteBuffer.allocate(0), netOutBuf)
-                                netOutBuf.flip()
-                                if (netOutBuf.hasRemaining()) {
-                                    val arr = ByteArray(netOutBuf.remaining())
-                                    netOutBuf.get(arr)
-                                    output.write(arr)
-                                    output.flush()
+                        when (res.handshakeStatus) {
+                            SSLEngineResult.HandshakeStatus.NEED_TASK -> {
+                                while (true) {
+                                    val t = engine.delegatedTask ?: break
+                                    t.run()
                                 }
+                            }
+                            SSLEngineResult.HandshakeStatus.NEED_WRAP -> {
+                                synchronized(writeLock) {
+                                    netOutBuf.clear()
+                                    val wres = engine.wrap(ByteBuffer.allocate(0), netOutBuf)
+                                    if (wres.status == SSLEngineResult.Status.BUFFER_OVERFLOW) {
+                                        growNetOutBuf()
+                                    } else {
+                                        netOutBuf.flip()
+                                        if (netOutBuf.hasRemaining()) {
+                                            val arr = ByteArray(netOutBuf.remaining())
+                                            netOutBuf.get(arr)
+                                            output.write(arr)
+                                            output.flush()
+                                        }
+                                    }
+                                }
+                            }
+                            else -> {
+                                if (!netInBuf.hasRemaining() && !fillNetIn()) return null
                             }
                         }
                     }
@@ -629,7 +722,7 @@ object RootTlsMitmProxy {
                         if (!fillNetIn()) return null
                     }
                     SSLEngineResult.Status.CLOSED -> return null
-                    SSLEngineResult.Status.BUFFER_OVERFLOW -> return null
+                    SSLEngineResult.Status.BUFFER_OVERFLOW -> growAppInBuf()
                 }
             }
         }
@@ -644,11 +737,7 @@ object RootTlsMitmProxy {
                     val res = engine.wrap(src, netOutBuf)
                     when (res.status) {
                         SSLEngineResult.Status.BUFFER_OVERFLOW -> {
-                            val newCap = maxOf(netOutBuf.capacity() * 2, engine.session.packetBufferSize + 4096)
-                            if (newCap > 512 * 1024) {
-                                throw SSLException("TLS wrap buffer overflow exceeded limit")
-                            }
-                            netOutBuf = ByteBuffer.allocate(newCap)
+                            growNetOutBuf()
                             continue
                         }
                         SSLEngineResult.Status.CLOSED -> break
@@ -671,11 +760,12 @@ object RootTlsMitmProxy {
 
         private fun fillNetIn(): Boolean {
             netInBuf.compact()
-            val space = netInBuf.remaining()
-            if (space <= 0) {
+            if (netInBuf.remaining() <= 0) {
                 netInBuf.flip()
-                return false
+                if (!growNetInBuf()) return false
+                netInBuf.compact()
             }
+            val space = netInBuf.remaining()
             val n = input.read(tmpRead, 0, minOf(space, tmpRead.size))
             if (n <= 0) {
                 netInBuf.flip()

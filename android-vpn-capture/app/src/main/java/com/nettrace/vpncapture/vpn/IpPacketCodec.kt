@@ -3,6 +3,7 @@ package com.nettrace.vpncapture.vpn
 import java.net.InetAddress
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.util.concurrent.atomic.AtomicInteger
 
 object IpPacketCodec {
     const val PROTO_TCP = 6
@@ -13,6 +14,8 @@ object IpPacketCodec {
     const val TCP_RST = 0x04
     const val TCP_PSH = 0x08
     const val TCP_ACK = 0x10
+
+    private val udpIpIdGen = AtomicInteger(1)
 
     data class ParsedIpPacket(
         val version: Int,
@@ -118,12 +121,12 @@ object IpPacketCodec {
         val totalLen = 20 + 8 + payloadLen
         val buf = ByteBuffer.allocate(totalLen).order(ByteOrder.BIG_ENDIAN)
 
-        // IPv4 Header
+        // IPv4 Header (DF cleared for UDP compatibility across mobile MTUs)
         buf.put(0x45.toByte())
         buf.put(0x00.toByte())
         buf.putShort(totalLen.toShort())
+        buf.putShort((udpIpIdGen.getAndIncrement() and 0xFFFF).toShort())
         buf.putShort(0)
-        buf.putShort(0x4000.toShort()) // DF
         buf.put(64.toByte())           // TTL
         buf.put(PROTO_UDP.toByte())
         buf.putShort(0)                // IP checksum placeholder
@@ -146,6 +149,67 @@ object IpPacketCodec {
         arr[26] = ((udpCsum ushr 8) and 0xFF).toByte()
         arr[27] = (udpCsum and 0xFF).toByte()
         return arr
+    }
+
+    fun buildUdpPackets(
+        srcIp: ByteArray,
+        srcPort: Int,
+        dstIp: ByteArray,
+        dstPort: Int,
+        payload: ByteArray,
+        payloadLen: Int = payload.size,
+        maxIpPayloadPerFrag: Int = 1480
+    ): List<ByteArray> {
+        val udpTotalLen = 8 + payloadLen
+        if (udpTotalLen <= maxIpPayloadPerFrag) {
+            return listOf(buildUdpPacket(srcIp, srcPort, dstIp, dstPort, payload, payloadLen))
+        }
+
+        val fullUdp = ByteArray(udpTotalLen)
+        fullUdp[0] = ((srcPort ushr 8) and 0xFF).toByte()
+        fullUdp[1] = (srcPort and 0xFF).toByte()
+        fullUdp[2] = ((dstPort ushr 8) and 0xFF).toByte()
+        fullUdp[3] = (dstPort and 0xFF).toByte()
+        fullUdp[4] = ((udpTotalLen ushr 8) and 0xFF).toByte()
+        fullUdp[5] = (udpTotalLen and 0xFF).toByte()
+        fullUdp[6] = 0
+        fullUdp[7] = 0
+        System.arraycopy(payload, 0, fullUdp, 8, payloadLen)
+        val udpCsum = transportChecksum(srcIp, dstIp, PROTO_UDP, fullUdp, 0, udpTotalLen)
+        fullUdp[6] = ((udpCsum ushr 8) and 0xFF).toByte()
+        fullUdp[7] = (udpCsum and 0xFF).toByte()
+
+        val alignedStep = ((maxIpPayloadPerFrag / 8).coerceAtLeast(1)) * 8
+        val ipId = udpIpIdGen.getAndIncrement() and 0xFFFF
+        val out = ArrayList<ByteArray>((udpTotalLen + alignedStep - 1) / alignedStep)
+        var offset = 0
+        while (offset < udpTotalLen) {
+            val fragPayloadLen = minOf(alignedStep, udpTotalLen - offset)
+            val moreFrags = (offset + fragPayloadLen) < udpTotalLen
+            val flagsAndOffset = ((offset / 8) and 0x1FFF) or (if (moreFrags) 0x2000 else 0)
+            val totalLen = 20 + fragPayloadLen
+
+            val buf = ByteBuffer.allocate(totalLen).order(ByteOrder.BIG_ENDIAN)
+            buf.put(0x45.toByte())
+            buf.put(0x00.toByte())
+            buf.putShort(totalLen.toShort())
+            buf.putShort(ipId.toShort())
+            buf.putShort(flagsAndOffset.toShort())
+            buf.put(64.toByte())
+            buf.put(PROTO_UDP.toByte())
+            buf.putShort(0)
+            buf.put(srcIp, 0, 4)
+            buf.put(dstIp, 0, 4)
+            buf.put(fullUdp, offset, fragPayloadLen)
+
+            val arr = buf.array()
+            val ipCsum = checksum(arr, 0, 20)
+            arr[10] = ((ipCsum ushr 8) and 0xFF).toByte()
+            arr[11] = (ipCsum and 0xFF).toByte()
+            out.add(arr)
+            offset += fragPayloadLen
+        }
+        return out
     }
 
     fun buildTcpPacket(

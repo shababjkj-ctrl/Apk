@@ -184,6 +184,37 @@ object ProtocolDecoder {
 
     fun getConfig(): DecoderConfig = config
 
+    fun injectDiscoveredSessionKeys(keyBytes: ByteArray, ivBytes: ByteArray, source: String) {
+        if (keyBytes.size != 16 || ivBytes.size != 16) return
+        val same = discoveredSessionKey?.contentEquals(keyBytes) == true &&
+            discoveredSessionIv?.contentEquals(ivBytes) == true
+        discoveredSessionKey = keyBytes.copyOf()
+        discoveredSessionIv = ivBytes.copyOf()
+        if (!same) {
+            CaptureStore.recordSessionKey(
+                keyHex = keyBytes.joinToString("") { "%02X".format(it) },
+                ivHex = ivBytes.joinToString("") { "%02X".format(it) },
+                source = source
+            )
+        }
+    }
+
+    fun injectDiscoveredUdpKey(keyBytes: ByteArray, mask: String, source: String) {
+        if (keyBytes.size != 16) return
+        val cleanMask = mask.trim()
+        val same = discoveredTeaKey?.contentEquals(keyBytes) == true && discoveredMask == cleanMask
+        discoveredTeaKey = keyBytes.copyOf()
+        discoveredMask = cleanMask.ifBlank { null }
+        if (!same) {
+            clearBruteCache()
+            CaptureStore.recordUdpKey(
+                keyHex = keyBytes.joinToString("") { "%02X".format(it) },
+                mask = cleanMask.ifBlank { "auto" },
+                source = source
+            )
+        }
+    }
+
     fun resetSessionHints() {
         discoveredTeaKey = null
         discoveredMask = null
@@ -418,7 +449,7 @@ object ProtocolDecoder {
             sourcePrefix = "http_raw:${firstLine.take(40)}"
         ))
 
-        // 1. Direct Protobuf (or 4-byte length-prefixed Protobuf)
+        // 1. Direct Protobuf (4-byte length prefix or 64-byte /MajorLogin prefix)
         val protoCandidates = buildList {
             add(decompressed)
             if (decompressed.size > 6) {
@@ -430,6 +461,9 @@ object ProtocolDecoder {
                 if (beLen == decompressed.size - 4 || leLen == decompressed.size - 4) {
                     add(decompressed.copyOfRange(4, decompressed.size))
                 }
+            }
+            if (decompressed.size > MAJOR_LOGIN_OFFSET + 4) {
+                add(decompressed.copyOfRange(MAJOR_LOGIN_OFFSET, decompressed.size))
             }
         }
         for (protoBuf in protoCandidates) {
@@ -1335,9 +1369,11 @@ object ProtocolDecoder {
                         length = hdr.length,
                         headerLen = hdr.headerLen,
                         layout = layout.joinToString(""),
-                        mode = modeName,
+                        mode = if (hdr.extId != null) "$modeName+ext" else modeName,
                         crc7Ok = crc7Ok,
-                        bruteForced = false
+                        bruteForced = false,
+                        extId = hdr.extId,
+                        extHex = hdr.extHex
                     )
                     val (tag, detail, src) = classifyUdp(event.timestampMs, event.direction, data.size, info, tree)
                     val (uidStr, nickStr) = extractPlayerIdentities(tree)
@@ -1411,10 +1447,12 @@ object ProtocolDecoder {
                     length = hdr.length,
                     headerLen = hdr.headerLen,
                     layout = layout.joinToString(""),
-                    mode = "$modeName(auto)",
+                    mode = if (hdr.extId != null) "$modeName+ext(auto)" else "$modeName(auto)",
                     crc7Ok = crc7Ok,
                     bruteForced = true,
-                    xorByte = xorByte
+                    xorByte = xorByte,
+                    extId = hdr.extId,
+                    extHex = hdr.extHex
                 )
                 val (tag, detail, src) = if (aesBodyHit?.keyFound == true) {
                     Classification("SESSION_KEY", "Extracted Key + IV from ${aesBodyHit.label} RUDP body", "known_cmd")
@@ -1856,7 +1894,9 @@ object ProtocolDecoder {
         val orderId: Int?,
         val flags: Int,
         val length: Int,
-        val headerLen: Int
+        val headerLen: Int,
+        val extId: Int? = null,
+        val extHex: String? = null
     )
 
     private data class BruteMatch(
@@ -1868,7 +1908,8 @@ object ProtocolDecoder {
     )
 
     private fun parseUdpHeader(data: ByteArray, layout: IntArray, xorKey: Int): ParsedUdpHeader? {
-        val v80 = ((xorKey and 0xFF) shl 8) or (xorKey and 0xFF)
+        val k = xorKey and 0xFF
+        val v80 = (k shl 8) or k
         var off = 2
         var sendOption = 0
         var cmd = 0
@@ -1880,7 +1921,7 @@ object ProtocolDecoder {
             val size = FIELD_SIZES[code]
             if (off + size > data.size) return null
             val v = if (size == 1) {
-                (data[off].toInt() and 0xFF) xor xorKey
+                (data[off].toInt() and 0xFF) xor k
             } else {
                 (((data[off].toInt() and 0xFF) or ((data[off + 1].toInt() and 0xFF) shl 8)) xor v80) and 0xFFFF
             }
@@ -1893,7 +1934,33 @@ object ProtocolDecoder {
             }
             off += size
         }
-        return ParsedUdpHeader(sendOption, cmd, orderId, flags, length, off)
+        if (flags > 7 || sendOption > 7) return null
+        val rem = data.size - off
+        if (length == rem) {
+            return ParsedUdpHeader(sendOption, cmd, orderId, flags, length, off, null, null)
+        }
+        // Extended RUDP header when sendOption bit 2 (0x04) is set: [2B ext_id][1B ext_count][ext_count bytes]
+        if ((sendOption and 4) != 0 && rem >= 3) {
+            val extId = (((data[off].toInt() and 0xFF) or ((data[off + 1].toInt() and 0xFF) shl 8)) xor v80) and 0xFFFF
+            val extCnt = (data[off + 2].toInt() and 0xFF) xor k
+            val extTotal = 3 + extCnt
+            if (rem == extTotal + length) {
+                val extBytes = ByteArray(extCnt) { idx ->
+                    ((data[off + 3 + idx].toInt() and 0xFF) xor k).toByte()
+                }
+                return ParsedUdpHeader(
+                    sendOption = sendOption,
+                    cmd = cmd,
+                    orderId = orderId,
+                    flags = flags,
+                    length = length,
+                    headerLen = off + extTotal,
+                    extId = extId,
+                    extHex = extBytes.toHex()
+                )
+            }
+        }
+        return null
     }
 
     private fun decodeUdpHeaderWithEndpoint(
@@ -1941,6 +2008,7 @@ object ProtocolDecoder {
 
                 var score = if (crcOk) 15 else 0
                 if (mode == "RUDP") score += 22
+                if (h.extId == null) score += 10
                 score += when {
                     h.cmd in CMD_NAMES -> 40
                     h.cmd in 1..4095 -> 14
@@ -2396,10 +2464,12 @@ object ProtocolDecoder {
         val statusCode = if (upperFirst.startsWith("HTTP/")) {
             upperFirst.substringAfter(' ', "").trimStart().substringBefore(' ').toIntOrNull()
         } else null
+        val isRequestWithoutBodyHeaders = !upperFirst.startsWith("HTTP/") && contentLength == null && "chunked" !in te
         val isBodylessMessage = upperFirst.startsWith("GET ") ||
             upperFirst.startsWith("HEAD ") ||
             upperFirst.startsWith("DELETE ") ||
             upperFirst.startsWith("OPTIONS ") ||
+            isRequestWithoutBodyHeaders ||
             statusCode == 204 ||
             statusCode == 304 ||
             (statusCode != null && statusCode in 100..199)
@@ -2408,7 +2478,7 @@ object ProtocolDecoder {
             return ParsedHttpPacket(firstLine, hdrText, enc, ByteArray(0), wire) to split.bodyStart
         }
 
-        // Responses or POST bodies without Content-Length flush when TCP FIN arrives (or buffer hits limit)
+        // Responses without Content-Length flush when TCP FIN arrives (or buffer hits limit)
         if (buf.size < MAX_TCP_STREAM_BYTES - 4096) {
             return null
         }
@@ -2839,12 +2909,17 @@ object ProtocolDecoder {
                 null
             }
         }
-        return try {
+        val b64 = try {
             val decoded = Base64.decode(trimmed, Base64.DEFAULT)
             if (decoded.size == expectedBytes) decoded else null
         } catch (_: Exception) {
             null
         }
+        if (b64 != null) return b64
+        val rawUtf8 = trimmed.toByteArray(Charsets.UTF_8)
+        if (rawUtf8.size == expectedBytes) return rawUtf8
+        val unTrimmedUtf8 = hexOrB64.toByteArray(Charsets.UTF_8)
+        return if (unTrimmedUtf8.size == expectedBytes) unTrimmedUtf8 else null
     }
 
     private fun permute(arr: IntArray, index: Int, onResult: (IntArray) -> Unit) {

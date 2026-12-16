@@ -34,7 +34,9 @@ data class UdpHeaderInfo(
     val mode: String,
     val crc7Ok: Boolean,
     val bruteForced: Boolean,
-    val xorByte: Int? = null
+    val xorByte: Int? = null,
+    val extId: Int? = null,
+    val extHex: String? = null
 )
 
 data class DecodedPacket(
