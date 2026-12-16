@@ -110,6 +110,50 @@ object LocalHttpProxyServer {
         val rawWireBytes: ByteArray
     )
 
+    private data class UpstreamTarget(
+        val url: String,
+        val explicitScheme: Boolean
+    )
+
+    private fun openUpstreamConnection(targetUrl: URL, req: ParsedHttpRequest): HttpURLConnection {
+        val conn = (targetUrl.openConnection() as HttpURLConnection).apply {
+            requestMethod = req.method
+            instanceFollowRedirects = false
+            useCaches = false
+            connectTimeout = 15_000
+            readTimeout = 25_000
+        }
+        if (conn is HttpsURLConnection) {
+            conn.instanceFollowRedirects = false
+        }
+
+        var sentAcceptEncoding = false
+        for ((k, v) in req.headers) {
+            val low = k.lowercase(Locale.US)
+            if (low in setOf("host", "connection", "proxy-connection", "content-length", "transfer-encoding", "keep-alive", "x-target-host")) {
+                continue
+            }
+            if (low == "accept-encoding") sentAcceptEncoding = true
+            try {
+                conn.addRequestProperty(k, v)
+            } catch (_: Exception) {
+            }
+        }
+        if (!sentAcceptEncoding) {
+            conn.setRequestProperty("Accept-Encoding", "gzip")
+        }
+
+        if (req.body.isNotEmpty() || req.method in setOf("POST", "PUT", "PATCH")) {
+            conn.doOutput = true
+            conn.setFixedLengthStreamingMode(req.body.size)
+            conn.outputStream.use { os ->
+                if (req.body.isNotEmpty()) os.write(req.body)
+                os.flush()
+            }
+        }
+        return conn
+    }
+
     private fun handleClient(context: Context, client: Socket) {
         try {
             client.soTimeout = 25_000
@@ -118,17 +162,18 @@ object LocalHttpProxyServer {
             val out = client.getOutputStream()
 
             val req = readHttpRequest(inp) ?: return
-            val targetUrlStr = resolveUpstreamUrl(context, req)
-            val targetUrl = URL(targetUrlStr)
-            val targetHost = targetUrl.host
-            val targetPort = if (targetUrl.port > 0) targetUrl.port else targetUrl.defaultPort
+            val resolved = resolveUpstreamUrl(context, req)
+            var targetUrl = URL(resolved.url)
+            var targetHost = targetUrl.host
+            var targetPort = if (targetUrl.port > 0) targetUrl.port else targetUrl.defaultPort
+            val clientIpLabel = if (CaptureStore.isVpnRunning) "10.8.0.2" else LocalConfigManager.PROXY_HOST
 
             // Emit C2S HTTP packet immediately to decoder + CaptureStore (Https.json)
             val c2sPkt = ProtocolDecoder.decodeHttpPacket(
                 seq = CaptureStore.nextSeq(),
                 timestampMs = System.currentTimeMillis(),
                 direction = Direction.C2S,
-                srcIp = LocalConfigManager.PROXY_HOST,
+                srcIp = clientIpLabel,
                 srcPort = client.port,
                 dstIp = targetHost,
                 dstPort = targetPort,
@@ -149,48 +194,30 @@ object LocalHttpProxyServer {
             }
 
             // Forward upstream to real Free Fire server (outside Free Fire UID so VPN does not capture it twice)
-            val conn = (targetUrl.openConnection() as HttpURLConnection).apply {
-                requestMethod = req.method
-                instanceFollowRedirects = false
-                useCaches = false
-                connectTimeout = 15_000
-                readTimeout = 25_000
-            }
-            if (conn is HttpsURLConnection) {
-                conn.instanceFollowRedirects = false
-            }
-
-            var sentAcceptEncoding = false
-            for ((k, v) in req.headers) {
-                val low = k.lowercase(Locale.US)
-                if (low in setOf("host", "connection", "proxy-connection", "content-length", "transfer-encoding", "keep-alive", "x-target-host")) {
-                    continue
-                }
-                if (low == "accept-encoding") sentAcceptEncoding = true
-                try {
-                    conn.addRequestProperty(k, v)
-                } catch (_: Exception) {
-                }
-            }
-            if (!sentAcceptEncoding) {
-                conn.setRequestProperty("Accept-Encoding", "gzip")
+            var conn: HttpURLConnection
+            var respCode: Int
+            try {
+                conn = openUpstreamConnection(targetUrl, req)
+                respCode = conn.responseCode
+            } catch (e: Exception) {
+                val canFallbackHttp = !resolved.explicitScheme &&
+                    targetUrl.protocol.equals("https", ignoreCase = true) &&
+                    targetHost != LocalConfigManager.PROXY_HOST &&
+                    targetHost != LocalConfigManager.VPN_GATEWAY_IP &&
+                    (e is javax.net.ssl.SSLException || e is java.net.ConnectException)
+                if (!canFallbackHttp) throw e
+                val httpFallbackUrl = URL("http", targetHost, 80, targetUrl.file)
+                conn = openUpstreamConnection(httpFallbackUrl, req)
+                respCode = conn.responseCode
+                targetUrl = httpFallbackUrl
+                targetHost = httpFallbackUrl.host
+                targetPort = 80
             }
 
-            if (req.body.isNotEmpty() || req.method in setOf("POST", "PUT", "PATCH")) {
-                conn.doOutput = true
-                conn.setFixedLengthStreamingMode(req.body.size)
-                conn.outputStream.use { os ->
-                    if (req.body.isNotEmpty()) os.write(req.body)
-                    os.flush()
-                }
-            }
-
-            val respCode = conn.responseCode
             val respMsg = conn.responseMessage?.takeIf { it.isNotBlank() } ?: defaultReasonPhrase(respCode)
             val respStream: InputStream? = if (respCode >= 400) conn.errorStream ?: safeInputStream(conn) else safeInputStream(conn)
             val respBody = respStream?.use { it.readBytes() } ?: ByteArray(0)
 
-            val respHeaders = mutableListOf<Pair<String, String>>()
             val respHdrSb = StringBuilder()
             val statusLine = "HTTP/1.1 $respCode $respMsg"
             respHdrSb.append(statusLine).append("\r\n")
@@ -202,7 +229,6 @@ object LocalHttpProxyServer {
                 if (low in setOf("transfer-encoding", "connection", "keep-alive", "content-length")) continue
                 for (v in vals) {
                     if (low == "content-encoding") contentEncoding = v
-                    respHeaders.add(key to v)
                     respHdrSb.append(key).append(": ").append(v).append("\r\n")
                 }
             }
@@ -227,7 +253,7 @@ object LocalHttpProxyServer {
                 direction = Direction.S2C,
                 srcIp = targetHost,
                 srcPort = targetPort,
-                dstIp = LocalConfigManager.PROXY_HOST,
+                dstIp = clientIpLabel,
                 dstPort = client.port,
                 firstLine = "$statusLine · ${req.rawTarget}",
                 headersText = respHdrSb.toString(),
@@ -260,23 +286,33 @@ object LocalHttpProxyServer {
         null
     }
 
-    private fun resolveUpstreamUrl(context: Context, req: ParsedHttpRequest): String {
+    private fun isLocalGatewayHost(hostOnly: String): Boolean {
+        return hostOnly == "127.0.0.1" ||
+            hostOnly == "localhost" ||
+            hostOnly == LocalConfigManager.VPN_GATEWAY_IP
+    }
+
+    private fun resolveUpstreamUrl(context: Context, req: ParsedHttpRequest): UpstreamTarget {
         val raw = req.rawTarget.trim()
         val fallbackHost = LocalConfigManager.getUpstreamHost(context)
 
         if (raw.startsWith("http://", ignoreCase = true) || raw.startsWith("https://", ignoreCase = true)) {
             val u = URL(raw)
             val h = u.host.lowercase(Locale.US)
-            return if (h == "127.0.0.1" || h == "localhost") {
+            return if (isLocalGatewayHost(h)) {
                 val pq = if (u.query != null) "${u.path}?${u.query}" else u.path.ifBlank { "/" }
-                "https://$fallbackHost$pq"
+                UpstreamTarget("https://$fallbackHost$pq", explicitScheme = false)
+            } else if (u.protocol.equals("http", ignoreCase = true)) {
+                val pq = if (u.query != null) "${u.path}?${u.query}" else u.path.ifBlank { "/" }
+                UpstreamTarget("https://${u.host}$pq", explicitScheme = false)
             } else {
-                raw
+                UpstreamTarget(raw, explicitScheme = true)
             }
         }
 
         if (raw.startsWith("/http://", ignoreCase = true) || raw.startsWith("/https://", ignoreCase = true)) {
-            return raw.substring(1)
+            val sub = raw.substring(1)
+            return UpstreamTarget(sub, explicitScheme = sub.startsWith("https://", ignoreCase = true))
         }
 
         val xTarget = req.headers.firstOrNull { it.first.equals("x-target-host", ignoreCase = true) }?.second?.trim()
@@ -285,12 +321,15 @@ object LocalHttpProxyServer {
 
         val upstreamHost = when {
             !xTarget.isNullOrBlank() -> xTarget.removePrefix("https://").removePrefix("http://").trimEnd('/')
-            hostHdr != null && hostOnly.isNotBlank() && hostOnly != "127.0.0.1" && hostOnly != "localhost" -> hostHdr
+            hostHdr != null && hostOnly.isNotBlank() && !isLocalGatewayHost(hostOnly) -> {
+                val portPart = hostHdr.substringAfter(':', "")
+                if (portPart == "80" || portPart.isEmpty()) hostOnly else hostHdr
+            }
             else -> fallbackHost
         }
 
         val path = if (raw.startsWith("/")) raw else "/$raw"
-        return "https://$upstreamHost$path"
+        return UpstreamTarget("https://$upstreamHost$path", explicitScheme = false)
     }
 
     private fun readHttpRequest(inp: BufferedInputStream): ParsedHttpRequest? {

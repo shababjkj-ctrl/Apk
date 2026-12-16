@@ -222,13 +222,14 @@ object ProtocolDecoder {
                     )
                 )
             } else if (item.httpMessage != null) {
+                val msg = item.httpMessage
                 out.add(
                     decodeSingleTcp(
                         seq = seqProvider(),
                         event = event,
-                        data = data,
+                        data = if (msg.rawWireBytes.isNotEmpty()) msg.rawWireBytes else data,
                         isReassembled = true,
-                        forcedHttp = item.httpMessage
+                        forcedHttp = msg
                     )
                 )
             }
@@ -269,6 +270,29 @@ object ProtocolDecoder {
     }
 
     fun redecodeCapturedPacket(pkt: DecodedPacket): DecodedPacket {
+        if (pkt.protocol == ProtocolType.HTTP && pkt.protobufTree == null && pkt.decodedText == null && !pkt.plainHex.isNullOrBlank()) {
+            val bodyBytes = hexToBytesOrNull(pkt.plainHex)
+            if (bodyBytes != null && bodyBytes.isNotEmpty()) {
+                val res = decodeHttpBodyPayload(bodyBytes, "", pkt.summary)
+                if (res.tree.isNotEmpty() || !res.text.isNullOrBlank() || res.keyFound) {
+                    val tag = if (res.keyFound) "SESSION_KEY" else pkt.actionTag
+                    return pkt.copy(
+                        decoded = true,
+                        decodeMethod = res.methodTag,
+                        actionTag = tag,
+                        actionDetail = res.detailLine ?: pkt.actionDetail,
+                        category = CaptureStore.resolveCategory(tag),
+                        plainHex = res.plainBytes.toHex(),
+                        protobufTree = res.tree.takeIf { it.isNotEmpty() },
+                        decodedText = res.text,
+                        capturedUid = res.uid ?: pkt.capturedUid,
+                        capturedNickname = res.nick ?: pkt.capturedNickname
+                    )
+                }
+            }
+            return pkt
+        }
+
         if (pkt.decoded || pkt.ipPacket.isEmpty()) return pkt
         val parsedIp = com.nettrace.vpncapture.vpn.IpPacketCodec.parse(pkt.ipPacket, pkt.ipPacket.size) ?: return pkt
         if (parsedIp.payloadLength <= 0 || parsedIp.payloadOffset + parsedIp.payloadLength > pkt.ipPacket.size) {
@@ -309,6 +333,207 @@ object ProtocolDecoder {
         return if (retried.decoded) retried else pkt
     }
 
+    private data class HttpBodyDecodeResult(
+        val plainBytes: ByteArray,
+        val tree: List<ProtoField>,
+        val text: String?,
+        val keyFound: Boolean,
+        val methodTag: String,
+        val uid: String?,
+        val nick: String?,
+        val detailLine: String?
+    )
+
+    private fun prettyPrintJsonIfValid(rawText: String): String {
+        val trimmed = rawText.trim()
+        return try {
+            when {
+                trimmed.startsWith("{") -> JSONObject(trimmed).toString(2)
+                trimmed.startsWith("[") -> org.json.JSONArray(trimmed).toString(2)
+                else -> rawText
+            }
+        } catch (_: Exception) {
+            rawText
+        }
+    }
+
+    private fun decodeHttpBodyPayload(
+        rawBody: ByteArray,
+        contentEncoding: String,
+        firstLine: String,
+        defaultMethod: String = "HTTP_VPN"
+    ): HttpBodyDecodeResult {
+        if (rawBody.isEmpty()) {
+            return HttpBodyDecodeResult(ByteArray(0), emptyList(), null, false, defaultMethod, null, null, null)
+        }
+
+        val decompressed = decompressHttpBody(rawBody, contentEncoding)
+        var keyFound = tryExtractSessionKeys(
+            raw = decompressed,
+            contentEncoding = contentEncoding,
+            sourcePrefix = "http:${firstLine.take(40)}"
+        ) || (decompressed !== rawBody && tryExtractSessionKeys(
+            raw = rawBody,
+            contentEncoding = "",
+            sourcePrefix = "http_raw:${firstLine.take(40)}"
+        ))
+
+        // 1. Direct Protobuf
+        if (looksLikeProto(decompressed) && isValidProtobuf(decompressed)) {
+            val tree = decodeProtobufRecursive(decompressed)
+            if (tree.isNotEmpty()) {
+                if (config.autoDetectRudp) passivelyInspectMatchFrame(tree)
+                val (uid, nick) = extractPlayerIdentities(tree, null)
+                val method = if (keyFound) "HTTP_KEY" else "${defaultMethod}_PROTO"
+                return HttpBodyDecodeResult(
+                    plainBytes = decompressed,
+                    tree = tree,
+                    text = null,
+                    keyFound = keyFound,
+                    methodTag = method,
+                    uid = uid,
+                    nick = nick,
+                    detailLine = "HTTP Protobuf (${tree.size} fields · ${decompressed.size}B)"
+                )
+            }
+        }
+
+        // 2. AES-128-CBC Decryption (Session Key or Static Free Fire Login Key) on binary body
+        val activeSessionKey = parseHexBytes(config.aesKeyHex, 16) ?: discoveredSessionKey
+        val activeSessionIv = parseHexBytes(config.aesIvHex, 16) ?: discoveredSessionIv
+        val keyPairs = buildList {
+            if (activeSessionKey != null && activeSessionIv != null) {
+                add(Triple("HTTP_SESSION_AES", activeSessionKey, activeSessionIv))
+            }
+            add(Triple("HTTP_STATIC_AES", STATIC_AES_KEY, STATIC_AES_IV))
+        }
+
+        for ((aesLabel, k, iv) in keyPairs) {
+            for (offset in AES_OFFSETS) {
+                if (offset >= decompressed.size) continue
+                val subLen = decompressed.size - offset
+                if (subLen < 16 || subLen % 16 != 0) continue
+                val pt = aesDecryptCbc(decompressed.copyOfRange(offset, decompressed.size), k, iv) ?: continue
+                if (looksLikeProto(pt) && isValidProtobuf(pt)) {
+                    val tree = decodeProtobufRecursive(pt)
+                    if (tree.isNotEmpty()) {
+                        keyFound = tryExtractSessionKeys(pt, "", "${aesLabel.lowercase(Locale.US)}@$offset") || keyFound
+                        if (config.autoDetectRudp) passivelyInspectMatchFrame(tree)
+                        val (uid, nick) = extractPlayerIdentities(tree, null)
+                        return HttpBodyDecodeResult(
+                            plainBytes = pt,
+                            tree = tree,
+                            text = null,
+                            keyFound = keyFound,
+                            methodTag = if (keyFound) "HTTP_KEY" else "$aesLabel@$offset",
+                            uid = uid,
+                            nick = nick,
+                            detailLine = "Decrypted HTTP ($aesLabel@$offset · ${tree.size} proto fields)"
+                        )
+                    }
+                }
+                val decTxt = tryDecodePrintableUtf8(pt)
+                if (decTxt != null && decTxt.isNotBlank() && decTxt.any { it.isLetterOrDigit() }) {
+                    val pretty = prettyPrintJsonIfValid(decTxt)
+                    val (uid, nick) = extractPlayerIdentities(null, pretty)
+                    return HttpBodyDecodeResult(
+                        plainBytes = pt,
+                        tree = emptyList(),
+                        text = pretty,
+                        keyFound = keyFound,
+                        methodTag = "$aesLabel@$offset",
+                        uid = uid,
+                        nick = nick,
+                        detailLine = "Decrypted HTTP text ($aesLabel@$offset): ${pretty.replace('\n', ' ').take(96)}"
+                    )
+                }
+            }
+        }
+
+        // 3. Printable UTF-8 / JSON / Base64-wrapped binary
+        val utf8 = tryDecodePrintableUtf8(decompressed)
+        if (utf8 != null) {
+            val trimmed = utf8.trim()
+            if (trimmed.length >= 24 && trimmed.length % 4 == 0 &&
+                trimmed.all { it in 'A'..'Z' || it in 'a'..'z' || it in '0'..'9' || it == '+' || it == '/' || it == '=' || it == '-' || it == '_' }
+            ) {
+                val b64 = try {
+                    Base64.decode(trimmed, if ('-' in trimmed || '_' in trimmed) Base64.URL_SAFE else Base64.DEFAULT)
+                } catch (_: Exception) {
+                    null
+                }
+                if (b64 != null && b64.size >= 4) {
+                    if (looksLikeProto(b64) && isValidProtobuf(b64)) {
+                        val tree = decodeProtobufRecursive(b64)
+                        if (tree.isNotEmpty()) {
+                            keyFound = tryExtractSessionKeys(b64, "", "http_b64") || keyFound
+                            if (config.autoDetectRudp) passivelyInspectMatchFrame(tree)
+                            val (uid, nick) = extractPlayerIdentities(tree, null)
+                            return HttpBodyDecodeResult(
+                                plainBytes = b64,
+                                tree = tree,
+                                text = utf8,
+                                keyFound = keyFound,
+                                methodTag = if (keyFound) "HTTP_KEY" else "${defaultMethod}_B64_PROTO",
+                                uid = uid,
+                                nick = nick,
+                                detailLine = "Base64 HTTP Protobuf (${tree.size} fields)"
+                            )
+                        }
+                    }
+                    for ((aesLabel, k, iv) in keyPairs) {
+                        if (b64.size >= 16 && b64.size % 16 == 0) {
+                            val pt = aesDecryptCbc(b64, k, iv)
+                            if (pt != null && looksLikeProto(pt) && isValidProtobuf(pt)) {
+                                val tree = decodeProtobufRecursive(pt)
+                                if (tree.isNotEmpty()) {
+                                    keyFound = tryExtractSessionKeys(pt, "", "http_b64_aes") || keyFound
+                                    if (config.autoDetectRudp) passivelyInspectMatchFrame(tree)
+                                    val (uid, nick) = extractPlayerIdentities(tree, null)
+                                    return HttpBodyDecodeResult(
+                                        plainBytes = pt,
+                                        tree = tree,
+                                        text = null,
+                                        keyFound = keyFound,
+                                        methodTag = if (keyFound) "HTTP_KEY" else "${aesLabel}_B64",
+                                        uid = uid,
+                                        nick = nick,
+                                        detailLine = "Decrypted Base64 HTTP ($aesLabel · ${tree.size} proto fields)"
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            val pretty = prettyPrintJsonIfValid(utf8)
+            val (uid, nick) = extractPlayerIdentities(null, pretty)
+            return HttpBodyDecodeResult(
+                plainBytes = decompressed,
+                tree = emptyList(),
+                text = pretty,
+                keyFound = keyFound,
+                methodTag = if (keyFound) "HTTP_KEY" else "${defaultMethod}_TEXT",
+                uid = uid,
+                nick = nick,
+                detailLine = if (pretty.isNotBlank()) "${firstLine.take(48)} · ${pretty.replace('\n', ' ').take(96)}" else null
+            )
+        }
+
+        // 4. Fallback: decompressed binary body (still keeps hex + size)
+        return HttpBodyDecodeResult(
+            plainBytes = decompressed,
+            tree = emptyList(),
+            text = null,
+            keyFound = keyFound,
+            methodTag = if (keyFound) "HTTP_KEY" else defaultMethod,
+            uid = null,
+            nick = null,
+            detailLine = "HTTP binary body (${decompressed.size}B)"
+        )
+    }
+
     fun decodeHttpPacket(
         seq: Long,
         timestampMs: Long,
@@ -324,38 +549,17 @@ object ProtocolDecoder {
         contentEncodingOverride: String = ""
     ): DecodedPacket {
         val enc = contentEncodingOverride.ifBlank { extractHeaderValue(headersText, "content-encoding") }
-        val decompressedBody = if (body.isNotEmpty()) decompressHttpBody(body, enc) else ByteArray(0)
-        val keyFound = tryExtractSessionKeys(
-            raw = decompressedBody,
-            contentEncoding = enc,
-            sourcePrefix = "proxy:${firstLine.take(40)}"
-        ) || (decompressedBody !== body && tryExtractSessionKeys(
-            raw = body,
-            contentEncoding = "",
-            sourcePrefix = "proxy_raw:${firstLine.take(40)}"
-        ))
+        val res = decodeHttpBodyPayload(body, enc, firstLine, defaultMethod = "HTTP_VPN")
 
-        val bodyTree = if (decompressedBody.isNotEmpty() && isValidProtobuf(decompressedBody)) {
-            decodeProtobufRecursive(decompressedBody)
-        } else emptyList()
-        if (bodyTree.isNotEmpty() && config.autoDetectRudp) {
-            passivelyInspectMatchFrame(bodyTree)
-        }
-
-        val httpUtf8 = if (decompressedBody.isNotEmpty() && bodyTree.isEmpty()) {
-            tryDecodePrintableUtf8(decompressedBody)
-        } else null
-        val (uidStr, nickStr) = extractPlayerIdentities(bodyTree.takeIf { it.isNotEmpty() }, httpUtf8)
-        val tag = if (keyFound) "SESSION_KEY" else "HTTP_API"
+        val tag = if (res.keyFound) "SESSION_KEY" else "HTTP_API"
         val detail = when {
-            keyFound -> "Captured Session Key + IV from ${firstLine.take(48)}"
-            httpUtf8 != null && httpUtf8.isNotBlank() -> "${firstLine.take(48)} · ${httpUtf8.take(96)}"
-            decompressedBody.isNotEmpty() -> "HTTP ${firstLine.take(48)} (body ${decompressedBody.size}B)"
-            else -> "LocalConfig HTTP: ${firstLine.take(56)}"
+            res.keyFound -> "Captured Session Key + IV from ${firstLine.take(48)}"
+            !res.detailLine.isNullOrBlank() -> res.detailLine
+            else -> "VPN HTTP: ${firstLine.take(56)}"
         }
         val cleanHeaders = headersText.trim().take(2048).ifBlank { null }
         val plain = when {
-            decompressedBody.isNotEmpty() -> decompressedBody.toHex()
+            res.plainBytes.isNotEmpty() -> res.plainBytes.toHex()
             rawBytes.isNotEmpty() -> rawBytes.toHex()
             else -> null
         }
@@ -372,17 +576,18 @@ object ProtocolDecoder {
             payloadHex = rawBytes.toHex(limit = 512),
             ipPacket = ByteArray(0),
             decoded = true,
-            decodeMethod = if (keyFound) "HTTP_KEY" else "HTTP_LOCAL",
-            summary = if (keyFound) "SESSION KEY + IV EXTRACTED · ${firstLine.take(60)}" else firstLine.take(96),
+            decodeMethod = res.methodTag,
+            summary = if (res.keyFound) "SESSION KEY + IV EXTRACTED · ${firstLine.take(60)}" else firstLine.take(96),
             actionTag = tag,
             actionDetail = detail,
             category = CaptureStore.resolveCategory(tag),
             labelSource = "known_cmd",
             plainHex = plain,
-            protobufTree = bodyTree.takeIf { it.isNotEmpty() },
-            capturedUid = uidStr,
-            capturedNickname = nickStr,
-            httpHeaders = cleanHeaders
+            protobufTree = res.tree.takeIf { it.isNotEmpty() },
+            capturedUid = res.uid,
+            capturedNickname = res.nick,
+            httpHeaders = cleanHeaders,
+            decodedText = res.text?.take(8192)
         )
     }
 
@@ -690,38 +895,17 @@ object ProtocolDecoder {
         // 4. Check HTTP plaintext (reassembled full HTTP body or immediate HTTP packet)
         val httpMsg = forcedHttp ?: parseSingleHttpPacket(data)
         if (httpMsg != null) {
-            val decompressedBody = if (httpMsg.body.isNotEmpty()) {
-                decompressHttpBody(httpMsg.body, httpMsg.contentEncoding)
-            } else ByteArray(0)
-            val keyFound = tryExtractSessionKeys(
-                raw = decompressedBody,
-                contentEncoding = httpMsg.contentEncoding,
-                sourcePrefix = "http:${httpMsg.firstLine.take(40)}"
-            ) || (decompressedBody !== httpMsg.body && tryExtractSessionKeys(
-                raw = httpMsg.body,
-                contentEncoding = "",
-                sourcePrefix = "http_raw:${httpMsg.firstLine.take(40)}"
-            ))
-
-            val bodyTree = if (decompressedBody.isNotEmpty() && isValidProtobuf(decompressedBody)) {
-                decodeProtobufRecursive(decompressedBody)
-            } else emptyList()
-            if (bodyTree.isNotEmpty() && config.autoDetectRudp) {
-                passivelyInspectMatchFrame(bodyTree)
-            }
-
-            val httpUtf8 = if (decompressedBody.isNotEmpty() && bodyTree.isEmpty()) {
-                tryDecodePrintableUtf8(decompressedBody)
-            } else null
-            val (uidStr, nickStr) = extractPlayerIdentities(bodyTree.takeIf { it.isNotEmpty() }, httpUtf8)
-            val tag = if (keyFound) "SESSION_KEY" else "HTTP_API"
+            val res = decodeHttpBodyPayload(httpMsg.body, httpMsg.contentEncoding, httpMsg.firstLine, defaultMethod = "HTTP_VPN")
+            val tag = if (res.keyFound) "SESSION_KEY" else "HTTP_API"
             val detail = when {
-                keyFound -> "Captured Session Key + IV from ${httpMsg.firstLine.take(48)}"
-                httpMsg.body.isNotEmpty() -> "HTTP ${httpMsg.firstLine.take(48)} (body ${decompressedBody.size}B)"
-                else -> "Lobby / Login HTTP: ${httpMsg.firstLine.take(56)}"
+                res.keyFound -> "Captured Session Key + IV from ${httpMsg.firstLine.take(48)}"
+                !res.detailLine.isNullOrBlank() -> res.detailLine
+                else -> "VPN HTTP: ${httpMsg.firstLine.take(56)}"
             }
-            val splitHdr = findHeaderBodySplit(data)?.let {
-                String(data, 0, it.firstHeaderEnd, Charsets.US_ASCII).trim().take(2048)
+            val splitHdr = httpMsg.headersText.trim().take(2048).ifBlank {
+                findHeaderBodySplit(data)?.let {
+                    String(data, 0, it.firstHeaderEnd, Charsets.US_ASCII).trim().take(2048)
+                }
             }
             return DecodedPacket(
                 seq = seq,
@@ -736,17 +920,18 @@ object ProtocolDecoder {
                 payloadHex = hex,
                 ipPacket = event.ipPacket,
                 decoded = true,
-                decodeMethod = if (keyFound) "HTTP_KEY" else "HTTP",
-                summary = if (keyFound) "SESSION KEY + IV EXTRACTED · ${httpMsg.firstLine.take(60)}" else httpMsg.firstLine.take(96),
+                decodeMethod = res.methodTag,
+                summary = if (res.keyFound) "SESSION KEY + IV EXTRACTED · ${httpMsg.firstLine.take(60)}" else httpMsg.firstLine.take(96),
                 actionTag = tag,
                 actionDetail = detail,
                 category = CaptureStore.resolveCategory(tag),
                 labelSource = "known_cmd",
-                plainHex = if (decompressedBody.isNotEmpty()) decompressedBody.toHex() else data.toHex(),
-                protobufTree = bodyTree.takeIf { it.isNotEmpty() },
-                capturedUid = uidStr,
-                capturedNickname = nickStr,
-                httpHeaders = splitHdr
+                plainHex = if (res.plainBytes.isNotEmpty()) res.plainBytes.toHex() else data.toHex(),
+                protobufTree = res.tree.takeIf { it.isNotEmpty() },
+                capturedUid = res.uid,
+                capturedNickname = res.nick,
+                httpHeaders = splitHdr,
+                decodedText = res.text?.take(8192)
             )
         }
 
@@ -1633,8 +1818,10 @@ object ProtocolDecoder {
 
     private data class ParsedHttpPacket(
         val firstLine: String,
+        val headersText: String,
         val contentEncoding: String,
-        val body: ByteArray
+        val body: ByteArray,
+        val rawWireBytes: ByteArray
     )
 
     private data class AssembledTcpResult(
@@ -1800,13 +1987,19 @@ object ProtocolDecoder {
         val split = findHeaderBodySplit(data)
         if (split == null) {
             val preview = String(data, 0, min(data.size, 96), Charsets.UTF_8).replace("\r\n", " ")
-            return ParsedHttpPacket(preview, "", ByteArray(0))
+            return ParsedHttpPacket(preview, preview, "", ByteArray(0), data)
         }
         val hdrText = String(data, 0, split.firstHeaderEnd, Charsets.US_ASCII)
         val firstLine = hdrText.lineSequence().firstOrNull()?.trim() ?: "HTTP"
         val enc = extractHeaderValue(hdrText, "content-encoding")
-        val body = data.copyOfRange(split.bodyStart, data.size)
-        return ParsedHttpPacket(firstLine, enc, body)
+        val te = extractHeaderValue(hdrText, "transfer-encoding").lowercase(Locale.US)
+        val rawBody = data.copyOfRange(split.bodyStart, data.size)
+        val finalBody = if ("chunked" in te) {
+            decodeChunkedHttpBody(data, split.bodyStart)?.first ?: rawBody
+        } else {
+            rawBody
+        }
+        return ParsedHttpPacket(firstLine, hdrText, enc, finalBody, data)
     }
 
     private fun tryPopHttpMessage(buf: ByteArray): Pair<ParsedHttpPacket, Int>? {
@@ -1819,18 +2012,35 @@ object ProtocolDecoder {
 
         if ("chunked" in te) {
             val decoded = decodeChunkedHttpBody(buf, split.bodyStart) ?: return null
-            return ParsedHttpPacket(firstLine, enc, decoded.first) to decoded.second
+            val wire = buf.copyOfRange(0, decoded.second)
+            return ParsedHttpPacket(firstLine, hdrText, enc, decoded.first, wire) to decoded.second
         }
 
         if (contentLength != null && contentLength >= 0) {
             val end = split.bodyStart + contentLength
             if (buf.size < end) return null
             val body = buf.copyOfRange(split.bodyStart, end)
-            return ParsedHttpPacket(firstLine, enc, body) to end
+            val wire = buf.copyOfRange(0, end)
+            return ParsedHttpPacket(firstLine, hdrText, enc, body, wire) to end
+        }
+
+        val upperFirst = firstLine.uppercase(Locale.US)
+        val isBodylessRequest = upperFirst.startsWith("GET ") ||
+            upperFirst.startsWith("HEAD ") ||
+            upperFirst.startsWith("DELETE ") ||
+            upperFirst.startsWith("OPTIONS ")
+        if (isBodylessRequest) {
+            val wire = buf.copyOfRange(0, split.bodyStart)
+            return ParsedHttpPacket(firstLine, hdrText, enc, ByteArray(0), wire) to split.bodyStart
+        }
+
+        // Responses or POST bodies without Content-Length flush when TCP FIN arrives (or buffer hits limit)
+        if (buf.size < MAX_TCP_STREAM_BYTES - 4096) {
+            return null
         }
 
         val body = buf.copyOfRange(split.bodyStart, buf.size)
-        return ParsedHttpPacket(firstLine, enc, body) to buf.size
+        return ParsedHttpPacket(firstLine, hdrText, enc, body, buf) to buf.size
     }
 
     private data class HeaderSplit(val firstHeaderEnd: Int, val bodyStart: Int)
@@ -2097,7 +2307,9 @@ object ProtocolDecoder {
         val head = String(data, 0, min(16, data.size), Charsets.US_ASCII)
         return head.startsWith("GET ") || head.startsWith("POST ") ||
             head.startsWith("PUT ") || head.startsWith("HEAD ") ||
-            head.startsWith("HTTP/1.") || head.startsWith("CONNECT ")
+            head.startsWith("DELETE ") || head.startsWith("OPTIONS ") ||
+            head.startsWith("PATCH ") || head.startsWith("HTTP/1.") ||
+            head.startsWith("CONNECT ")
     }
 
     private fun tryDecodePrintableUtf8(bytes: ByteArray): String? {
@@ -2247,6 +2459,17 @@ object ProtocolDecoder {
             permute(arr, index + 1, onResult)
             arr[i] = arr[index]
             arr[index] = tmp
+        }
+    }
+
+    private fun hexToBytesOrNull(hex: String): ByteArray? {
+        if (hex.length % 2 != 0 || hex.isEmpty()) return null
+        return try {
+            ByteArray(hex.length / 2) { i ->
+                hex.substring(i * 2, i * 2 + 2).toInt(16).toByte()
+            }
+        } catch (_: Exception) {
+            null
         }
     }
 

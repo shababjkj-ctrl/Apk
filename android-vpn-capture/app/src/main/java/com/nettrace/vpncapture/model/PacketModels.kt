@@ -62,6 +62,7 @@ data class DecodedPacket(
     val capturedUid: String? = null,
     val capturedNickname: String? = null,
     val httpHeaders: String? = null,
+    val decodedText: String? = null,
     val error: String? = null
 )
 

@@ -633,6 +633,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun updateLocalConfigButtonUi() {
+        val vpnOn = CaptureStore.isVpnRunning
         val proxyOn = CaptureStore.isHttpProxyRunning.value
         val httpOn = LocalConfigManager.isHttpCaptureEnabled(this)
         val hasCfg = try {
@@ -641,18 +642,23 @@ class MainActivity : AppCompatActivity() {
             false
         }
         when {
+            vpnOn && httpOn -> {
+                binding.btnLocalConfig.text = "VPN HTTP ●"
+                binding.btnLocalConfig.setTextColor(Color.parseColor("#34D399"))
+                binding.btnLocalConfig.setBackgroundResource(R.drawable.bg_tab_selected)
+            }
             proxyOn -> {
-                binding.btnLocalConfig.text = "HTTP ●"
+                binding.btnLocalConfig.text = "PROXY ●"
                 binding.btnLocalConfig.setTextColor(Color.parseColor("#34D399"))
                 binding.btnLocalConfig.setBackgroundResource(R.drawable.bg_tab_selected)
             }
             hasCfg && httpOn -> {
-                binding.btnLocalConfig.text = "LOCALCFG ●"
+                binding.btnLocalConfig.text = "HTTP CFG ●"
                 binding.btnLocalConfig.setTextColor(Color.parseColor("#F472B6"))
                 binding.btnLocalConfig.setBackgroundResource(R.drawable.bg_tab_selected)
             }
             else -> {
-                binding.btnLocalConfig.text = "LOCALCFG"
+                binding.btnLocalConfig.text = "HTTP CFG"
                 binding.btnLocalConfig.setTextColor(Color.parseColor("#F472B6"))
                 binding.btnLocalConfig.setBackgroundResource(R.drawable.bg_cyber_outline)
             }
@@ -670,7 +676,9 @@ class MainActivity : AppCompatActivity() {
             setBackgroundColor(Color.parseColor("#0B1324"))
         }
 
+        val vpnOn = CaptureStore.isVpnRunning
         val proxyActive = LocalHttpProxyServer.isRunning()
+        val httpOn = LocalConfigManager.isHttpCaptureEnabled(this)
         val storageOk = LocalConfigManager.hasStorageAccess(this)
         val activeFiles = LocalConfigManager.findActiveLocalConfigPaths(this)
         val installedPkgs = LocalConfigManager.getInstalledTargetPackages(this)
@@ -683,25 +691,34 @@ class MainActivity : AppCompatActivity() {
             setPadding((10 * dp).toInt(), (8 * dp).toInt(), (10 * dp).toInt(), (8 * dp).toInt())
             setBackgroundResource(R.drawable.bg_stat_tile)
             text = buildString {
-                appendLine("HTTP Proxy: ${if (proxyActive) "RUNNING (${LocalConfigManager.PROXY_HOST}:${LocalHttpProxyServer.getPort()})" else "STANDBY (${LocalConfigManager.PROXY_HOST}:$portNow)"}")
-                appendLine("Storage Permission: ${if (storageOk) "GRANTED" else "NOT GRANTED (needed to auto-write Android/data)"}")
+                appendLine(
+                    "VPN HTTP Bridge: ${
+                        when {
+                            vpnOn && httpOn -> "ACTIVE (Port 80 + ${LocalConfigManager.VPN_GATEWAY_IP} -> HTTPS)"
+                            vpnOn -> "PLAIN HTTP IN VPN ONLY (Port-80 Upgrade OFF)"
+                            proxyActive -> "PROXY ONLY (${LocalConfigManager.PROXY_HOST}:${LocalHttpProxyServer.getPort()})"
+                            else -> "READY (Auto-starts with VPN)"
+                        }
+                    }"
+                )
+                appendLine("Storage Permission: ${if (storageOk) "GRANTED" else "NOT GRANTED (needed to write Android/data)"}")
                 appendLine("Free Fire Found: ${if (installedPkgs.isEmpty()) "None" else installedPkgs.joinToString(", ")}")
-                append("Active localconfig.json: ${if (activeFiles.isEmpty()) "Not installed" else activeFiles.joinToString("\n")}")
+                append("Active localconfig.json: ${if (activeFiles.isEmpty()) "Not installed (plain VPN HTTP still captured)" else activeFiles.joinToString("\n")}")
             }
         }
         root.addView(tvStatus)
 
         val swHttp = SwitchMaterial(this).apply {
-            text = "Enable HTTP + LocalConfig Capture (starts 127.0.0.1:$portNow with VPN)"
-            isChecked = LocalConfigManager.isHttpCaptureEnabled(this@MainActivity)
+            text = "VPN HTTP-to-HTTPS Bridge (Port 80 + ${LocalConfigManager.VPN_GATEWAY_IP} -> HTTPS)"
+            isChecked = httpOn
             setTextColor(Color.parseColor("#E2E8F0"))
-            textSize = 12.5f
+            textSize = 12f
             setPadding(0, gap, 0, gap)
         }
         root.addView(swHttp)
 
         val lblHost = TextView(this).apply {
-            text = "Upstream Target HTTPS Host (for relative requests):"
+            text = "Upstream Target HTTPS Host (for relative / 10.8.0.1 requests):"
             textSize = 11f
             setTextColor(Color.parseColor("#94A3B8"))
         }
@@ -726,11 +743,11 @@ class MainActivity : AppCompatActivity() {
             return TextView(this).apply {
                 text = label
                 typeface = Typeface.MONOSPACE
-                textSize = 10.5f
+                textSize = 10f
                 setTextColor(Color.parseColor(textHex))
                 gravity = Gravity.CENTER
                 setBackgroundResource(R.drawable.bg_cyber_outline)
-                setPadding((10 * dp).toInt(), (7 * dp).toInt(), (10 * dp).toInt(), (7 * dp).toInt())
+                setPadding((8 * dp).toInt(), (7 * dp).toInt(), (8 * dp).toInt(), (7 * dp).toInt())
                 setOnClickListener { onClick() }
             }
         }
@@ -748,7 +765,7 @@ class MainActivity : AppCompatActivity() {
         root.addView(presetRow)
 
         val lblPort = TextView(this).apply {
-            text = "Local HTTP Proxy Port:"
+            text = "Internal Bridge / Proxy Port (10.8.0.1 & 127.0.0.1):"
             textSize = 11f
             setTextColor(Color.parseColor("#94A3B8"))
         }
@@ -766,7 +783,7 @@ class MainActivity : AppCompatActivity() {
         root.addView(etPort)
 
         val lblJson = TextView(this).apply {
-            text = "localconfig.json Content (Editable):"
+            text = "Optional localconfig.json (VPN routes 10.8.0.1 or http://host port 80):"
             textSize = 11f
             setTextColor(Color.parseColor("#94A3B8"))
             setPadding(0, gap, 0, (4 * dp).toInt())
@@ -783,6 +800,32 @@ class MainActivity : AppCompatActivity() {
             setPadding((10 * dp).toInt(), (8 * dp).toInt(), (10 * dp).toInt(), (8 * dp).toInt())
         }
         root.addView(etJson)
+
+        val modeRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(0, gap, 0, 0)
+        }
+        val btnModeVpnGw = makeActionBtn("VPN GW (10.8.0.1)", "#34D399") {
+            val portVal = etPort.text.toString().trim().toIntOrNull()?.coerceIn(1024, 65535)
+                ?: LocalConfigManager.DEFAULT_PROXY_PORT
+            etJson.setText(LocalConfigManager.buildDefaultConfigJson(portVal))
+        }
+        val btnModePort80 = makeActionBtn("VPN PORT-80 HOST", "#38BDF8") {
+            etJson.setText(LocalConfigManager.buildDomainConfigJson(etHost.text.toString()))
+        }
+        val btnModeLocal = makeActionBtn("127.0.0.1", "#94A3B8") {
+            val portVal = etPort.text.toString().trim().toIntOrNull()?.coerceIn(1024, 65535)
+                ?: LocalConfigManager.DEFAULT_PROXY_PORT
+            etJson.setText(LocalConfigManager.buildLocalLoopbackConfigJson(portVal))
+        }
+        modeRow.addView(btnModeVpnGw, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.15f).apply {
+            marginEnd = (5 * dp).toInt()
+        })
+        modeRow.addView(btnModePort80, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.25f).apply {
+            marginEnd = (5 * dp).toInt()
+        })
+        modeRow.addView(btnModeLocal, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 0.85f))
+        root.addView(modeRow)
 
         fun persistInputs(): Int {
             val portVal = etPort.text.toString().trim().toIntOrNull()?.coerceIn(1024, 65535)
@@ -864,7 +907,7 @@ class MainActivity : AppCompatActivity() {
             cm.setPrimaryClip(ClipData.newPlainText("localconfig.json", txt))
             Toast.makeText(this, "localconfig.json copied", Toast.LENGTH_SHORT).show()
         }
-        val btnResetJson = makeActionBtn("RESET JSON", "#94A3B8") {
+        val btnResetJson = makeActionBtn("RESET VPN JSON", "#94A3B8") {
             val portVal = etPort.text.toString().trim().toIntOrNull()?.coerceIn(1024, 65535)
                 ?: LocalConfigManager.DEFAULT_PROXY_PORT
             LocalConfigManager.resetCustomConfigJson(this)
@@ -889,31 +932,31 @@ class MainActivity : AppCompatActivity() {
         val scroll = ScrollView(this).apply { addView(root) }
 
         AlertDialog.Builder(this)
-            .setTitle("HTTP + localconfig.json Capture")
+            .setTitle("VPN HTTP + localconfig.json")
             .setView(scroll)
-            .setPositiveButton("Save & Start Proxy") { _, _ ->
+            .setPositiveButton("Save & Enable") { _, _ ->
                 val portVal = persistInputs()
                 if (swHttp.isChecked) {
                     val ok = LocalHttpProxyServer.start(this, portVal)
                     Toast.makeText(
                         this,
-                        if (ok) "HTTP Proxy listening on 127.0.0.1:$portVal · Captures saved to Https.json"
-                        else "Could not bind 127.0.0.1:$portVal",
+                        if (ok) "VPN HTTP Bridge active (Port 80 + ${LocalConfigManager.VPN_GATEWAY_IP}:$portVal) · Https.json"
+                        else "Could not start HTTP bridge on port $portVal",
                         Toast.LENGTH_LONG
                     ).show()
                 } else {
                     LocalHttpProxyServer.stop()
-                    Toast.makeText(this, "HTTP + LocalConfig proxy stopped", Toast.LENGTH_SHORT).show()
+                    Toast.makeText(this, "Port-80 HTTPS bridge disabled (raw VPN HTTP still active)", Toast.LENGTH_SHORT).show()
                 }
                 updateLocalConfigButtonUi()
             }
-            .setNeutralButton(if (proxyActive) "Stop Proxy" else "Save Only") { _, _ ->
+            .setNeutralButton(if (proxyActive) "Stop Bridge" else "Save Only") { _, _ ->
                 persistInputs()
                 if (proxyActive) {
                     LocalHttpProxyServer.stop()
-                    Toast.makeText(this, "HTTP Proxy stopped", Toast.LENGTH_SHORT).show()
+                    Toast.makeText(this, "HTTP Bridge stopped", Toast.LENGTH_SHORT).show()
                 } else {
-                    Toast.makeText(this, "LocalConfig settings saved", Toast.LENGTH_SHORT).show()
+                    Toast.makeText(this, "VPN HTTP settings saved", Toast.LENGTH_SHORT).show()
                 }
                 updateLocalConfigButtonUi()
             }
@@ -1959,6 +2002,10 @@ class MainActivity : AppCompatActivity() {
         pkt.protobufTree?.let { tree ->
             sb.appendLine("\n[Protobuf Fields]")
             formatProto(tree, "  ", sb)
+        }
+        pkt.decodedText?.let { txt ->
+            sb.appendLine("\n[Decoded Body / Text]")
+            sb.appendLine(txt)
         }
         pkt.httpHeaders?.let { hdrs ->
             sb.appendLine("\n[HTTP Headers]")

@@ -20,6 +20,7 @@ object LocalConfigManager {
     private const val KEY_CUSTOM_JSON = "custom_localconfig_json"
 
     const val PROXY_HOST = "127.0.0.1"
+    const val VPN_GATEWAY_IP = "10.8.0.1"
     const val DEFAULT_PROXY_PORT = 3030
     const val DEFAULT_UPSTREAM_HOST = "loginbp.ggblueshark.com"
 
@@ -63,6 +64,30 @@ object LocalConfigManager {
     }
 
     fun buildDefaultConfigJson(port: Int = DEFAULT_PROXY_PORT): String {
+        val base = "http://$VPN_GATEWAY_IP:$port"
+        return JSONObject().apply {
+            put("Url", base)
+            put("LoginUrl", base)
+            put("ServerUrl", base)
+            put("VerUrl", base)
+            put("DirUrl", base)
+        }.toString(2)
+    }
+
+    fun buildDomainConfigJson(upstreamHost: String = DEFAULT_UPSTREAM_HOST): String {
+        val clean = upstreamHost.trim().removePrefix("https://").removePrefix("http://").trimEnd('/')
+            .ifBlank { DEFAULT_UPSTREAM_HOST }
+        val base = "http://$clean"
+        return JSONObject().apply {
+            put("Url", base)
+            put("LoginUrl", base)
+            put("ServerUrl", base)
+            put("VerUrl", base)
+            put("DirUrl", base)
+        }.toString(2)
+    }
+
+    fun buildLocalLoopbackConfigJson(port: Int = DEFAULT_PROXY_PORT): String {
         val base = "http://$PROXY_HOST:$port"
         return JSONObject().apply {
             put("Url", base)

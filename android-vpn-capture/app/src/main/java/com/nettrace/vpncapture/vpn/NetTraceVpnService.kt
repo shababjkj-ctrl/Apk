@@ -48,6 +48,7 @@ class NetTraceVpnService : VpnService() {
         const val EXTRA_FREEFIRE_ONLY = "extra_freefire_only"
 
         private const val VPN_ADDR = "10.8.0.2"
+        private const val VPN_HTTP_GATEWAY_IP = "10.8.0.1"
         private const val VPN_MTU = 1500
         private const val NOTIF_ID = 7071
         private const val CHANNEL_ID = "nettrace_vpn_channel"
@@ -73,7 +74,7 @@ class NetTraceVpnService : VpnService() {
             "com.twitter.android"
         )
 
-        // Standard DNS & TLS/HTTPS binary ports excluded from raw UDP/TCP noise (plaintext HTTP is captured when enabled)
+        // Standard DNS & TLS/HTTPS binary ports excluded from raw UDP/TCP noise (plaintext HTTP is captured in VPN)
         private val ALWAYS_EXCLUDED_PORTS = setOf(53, 443, 853)
     }
 
@@ -300,11 +301,7 @@ class NetTraceVpnService : VpnService() {
         }
     }
 
-    private fun isExcludedPort(port: Int): Boolean {
-        if (port in ALWAYS_EXCLUDED_PORTS) return true
-        if (port == 80 && !LocalConfigManager.isHttpCaptureEnabled(applicationContext)) return true
-        return false
-    }
+    private fun isExcludedPort(port: Int): Boolean = port in ALWAYS_EXCLUDED_PORTS
 
     private fun shouldExcludePayload(data: ByteArray): Boolean {
         if (data.size >= 5) {
@@ -313,17 +310,6 @@ class NetTraceVpnService : VpnService() {
             val min = data[2].toInt() and 0xFF
             val recLen = ((data[3].toInt() and 0xFF) shl 8) or (data[4].toInt() and 0xFF)
             if (ct in 0x14..0x17 && maj == 0x03 && min in 0x00..0x04 && recLen in 1..16640) {
-                return true
-            }
-        }
-        if (!LocalConfigManager.isHttpCaptureEnabled(applicationContext) && data.size >= 4) {
-            val head = String(data, 0, minOf(12, data.size), Charsets.US_ASCII)
-            if (head.startsWith("GET ") || head.startsWith("POST ") ||
-                head.startsWith("PUT ") || head.startsWith("HEAD ") ||
-                head.startsWith("OPTIONS ") || head.startsWith("DELETE ") ||
-                head.startsWith("PATCH ") || head.startsWith("CONNECT ") ||
-                head.startsWith("HTTP/1.") || head.startsWith("HTTP/2")
-            ) {
                 return true
             }
         }
@@ -389,7 +375,7 @@ class NetTraceVpnService : VpnService() {
             }
         }
 
-        // Capture ONLY non-HTTP/HTTPS/DNS Game UDP packets
+        // Capture ONLY non-HTTPS/DNS Game UDP packets
         if (payload.isNotEmpty() && running && !session.excludeCapture) {
             if (payload.size >= 16) {
                 lastTrafficMs = System.currentTimeMillis()
@@ -433,11 +419,31 @@ class NetTraceVpnService : VpnService() {
             try {
                 val ch = SocketChannel.open()
                 ch.configureBlocking(false)
-                if (!protect(ch.socket())) {
-                    ch.close()
-                    sendTcpReset(pkt)
-                    return
+
+                val httpBridgeEnabled = LocalConfigManager.isHttpCaptureEnabled(applicationContext)
+                val configuredProxyPort = LocalConfigManager.getProxyPort(applicationContext)
+                val isVpnHttpBridge = pkt.dstIp == VPN_HTTP_GATEWAY_IP ||
+                    (httpBridgeEnabled && pkt.dstPort == 80) ||
+                    (pkt.dstIp == LocalConfigManager.PROXY_HOST && pkt.dstPort == configuredProxyPort)
+
+                val targetConnectAddr = if (isVpnHttpBridge) {
+                    if (!LocalHttpProxyServer.isRunning()) {
+                        LocalHttpProxyServer.start(applicationContext, configuredProxyPort)
+                    }
+                    try {
+                        protect(ch.socket())
+                    } catch (_: Exception) {
+                    }
+                    InetSocketAddress(LocalConfigManager.PROXY_HOST, LocalHttpProxyServer.getPort())
+                } else {
+                    if (!protect(ch.socket())) {
+                        ch.close()
+                        sendTcpReset(pkt)
+                        return
+                    }
+                    InetSocketAddress(pkt.dstIp, pkt.dstPort)
                 }
+
                 try {
                     ch.socket().tcpNoDelay = true
                     ch.socket().receiveBufferSize = 262144
@@ -445,9 +451,10 @@ class NetTraceVpnService : VpnService() {
                 } catch (_: Exception) {
                 }
 
-                val connectedNow = ch.connect(InetSocketAddress(pkt.dstIp, pkt.dstPort))
+                val connectedNow = ch.connect(targetConnectAddr)
                 val initSeq = ((System.nanoTime() xor (pkt.srcPort.toLong() shl 16)) and 0x7FFFFFFFL)
-                val exclude = isExcludedPort(pkt.dstPort) || isExcludedPort(pkt.srcPort)
+                // Bridged HTTP flows are decoded & logged cleanly by LocalHttpProxyServer into Https.json
+                val exclude = isVpnHttpBridge || isExcludedPort(pkt.dstPort) || isExcludedPort(pkt.srcPort)
 
                 val session = TcpSession(
                     keyStr = key,

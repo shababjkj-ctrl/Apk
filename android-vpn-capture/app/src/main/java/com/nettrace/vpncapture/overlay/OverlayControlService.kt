@@ -751,6 +751,10 @@ class OverlayControlService : Service() {
             sb.appendLine("\n[Protobuf]")
             formatProto(tree, "  ", sb)
         }
+        pkt.decodedText?.let { txt ->
+            sb.appendLine("\n[Decoded Body]")
+            sb.appendLine(txt)
+        }
         pkt.httpHeaders?.let { hdrs ->
             sb.appendLine("\n[HTTP Headers]")
             sb.appendLine(hdrs)

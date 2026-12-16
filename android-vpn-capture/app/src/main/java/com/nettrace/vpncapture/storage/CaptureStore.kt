@@ -429,10 +429,26 @@ object CaptureStore {
             val snapshot = packets.toList()
             packets.clear()
             for (pkt in snapshot) {
-                val nextPkt = if (!pkt.decoded) decoder(pkt) else pkt
-                if (nextPkt.decoded && !pkt.decoded) {
+                val needsHttpBodyDecode = pkt.protocol == ProtocolType.HTTP &&
+                    pkt.protobufTree == null &&
+                    pkt.decodedText == null &&
+                    !pkt.plainHex.isNullOrBlank()
+                val nextPkt = if (!pkt.decoded || needsHttpBodyDecode) decoder(pkt) else pkt
+                val upgradedHttp = needsHttpBodyDecode && (nextPkt.protobufTree != null || nextPkt.decodedText != null || nextPkt.actionTag == "SESSION_KEY")
+                if ((nextPkt.decoded && !pkt.decoded) || upgradedHttp) {
                     updatedCount++
-                    if (existingDecSeqs.add(nextPkt.seq)) {
+                    if (nextPkt.protocol == ProtocolType.HTTP) {
+                        val decObj = packetToJson(nextPkt, includeDecoded = true)
+                        var replaced = false
+                        for (i in 0 until httpJson.length()) {
+                            if (httpJson.optJSONObject(i)?.optLong("seq", -1L) == nextPkt.seq) {
+                                httpJson.put(i, decObj)
+                                replaced = true
+                                break
+                            }
+                        }
+                        if (!replaced) httpJson.put(decObj)
+                    } else if (existingDecSeqs.add(nextPkt.seq)) {
                         val decObj = packetToJson(nextPkt, includeDecoded = true)
                         when (nextPkt.protocol) {
                             ProtocolType.TCP -> tcpDecodedJson.put(decObj)
@@ -1075,6 +1091,7 @@ object CaptureStore {
         pkt.capturedUid?.let { obj.put("uid", it) }
         pkt.capturedNickname?.let { obj.put("nickname", it) }
         pkt.httpHeaders?.let { obj.put("http_headers", it) }
+        pkt.decodedText?.let { obj.put("decoded_text", it) }
         obj.put("packet_hex", pkt.payloadHex)
         if (includeDecoded) {
             obj.put("decoded", pkt.decoded)
