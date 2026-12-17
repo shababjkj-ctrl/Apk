@@ -422,6 +422,10 @@ class NetTraceVpnService : VpnService() {
     private fun seqDiff(a: Long, b: Long): Int = ((a - b) and 0xFFFFFFFFL).toInt()
 
     private fun handleC2SUdp(raw: ByteArray, rawLen: Int, pkt: IpPacketCodec.ParsedIpPacket) {
+        if (RootTlsMitmProxy.isRunning() && pkt.dstPort == 443) {
+            // Force QUIC/HTTP3 (UDP:443) clients to fall back to TCP:443 so MITM / SNI inspection can see them
+            return
+        }
         val key = "${pkt.srcPort}->${pkt.dstIp}:${pkt.dstPort}"
         var session = udpSessions[key]
 
@@ -747,13 +751,13 @@ class NetTraceVpnService : VpnService() {
                 }
                 val isClientHelloPeek = running &&
                     session.excludeCapture &&
-                    session.remotePort == 443 &&
                     !session.tlsSniChecked &&
-                    (!RootTlsMitmProxy.isRunning() || RootTlsMitmProxy.isPinnedBypass(session.remoteIp, session.remotePort)) &&
+                    (session.remotePort != 443 || !RootTlsMitmProxy.isRunning() || RootTlsMitmProxy.isPinnedBypass(session.remoteIp, session.remotePort)) &&
                     chunk.size >= 43 &&
                     (chunk[0].toInt() and 0xFF) == 0x16 &&
+                    (chunk[1].toInt() and 0xFF) == 0x03 &&
                     (chunk[5].toInt() and 0xFF) == 0x01
-                if (session.remotePort == 443 && chunk.isNotEmpty()) {
+                if (chunk.size >= 5 && (chunk[0].toInt() and 0xFF) == 0x16) {
                     session.tlsSniChecked = true
                 }
                 if (running && (!session.excludeCapture || isClientHelloPeek)) {

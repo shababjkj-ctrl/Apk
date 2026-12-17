@@ -906,22 +906,23 @@ object ProtocolDecoder {
             return DecodedPacket(
                 seq = seq,
                 timestampMs = event.timestampMs,
-                protocol = event.protocol,
+                protocol = ProtocolType.HTTP,
                 direction = event.direction,
                 srcIp = event.srcIp,
                 srcPort = event.srcPort,
-                dstIp = event.dstIp,
+                dstIp = sni,
                 dstPort = event.dstPort,
                 payloadLength = data.size,
                 payloadHex = hex,
-                ipPacket = event.ipPacket,
+                ipPacket = ByteArray(0),
                 decoded = true,
                 decodeMethod = "TLS_SNI",
-                summary = "HTTPS SNI: $sni (${event.dstIp}:${event.dstPort})",
+                summary = "HTTPS SNI · https://$sni:${event.dstPort} (${event.dstIp})",
                 actionTag = "TLS_SNI",
-                actionDetail = "TLS ClientHello domain: $sni (install User CA in SHIZUKU/CA for HTTPS body)",
+                actionDetail = "HTTPS domain $sni (SSL-pinned / Non-Root Android 7+ blocks CA body decryption)",
                 category = CaptureStore.resolveCategory("TLS_SNI"),
-                labelSource = "known_cmd"
+                labelSource = "known_cmd",
+                decodedText = "URL: https://$sni:${event.dstPort}/\nServer IP: ${event.dstIp}:${event.dstPort}\nStatus: TLS ClientHello captured (app rejected User CA / uses SSL Pinning, so encrypted body is protected on Non-Root Android 7+)"
             )
         }
         val knownHost = lookupHost(if (event.direction == Direction.C2S) event.dstIp else event.srcIp)
@@ -929,23 +930,23 @@ object ProtocolDecoder {
         return DecodedPacket(
             seq = seq,
             timestampMs = event.timestampMs,
-            protocol = event.protocol,
+            protocol = ProtocolType.HTTP,
             direction = event.direction,
             srcIp = event.srcIp,
             srcPort = event.srcPort,
-            dstIp = event.dstIp,
+            dstIp = knownHost ?: event.dstIp,
             dstPort = event.dstPort,
             payloadLength = data.size,
             payloadHex = hex,
-            ipPacket = event.ipPacket,
+            ipPacket = ByteArray(0),
             decoded = false,
             decodeMethod = "TLS_HTTPS",
-            summary = if (knownHost != null) "TLS HTTPS [$knownHost] (${data.size}B)" else "TLS HTTPS encrypted (${data.size}B)",
+            summary = if (knownHost != null) "TLS HTTPS [$knownHost:${event.dstPort}] (${data.size}B)" else "TLS HTTPS (${event.dstIp}:${event.dstPort} · ${data.size}B)",
             actionTag = "TLS_HTTPS",
-            actionDetail = "TLS/SSL encrypted HTTPS ($hostTag · passive VPN cannot read HTTPS body without CA)",
+            actionDetail = "TLS/SSL encrypted HTTPS ($hostTag · encrypted body requires System CA / unpinned client)",
             category = CaptureStore.resolveCategory("TLS_HTTPS"),
             labelSource = "known_cmd",
-            error = "HTTPS uses TLS; install User CA (Non-Root) or System CA (Root) in SHIZUKU / CA to inspect HTTP bodies."
+            error = "HTTPS uses TLS; app rejected User CA or SSL pinning prevented body inspection."
         )
     }
 

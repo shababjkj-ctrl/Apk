@@ -81,11 +81,6 @@ object RootTlsMitmProxy {
         "unity.com",
         "byteoversea.com",
         "tiktokv.com",
-        "auth.garena.com",
-        "sso.garena.com",
-        "connect.garena.com",
-        "account.garena.com",
-        "oauth.garena.com",
         "line.me",
         "naver.com",
         "hicloud.com",
@@ -123,7 +118,8 @@ object RootTlsMitmProxy {
     }
 
     private fun emitTlsSniOnce(target: TargetEndpoint, clientSrcPort: Int, firstPeek: ByteArray, sniHost: String?) {
-        val key = "${(sniHost ?: target.dstIp).lowercase()}:${target.dstPort}"
+        if (emittedSniKeys.size > 4096) emittedSniKeys.clear()
+        val key = "${clientSrcPort}:${(sniHost ?: target.dstIp).lowercase()}:${target.dstPort}"
         if (!emittedSniKeys.add(key)) return
         emitDecryptedChunk(
             direction = Direction.C2S,
@@ -335,7 +331,14 @@ object RootTlsMitmProxy {
             }
             upstreamSsl = connectedUpstreamSsl
 
-            val sslCtx = RootCaManager.getOrCreateHostSslContext(ctx, sniHost, target.dstIp)
+            val sslCtx = try {
+                RootCaManager.getOrCreateHostSslContext(ctx, sniHost, target.dstIp)
+            } catch (_: Exception) {
+                emitTlsSniOnce(target, clientRaw.port, firstPeek, sniHost)
+                try { upstreamSsl.close() } catch (_: Exception) {}
+                runRawPassthrough(clientRaw, clientIn, clientOut, target, firstPeek, capturePlain = false)
+                return
+            }
             val engine = sslCtx.createSSLEngine().apply {
                 useClientMode = false
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
