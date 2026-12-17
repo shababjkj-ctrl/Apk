@@ -30,7 +30,7 @@ object CaptureStore {
     private const val MAX_MEMORY_PACKETS = 2500
     private const val MAX_RAW_JSON = 1200
     private const val MAX_DECODED_JSON = 1200
-    private const val MAX_HTTP_JSON = 400
+    private const val MAX_HTTP_JSON = 800
     private const val MAX_LOAD_FILE_BYTES = 4L * 1024L * 1024L
     private val seqGen = AtomicLong(0)
     private val lock = Any()
@@ -143,7 +143,7 @@ object CaptureStore {
                 tag == "WORLD_SYNC" || tag == "SERVER_STATE" || tag == "BULK_SYNC" -> "ZONE"
             tag == "MOVE" || tag == "C2S_MOVE?" || tag == "S2C_SYNC" || tag == "C2S_STRM" -> "MOVE"
             tag == "FIRE" || tag == "C2S_ACT" -> "FIRE"
-            tag in setOf("MATCH_ROUTE", "LOBBY_FRAME", "LOBBY_PROTO", "HTTP_API", "TCP_STREAM", "TCP_AUTH", "TLS_HTTPS", "SESSION_KEY") -> "LOBBY_TCP"
+            tag in setOf("MATCH_ROUTE", "LOBBY_FRAME", "LOBBY_PROTO", "HTTP_API", "TCP_STREAM", "TCP_AUTH", "TLS_HTTPS", "SESSION_KEY", "VOICE_FRAME") -> "LOBBY_TCP"
             tag in setOf("HANDSHAKE", "MATCH_PROC", "MATCH_AUTH") -> "MATCH_CONTROL"
             tag in setOf("PING", "ACK", "DNS", "HEARTBEAT", "KEEPALIVE", "TCP_PING") -> "NOISE_CONTROL"
             else -> "GAME_EVENT"

@@ -94,8 +94,14 @@ object ProtocolDecoder {
         447 to "MATCH_PROCESS",
         448 to "MATCH_LOADING",
         849 to "WORLD_SYNC",
+        1900 to "MOVE_SYNC",
         2000 to "SYNC_TICK",
-        2001 to "STATE_UPDATE"
+        2001 to "STATE_UPDATE",
+        20000 to "SYNC_TICK",
+        20001 to "STATE_UPDATE",
+        20010 to "ENTITY_DELTA",
+        20011 to "STREAM_EVENT",
+        20012 to "WORLD_STREAM"
     )
 
     private val RUDP_LAYOUTS: List<Pair<String, IntArray>> by lazy {
@@ -123,6 +129,9 @@ object ProtocolDecoder {
 
     @Volatile
     private var discoveredSessionIv: ByteArray? = null
+
+    private val endpointTeaKeys = ConcurrentHashMap<String, Pair<ByteArray, String?>>()
+    private val httpFlowRequestPath = ConcurrentHashMap<String, String>()
 
     private data class EndpointBruteState(
         var locked: Triple<Int, String, IntArray>? = null,
@@ -220,6 +229,8 @@ object ProtocolDecoder {
         discoveredMask = null
         discoveredSessionKey = null
         discoveredSessionIv = null
+        endpointTeaKeys.clear()
+        httpFlowRequestPath.clear()
         clearBruteCache()
         lastC2sActionMs = 0L
         lastC2sSkillMs = 0L
@@ -344,7 +355,12 @@ object ProtocolDecoder {
         if (pkt.protocol == ProtocolType.HTTP && pkt.protobufTree == null && pkt.decodedText == null && !pkt.plainHex.isNullOrBlank()) {
             val bodyBytes = hexToBytesOrNull(pkt.plainHex)
             if (bodyBytes != null && bodyBytes.isNotEmpty()) {
-                val res = decodeHttpBodyPayload(bodyBytes, "", pkt.summary)
+                val res = decodeHttpBodyPayload(
+                    rawBody = bodyBytes,
+                    contentEncoding = "",
+                    firstLine = pkt.summary,
+                    allowSessionKeyScan = isLoginHttpTarget(pkt.summary)
+                )
                 if (res.tree.isNotEmpty() || !res.text.isNullOrBlank() || res.keyFound) {
                     val tag = if (res.keyFound) "SESSION_KEY" else pkt.actionTag
                     return pkt.copy(
@@ -428,26 +444,63 @@ object ProtocolDecoder {
         }
     }
 
+    private fun isLoginHttpTarget(line: String?): Boolean {
+        if (line.isNullOrBlank()) return false
+        val l = line.lowercase(Locale.US)
+        return "/majorlogin" in l || "/getlogindata" in l || "/login" in l
+    }
+
+    private fun httpSocketKey(direction: Direction, srcIp: String, srcPort: Int, dstIp: String, dstPort: Int): String {
+        return if (direction == Direction.C2S) {
+            "$srcIp:$srcPort->$dstIp:$dstPort"
+        } else {
+            "$dstIp:$dstPort->$srcIp:$srcPort"
+        }
+    }
+
     private fun decodeHttpBodyPayload(
         rawBody: ByteArray,
         contentEncoding: String,
         firstLine: String,
-        defaultMethod: String = "HTTP_VPN"
+        defaultMethod: String = "HTTP_VPN",
+        allowSessionKeyScan: Boolean = isLoginHttpTarget(firstLine)
     ): HttpBodyDecodeResult {
         if (rawBody.isEmpty()) {
             return HttpBodyDecodeResult(ByteArray(0), emptyList(), null, false, defaultMethod, null, null, null)
         }
 
         val decompressed = decompressHttpBody(rawBody, contentEncoding)
-        var keyFound = tryExtractSessionKeys(
-            raw = decompressed,
-            contentEncoding = contentEncoding,
-            sourcePrefix = "http:${firstLine.take(40)}"
-        ) || (decompressed !== rawBody && tryExtractSessionKeys(
-            raw = rawBody,
-            contentEncoding = "",
-            sourcePrefix = "http_raw:${firstLine.take(40)}"
-        ))
+        var keyFound = if (allowSessionKeyScan) {
+            tryExtractSessionKeys(
+                raw = decompressed,
+                contentEncoding = contentEncoding,
+                sourcePrefix = "http:${firstLine.take(40)}",
+                allowScanFallback = true
+            ) || (decompressed !== rawBody && tryExtractSessionKeys(
+                raw = rawBody,
+                contentEncoding = "",
+                sourcePrefix = "http_raw:${firstLine.take(40)}",
+                allowScanFallback = true
+            ))
+        } else false
+
+        if (decompressed.size >= 4 &&
+            (decompressed[0].toInt() and 0xFF) == 0xAB &&
+            (decompressed[1].toInt() and 0xFF) == 0x4B &&
+            (decompressed[2].toInt() and 0xFF) == 0x54 &&
+            (decompressed[3].toInt() and 0xFF) == 0x58
+        ) {
+            return HttpBodyDecodeResult(
+                plainBytes = decompressed,
+                tree = emptyList(),
+                text = null,
+                keyFound = false,
+                methodTag = "HTTP_KTX",
+                uid = null,
+                nick = null,
+                detailLine = "KTX GPU texture asset (${decompressed.size}B)"
+            )
+        }
 
         // 1. Direct Protobuf (4-byte length prefix or 64-byte /MajorLogin prefix)
         val protoCandidates = buildList {
@@ -470,7 +523,9 @@ object ProtocolDecoder {
             if (looksLikeProto(protoBuf) && isValidProtobuf(protoBuf)) {
                 val tree = decodeProtobufRecursive(protoBuf)
                 if (tree.isNotEmpty()) {
-                    keyFound = tryExtractSessionKeys(protoBuf, "", "http_proto") || keyFound
+                    if (allowSessionKeyScan) {
+                        keyFound = tryExtractSessionKeys(protoBuf, "", "http_proto", allowScanFallback = true) || keyFound
+                    }
                     if (config.autoDetectRudp) passivelyInspectMatchFrame(tree)
                     val (uid, nick) = extractPlayerIdentities(tree, null)
                     val method = if (keyFound) "HTTP_KEY" else "${defaultMethod}_PROTO"
@@ -510,7 +565,9 @@ object ProtocolDecoder {
                 if (looksLikeProto(pt) && isValidProtobuf(pt)) {
                     val tree = decodeProtobufRecursive(pt)
                     if (tree.isNotEmpty()) {
-                        keyFound = tryExtractSessionKeys(pt, "", "${aesLabel.lowercase(Locale.US)}@$offset") || keyFound
+                        if (allowSessionKeyScan) {
+                            keyFound = tryExtractSessionKeys(pt, "", "${aesLabel.lowercase(Locale.US)}@$offset", allowScanFallback = true) || keyFound
+                        }
                         if (config.autoDetectRudp) passivelyInspectMatchFrame(tree)
                         val (uid, nick) = extractPlayerIdentities(tree, null)
                         return HttpBodyDecodeResult(
@@ -568,7 +625,9 @@ object ProtocolDecoder {
                 if (looksLikeProto(blob) && isValidProtobuf(blob)) {
                     val tree = decodeProtobufRecursive(blob)
                     if (tree.isNotEmpty()) {
-                        keyFound = tryExtractSessionKeys(blob, "", "http_b64") || keyFound
+                        if (allowSessionKeyScan) {
+                            keyFound = tryExtractSessionKeys(blob, "", "http_b64", allowScanFallback = true) || keyFound
+                        }
                         if (config.autoDetectRudp) passivelyInspectMatchFrame(tree)
                         val (uid, nick) = extractPlayerIdentities(tree, null)
                         return HttpBodyDecodeResult(
@@ -590,7 +649,9 @@ object ProtocolDecoder {
                         if (looksLikeProto(pt) && isValidProtobuf(pt)) {
                             val tree = decodeProtobufRecursive(pt)
                             if (tree.isNotEmpty()) {
-                                keyFound = tryExtractSessionKeys(pt, "", "http_b64_aes") || keyFound
+                                if (allowSessionKeyScan) {
+                                    keyFound = tryExtractSessionKeys(pt, "", "http_b64_aes", allowScanFallback = true) || keyFound
+                                }
                                 if (config.autoDetectRudp) passivelyInspectMatchFrame(tree)
                                 val (uid, nick) = extractPlayerIdentities(tree, null)
                                 return HttpBodyDecodeResult(
@@ -665,14 +726,31 @@ object ProtocolDecoder {
         rawBytes: ByteArray,
         contentEncodingOverride: String = ""
     ): DecodedPacket {
+        val sockKey = httpSocketKey(direction, srcIp, srcPort, dstIp, dstPort)
+        val pairedPath = if (direction == Direction.C2S) {
+            val reqTarget = firstLine.split(' ').getOrNull(1)?.take(80) ?: firstLine.take(80)
+            if (httpFlowRequestPath.size > 256) httpFlowRequestPath.clear()
+            httpFlowRequestPath[sockKey] = reqTarget
+            reqTarget
+        } else {
+            httpFlowRequestPath[sockKey]
+        }
+        val allowKeyScan = isLoginHttpTarget(firstLine) || isLoginHttpTarget(pairedPath)
         val enc = contentEncodingOverride.ifBlank { extractHeaderValue(headersText, "content-encoding") }
-        val res = decodeHttpBodyPayload(body, enc, firstLine, defaultMethod = "HTTP_VPN")
+        val res = decodeHttpBodyPayload(body, enc, firstLine, defaultMethod = "HTTP_VPN", allowSessionKeyScan = allowKeyScan)
 
         val tag = if (res.keyFound) "SESSION_KEY" else "HTTP_API"
+        val displayFirst = if (direction == Direction.S2C && !pairedPath.isNullOrBlank() && firstLine.startsWith("HTTP/")) {
+            "${firstLine.take(36)} ← ${pairedPath.take(54)}"
+        } else {
+            firstLine.take(96)
+        }
         val detail = when {
-            res.keyFound -> "Captured Session Key + IV from ${firstLine.take(48)}"
-            !res.detailLine.isNullOrBlank() -> res.detailLine
-            else -> "VPN HTTP: ${firstLine.take(56)}"
+            res.keyFound -> "Captured Session Key + IV from ${pairedPath ?: firstLine.take(48)}"
+            !res.detailLine.isNullOrBlank() -> if (direction == Direction.S2C && !pairedPath.isNullOrBlank()) {
+                "${pairedPath.take(42)} · ${res.detailLine}"
+            } else res.detailLine
+            else -> "VPN HTTP: ${displayFirst.take(56)}"
         }
         val cleanHeaders = headersText.trim().take(2048).ifBlank { null }
         val plain = when {
@@ -694,7 +772,7 @@ object ProtocolDecoder {
             ipPacket = ByteArray(0),
             decoded = true,
             decodeMethod = res.methodTag,
-            summary = if (res.keyFound) "SESSION KEY + IV EXTRACTED · ${firstLine.take(60)}" else firstLine.take(96),
+            summary = if (res.keyFound) "SESSION KEY + IV EXTRACTED · ${displayFirst.take(60)}" else displayFirst.take(96),
             actionTag = tag,
             actionDetail = detail,
             category = CaptureStore.resolveCategory(tag),
@@ -865,9 +943,9 @@ object ProtocolDecoder {
                 val reasmSuffix = if (isReassembled) " · reassembled ${data.size}B" else ""
                 if (isValidProtobuf(body)) {
                     val tree = decodeProtobufRecursive(body)
-                    val gotSessionKey = tryExtractSessionKeys(body, "", "tcp_${frameTypeHex.lowercase(Locale.US)}")
+                    val gotSessionKey = tryExtractSessionKeys(body, "", "tcp_${frameTypeHex.lowercase(Locale.US)}", allowScanFallback = false)
                     if (tree.isNotEmpty()) {
-                        if (config.autoDetectRudp) passivelyInspectMatchFrame(tree)
+                        if (config.autoDetectRudp) passivelyInspectMatchFrame(tree, prefix)
                         val (tag, detail, src) = if (gotSessionKey) {
                             Classification("SESSION_KEY", "Captured TCP Session Key + IV ($frameTypeHex)", "known_cmd")
                         } else {
@@ -942,8 +1020,8 @@ object ProtocolDecoder {
                         if (!isValidProtobuf(pt)) continue
                         val tree = decodeProtobufRecursive(pt)
                         if (tree.isEmpty()) continue
-                        val keyFound = tryExtractSessionKeys(pt, "", methodLabel.lowercase(Locale.US))
-                        if (config.autoDetectRudp) passivelyInspectMatchFrame(tree)
+                        val keyFound = tryExtractSessionKeys(pt, "", methodLabel.lowercase(Locale.US), allowScanFallback = false)
+                        if (config.autoDetectRudp) passivelyInspectMatchFrame(tree, prefix)
                         val (tag, detail, src) = if (keyFound) {
                             Classification("SESSION_KEY", "Captured Session Key + IV via $methodLabel", "known_cmd")
                         } else {
@@ -979,8 +1057,83 @@ object ProtocolDecoder {
             }
         }
 
+        // 2.5 Check [4B BE length][raw protobuf] (GVoice routing / lobby server endpoints)
+        if (forcedHttp == null && data.size >= 6) {
+            val declared4 = readU32BE(data, 0)
+            if (declared4 == data.size - 4) {
+                val body4 = data.copyOfRange(4, data.size)
+                if (looksLikeProto(body4) && isValidProtobuf(body4)) {
+                    val tree = decodeProtobufRecursive(body4)
+                    if (tree.isNotEmpty()) {
+                        if (config.autoDetectRudp) passivelyInspectMatchFrame(tree, null)
+                        val (tag, detail, src) = classifyTcp(null, data.size, tree, false)
+                        val (uidStr, nickStr) = extractPlayerIdentities(tree)
+                        return DecodedPacket(
+                            seq = seq,
+                            timestampMs = event.timestampMs,
+                            protocol = event.protocol,
+                            direction = event.direction,
+                            srcIp = event.srcIp,
+                            srcPort = event.srcPort,
+                            dstIp = event.dstIp,
+                            dstPort = event.dstPort,
+                            payloadLength = data.size,
+                            payloadHex = hex,
+                            ipPacket = event.ipPacket,
+                            decoded = true,
+                            decodeMethod = "LEN4_PROTO",
+                            summary = "Len-Prefixed Protobuf (${tree.size} fields · ${body4.size}B)",
+                            actionTag = tag,
+                            actionDetail = detail,
+                            category = CaptureStore.resolveCategory(tag),
+                            labelSource = src,
+                            plainHex = body4.toHex(),
+                            protobufTree = tree,
+                            capturedUid = uidStr,
+                            capturedNickname = nickStr
+                        )
+                    }
+                }
+            }
+        }
+
+        // 2.6 Check GVoice room/media framing (0xFEFFFF7F ...)
+        if (forcedHttp == null && data.size >= 8 &&
+            (data[0].toInt() and 0xFF) == 0xFE &&
+            (data[1].toInt() and 0xFF) == 0xFF &&
+            (data[2].toInt() and 0xFF) == 0xFF &&
+            (data[3].toInt() and 0xFF) == 0x7F
+        ) {
+            val asciiPreview = String(data, 4, min(data.size - 4, 96), Charsets.US_ASCII)
+                .filter { it in ' '..'~' }
+                .trim()
+            return DecodedPacket(
+                seq = seq,
+                timestampMs = event.timestampMs,
+                protocol = event.protocol,
+                direction = event.direction,
+                srcIp = event.srcIp,
+                srcPort = event.srcPort,
+                dstIp = event.dstIp,
+                dstPort = event.dstPort,
+                payloadLength = data.size,
+                payloadHex = hex,
+                ipPacket = event.ipPacket,
+                decoded = true,
+                decodeMethod = "GVOICE",
+                summary = if (asciiPreview.isNotEmpty()) "GVoice frame (${data.size}B) · ${asciiPreview.take(48)}" else "GVoice voice/control (${data.size}B)",
+                actionTag = "VOICE_FRAME",
+                actionDetail = if (asciiPreview.isNotEmpty()) "GVoice: ${asciiPreview.take(96)}" else "GVoice room/media packet",
+                category = CaptureStore.resolveCategory("VOICE_FRAME"),
+                labelSource = "known_cmd",
+                decodedText = asciiPreview.takeIf { it.isNotEmpty() }
+            )
+        }
+
         // 3. Check C2S 0x19 framed AES-128-CBC + Protobuf ([1B msg][0x19][4B len][ct])
         if (forcedHttp == null && event.direction == Direction.C2S && data.size >= 22 && (data[1].toInt() and 0xFF) == 0x19) {
+            val msgByte = data[0].toInt() and 0xFF
+            val declaredLen = readU32BE(data, 2)
             val ct = data.copyOfRange(6, data.size)
             if (ct.size >= 16 && ct.size % 16 == 0) {
                 val keyPairs = buildList {
@@ -996,8 +1149,8 @@ object ProtocolDecoder {
                     if (!isValidProtobuf(pt)) continue
                     val tree = decodeProtobufRecursive(pt)
                     if (tree.isEmpty()) continue
-                    val keyFound = tryExtractSessionKeys(pt, "", methodLabel.lowercase(Locale.US))
-                    if (config.autoDetectRudp) passivelyInspectMatchFrame(tree)
+                    val keyFound = tryExtractSessionKeys(pt, "", methodLabel.lowercase(Locale.US), allowScanFallback = false)
+                    if (config.autoDetectRudp) passivelyInspectMatchFrame(tree, null)
                     val (tag, detail, src) = if (keyFound) {
                         Classification("SESSION_KEY", "Captured Session Key + IV via $methodLabel", "known_cmd")
                     } else {
@@ -1029,18 +1182,58 @@ object ProtocolDecoder {
                         capturedNickname = nickStr
                     )
                 }
+                if (declaredLen == ct.size) {
+                    return DecodedPacket(
+                        seq = seq,
+                        timestampMs = event.timestampMs,
+                        protocol = event.protocol,
+                        direction = event.direction,
+                        srcIp = event.srcIp,
+                        srcPort = event.srcPort,
+                        dstIp = event.dstIp,
+                        dstPort = event.dstPort,
+                        payloadLength = data.size,
+                        payloadHex = hex,
+                        ipPacket = event.ipPacket,
+                        decoded = false,
+                        decodeMethod = "LOBBY_0x%02X19".format(Locale.US, msgByte),
+                        summary = "Encrypted C2S %02X19 lobby frame (${ct.size}B) · needs Session Key".format(Locale.US, msgByte),
+                        actionTag = "LOBBY_FRAME",
+                        actionDetail = "Encrypted C2S %02X19 frame · requires /MajorLogin Session Key + IV".format(Locale.US, msgByte),
+                        category = CaptureStore.resolveCategory("LOBBY_FRAME"),
+                        labelSource = "known_cmd",
+                        error = "Encrypted with /MajorLogin Session Key (capture login or paste AES key/IV)"
+                    )
+                }
             }
         }
 
         // 4. Check HTTP plaintext (reassembled full HTTP body or immediate HTTP packet)
         val httpMsg = forcedHttp ?: parseSingleHttpPacket(data)
         if (httpMsg != null) {
-            val res = decodeHttpBodyPayload(httpMsg.body, httpMsg.contentEncoding, httpMsg.firstLine, defaultMethod = "HTTP_VPN")
+            val sockKey = httpSocketKey(event.direction, event.srcIp, event.srcPort, event.dstIp, event.dstPort)
+            val pairedPath = if (event.direction == Direction.C2S) {
+                val reqTarget = httpMsg.firstLine.split(' ').getOrNull(1)?.take(80) ?: httpMsg.firstLine.take(80)
+                if (httpFlowRequestPath.size > 256) httpFlowRequestPath.clear()
+                httpFlowRequestPath[sockKey] = reqTarget
+                reqTarget
+            } else {
+                httpFlowRequestPath[sockKey]
+            }
+            val allowKeyScan = isLoginHttpTarget(httpMsg.firstLine) || isLoginHttpTarget(pairedPath)
+            val res = decodeHttpBodyPayload(httpMsg.body, httpMsg.contentEncoding, httpMsg.firstLine, defaultMethod = "HTTP_VPN", allowSessionKeyScan = allowKeyScan)
             val tag = if (res.keyFound) "SESSION_KEY" else "HTTP_API"
+            val displayFirst = if (event.direction == Direction.S2C && !pairedPath.isNullOrBlank() && httpMsg.firstLine.startsWith("HTTP/")) {
+                "${httpMsg.firstLine.take(36)} ← ${pairedPath.take(54)}"
+            } else {
+                httpMsg.firstLine.take(96)
+            }
             val detail = when {
-                res.keyFound -> "Captured Session Key + IV from ${httpMsg.firstLine.take(48)}"
-                !res.detailLine.isNullOrBlank() -> res.detailLine
-                else -> "VPN HTTP: ${httpMsg.firstLine.take(56)}"
+                res.keyFound -> "Captured Session Key + IV from ${pairedPath ?: httpMsg.firstLine.take(48)}"
+                !res.detailLine.isNullOrBlank() -> if (event.direction == Direction.S2C && !pairedPath.isNullOrBlank()) {
+                    "${pairedPath.take(42)} · ${res.detailLine}"
+                } else res.detailLine
+                else -> "VPN HTTP: ${displayFirst.take(56)}"
             }
             val splitHdr = httpMsg.headersText.trim().take(2048).ifBlank {
                 findHeaderBodySplit(data)?.let {
@@ -1061,7 +1254,7 @@ object ProtocolDecoder {
                 ipPacket = event.ipPacket,
                 decoded = true,
                 decodeMethod = res.methodTag,
-                summary = if (res.keyFound) "SESSION KEY + IV EXTRACTED · ${httpMsg.firstLine.take(60)}" else httpMsg.firstLine.take(96),
+                summary = if (res.keyFound) "SESSION KEY + IV EXTRACTED · ${displayFirst.take(60)}" else displayFirst.take(96),
                 actionTag = tag,
                 actionDetail = detail,
                 category = CaptureStore.resolveCategory(tag),
@@ -1079,8 +1272,8 @@ object ProtocolDecoder {
         if (looksLikeProto(data) && isValidProtobuf(data)) {
             val tree = decodeProtobufRecursive(data)
             if (tree.isNotEmpty()) {
-                val keyFound = tryExtractSessionKeys(data, "", "tcp_raw_proto")
-                if (config.autoDetectRudp) passivelyInspectMatchFrame(tree)
+                val keyFound = tryExtractSessionKeys(data, "", "tcp_raw_proto", allowScanFallback = false)
+                if (config.autoDetectRudp) passivelyInspectMatchFrame(tree, null)
                 val (tag, detail, src) = if (keyFound) {
                     Classification("SESSION_KEY", "Captured TCP Session Key + IV from raw Protobuf", "known_cmd")
                 } else {
@@ -1140,8 +1333,8 @@ object ProtocolDecoder {
             tryDecryptTcpAes(seq, event, hex, data, k, v, lbl, strictOnly = false)?.let { return it }
         }
 
-        // 8. Fallback scan if a split TCP segment contains /MajorLogin key+IV fields
-        if (data.size >= 36 && tryExtractSessionKeys(data, "", "tcp_chunk_scan")) {
+        // 8. Fallback scan if a split TCP segment contains strict /MajorLogin protobuf key+IV fields
+        if (data.size >= 36 && tryExtractSessionKeys(data, "", "tcp_chunk_scan", allowScanFallback = false)) {
             return DecodedPacket(
                 seq = seq,
                 timestampMs = event.timestampMs,
@@ -1209,8 +1402,8 @@ object ProtocolDecoder {
             if (looksLikeProto(pt) && isValidProtobuf(pt)) {
                 val tree = decodeProtobufRecursive(pt)
                 if (tree.isEmpty()) continue
-                val keyFound = tryExtractSessionKeys(pt, "", "${label.lowercase(Locale.US)}@$offset")
-                if (config.autoDetectRudp) passivelyInspectMatchFrame(tree)
+                val keyFound = tryExtractSessionKeys(pt, "", "${label.lowercase(Locale.US)}@$offset", allowScanFallback = false)
+                if (config.autoDetectRudp) passivelyInspectMatchFrame(tree, null)
                 val (tag, detail, src) = if (keyFound) {
                     Classification("SESSION_KEY", "Captured Session Key + IV via $label@$offset", "known_cmd")
                 } else {
@@ -1326,10 +1519,16 @@ object ProtocolDecoder {
         }
 
         val crc7Ok = (data[1].toInt() and 0x7F) == crc7(data, 2, data.size)
+        val endpointKey = if (event.direction == Direction.C2S) {
+            "${event.dstIp}:${event.dstPort}"
+        } else {
+            "${event.srcIp}:${event.srcPort}"
+        }
 
-        // Path 1: User-configured or passively-discovered TEA key + mask
-        val activeTeaKey = parseHexBytes(config.teaKeyHex, 16) ?: discoveredTeaKey
-        val activeMask = config.udpMask.takeIf { it.length == 5 } ?: discoveredMask
+        // Path 1: User-configured, per-endpoint, or passively-discovered TEA key + mask
+        val epPair = endpointTeaKeys[endpointKey]
+        val activeTeaKey = parseHexBytes(config.teaKeyHex, 16) ?: epPair?.first ?: discoveredTeaKey
+        val activeMask = config.udpMask.takeIf { it.length == 5 } ?: epPair?.second ?: discoveredMask
         val activeSessionKey = parseHexBytes(config.aesKeyHex, 16) ?: discoveredSessionKey
         val activeSessionIv = parseHexBytes(config.aesIvHex, 16) ?: discoveredSessionIv
 
@@ -1338,71 +1537,220 @@ object ProtocolDecoder {
             val orderedLayouts = buildList {
                 if (activeMask != null) {
                     val custom = activeMask.map { it - '0' }.toIntArray()
-                    add("RUDP" to custom)
+                    add(Triple("RUDP", custom, true))
+                    val nonRudp = custom.filter { it != 2 }.toIntArray()
+                    if (nonRudp.size == 4) {
+                        add(Triple("nonRUDP", nonRudp, true))
+                    }
                 }
-                addAll(RUDP_LAYOUTS)
+                for ((mode, layout) in RUDP_LAYOUTS) {
+                    add(Triple(mode, layout, false))
+                }
             }
 
-            for ((modeName, layout) in orderedLayouts) {
+            var bestHeaderOnly: Pair<ParsedUdpHeader, Triple<String, IntArray, Int>>? = null
+
+            for ((modeName, layout, isActiveMask) in orderedLayouts) {
                 val hdr = parseUdpHeader(data, layout, xorKey) ?: continue
-                if (hdr.flags > 7 || hdr.sendOption > 7) continue
+                if (!isValidUdpFlags(hdr.flags) || hdr.sendOption > 7) continue
                 if (hdr.length != data.size - hdr.headerLen) continue
                 val body = data.copyOfRange(hdr.headerLen, data.size)
                 val encrypted = (hdr.flags and 1) != 0
 
-                val content: ByteArray? = if (encrypted) {
-                    if (body.size < 8 || body.size % 8 != 0) null
-                    else oicqUnpad(teaCbcDecrypt(body, activeTeaKey))
-                } else {
-                    body
+                if (encrypted) {
+                    val content = if (body.size >= 8 && body.size % 8 == 0) {
+                        oicqUnpad(teaCbcDecrypt(body, activeTeaKey))
+                    } else null
+
+                    if (content != null) {
+                        val tree = if (content.size >= 2 && isValidProtobuf(content)) decodeProtobufRecursive(content) else emptyList()
+                        val cmdName = CMD_NAMES[hdr.cmd] ?: "CMD_${hdr.cmd}"
+                        val info = UdpHeaderInfo(
+                            sendOption = hdr.sendOption,
+                            cmd = hdr.cmd,
+                            cmdName = cmdName,
+                            orderId = hdr.orderId,
+                            flags = hdr.flags,
+                            length = hdr.length,
+                            headerLen = hdr.headerLen,
+                            layout = layout.joinToString(""),
+                            mode = if (hdr.extId != null) "$modeName+ext" else modeName,
+                            crc7Ok = crc7Ok,
+                            bruteForced = false,
+                            xorByte = xorKey,
+                            extId = hdr.extId,
+                            extHex = hdr.extHex
+                        )
+                        val (tag, detail, src) = classifyUdp(event.timestampMs, event.direction, data.size, info, tree)
+                        val (uidStr, nickStr) = extractPlayerIdentities(tree)
+                        return DecodedPacket(
+                            seq = seq,
+                            timestampMs = event.timestampMs,
+                            protocol = event.protocol,
+                            direction = event.direction,
+                            srcIp = event.srcIp,
+                            srcPort = event.srcPort,
+                            dstIp = event.dstIp,
+                            dstPort = event.dstPort,
+                            payloadLength = data.size,
+                            payloadHex = hex,
+                            ipPacket = event.ipPacket,
+                            decoded = true,
+                            decodeMethod = "TEA_RUDP",
+                            summary = "$cmdName (${hdr.cmd}) · ${info.layout} · ${if (crc7Ok) "CRC7 OK" else "CRC7 BAD"} · ${tree.size} proto fields",
+                            actionTag = tag,
+                            actionDetail = detail,
+                            category = CaptureStore.resolveCategory(tag, hdr.cmd),
+                            labelSource = src,
+                            udpHeader = info,
+                            plainHex = content.toHex(),
+                            protobufTree = tree.takeIf { it.isNotEmpty() },
+                            capturedUid = uidStr,
+                            capturedNickname = nickStr
+                        )
+                    }
+
+                    // Keep best verified RUDP header (prevents Path 2 from overwriting true mask/CMD on OB5x non-OICQ gameplay payloads)
+                    if (crc7Ok || isActiveMask) {
+                        var hScore = if (isActiveMask) 50 else 0
+                        if (crc7Ok) hScore += 15
+                        if ((hdr.sendOption >= 2 && modeName == "RUDP") || (hdr.sendOption == 0 && modeName == "nonRUDP")) hScore += 30
+                        if (hdr.cmd in CMD_NAMES) hScore += 25
+                        else if (hdr.cmd in 1..4095) hScore += 12
+                        else if (hdr.cmd == 0) hScore -= 25
+                        if (hdr.extId == null) hScore += 8
+                        val prevScore = bestHeaderOnly?.second?.third ?: Int.MIN_VALUE
+                        if (hScore > prevScore) {
+                            bestHeaderOnly = hdr to Triple(modeName, layout, hScore)
+                        }
+                    }
+                    continue
                 }
 
-                if (content != null) {
-                    val tree = decodeProtobufRecursive(content)
-                    val cmdName = CMD_NAMES[hdr.cmd] ?: "CMD_${hdr.cmd}"
-                    val info = UdpHeaderInfo(
-                        sendOption = hdr.sendOption,
-                        cmd = hdr.cmd,
-                        cmdName = cmdName,
-                        orderId = hdr.orderId,
-                        flags = hdr.flags,
-                        length = hdr.length,
-                        headerLen = hdr.headerLen,
-                        layout = layout.joinToString(""),
-                        mode = if (hdr.extId != null) "$modeName+ext" else modeName,
-                        crc7Ok = crc7Ok,
-                        bruteForced = false,
-                        extId = hdr.extId,
-                        extHex = hdr.extHex
-                    )
-                    val (tag, detail, src) = classifyUdp(event.timestampMs, event.direction, data.size, info, tree)
-                    val (uidStr, nickStr) = extractPlayerIdentities(tree)
-                    return DecodedPacket(
-                        seq = seq,
-                        timestampMs = event.timestampMs,
-                        protocol = event.protocol,
-                        direction = event.direction,
-                        srcIp = event.srcIp,
-                        srcPort = event.srcPort,
-                        dstIp = event.dstIp,
-                        dstPort = event.dstPort,
-                        payloadLength = data.size,
-                        payloadHex = hex,
-                        ipPacket = event.ipPacket,
-                        decoded = true,
-                        decodeMethod = "TEA_RUDP",
-                        summary = "$cmdName (${hdr.cmd}) · ${info.layout} · ${if (crc7Ok) "CRC7 OK" else "CRC7 BAD"} · ${tree.size} proto fields",
-                        actionTag = tag,
-                        actionDetail = detail,
-                        category = CaptureStore.resolveCategory(tag, hdr.cmd),
-                        labelSource = src,
-                        udpHeader = info,
-                        plainHex = content.toHex(),
-                        protobufTree = tree.takeIf { it.isNotEmpty() },
-                        capturedUid = uidStr,
-                        capturedNickname = nickStr
-                    )
+                // Plain / Stream UDP packet ((hdr.flags and 1) == 0, e.g., flags 0x00, 0x04, 0x10, 0x14)
+                val isStreamFrame = (hdr.flags and 0x10) != 0 && body.size >= 4
+                val subSeq = if (isStreamFrame) {
+                    (body[0].toInt() and 0xFF) or ((body[1].toInt() and 0xFF) shl 8)
+                } else null
+                val streamTag = if (isStreamFrame) {
+                    ((body[2].toInt() and 0xFF) shl 8) or (body[3].toInt() and 0xFF)
+                } else null
+                val content = if (isStreamFrame && body.size > 4) body.copyOfRange(4, body.size) else body
+                val tree = if (content.size >= 2 && isValidProtobuf(content)) decodeProtobufRecursive(content) else emptyList()
+                val cmdName = CMD_NAMES[hdr.cmd] ?: "CMD_${hdr.cmd}"
+                val info = UdpHeaderInfo(
+                    sendOption = hdr.sendOption,
+                    cmd = hdr.cmd,
+                    cmdName = cmdName,
+                    orderId = hdr.orderId,
+                    flags = hdr.flags,
+                    length = hdr.length,
+                    headerLen = hdr.headerLen,
+                    layout = layout.joinToString(""),
+                    mode = buildString {
+                        append(modeName)
+                        if (isStreamFrame) append("+stream")
+                        if (hdr.extId != null) append("+ext")
+                    },
+                    crc7Ok = crc7Ok,
+                    bruteForced = false,
+                    xorByte = xorKey,
+                    extId = hdr.extId,
+                    extHex = hdr.extHex
+                )
+                val (tag, detail, src) = classifyUdp(event.timestampMs, event.direction, data.size, info, tree)
+                val (uidStr, nickStr) = extractPlayerIdentities(tree)
+                val streamSuffix = if (isStreamFrame) {
+                    " · subSeq=$subSeq tag=0x%04X".format(Locale.US, streamTag ?: 0)
+                } else ""
+                return DecodedPacket(
+                    seq = seq,
+                    timestampMs = event.timestampMs,
+                    protocol = event.protocol,
+                    direction = event.direction,
+                    srcIp = event.srcIp,
+                    srcPort = event.srcPort,
+                    dstIp = event.dstIp,
+                    dstPort = event.dstPort,
+                    payloadLength = data.size,
+                    payloadHex = hex,
+                    ipPacket = event.ipPacket,
+                    decoded = true,
+                    decodeMethod = if (isStreamFrame) "TEA_RUDP_STREAM" else "TEA_RUDP_PLAIN",
+                    summary = "$cmdName (${hdr.cmd}) · ${info.layout} · fl=0x%02X$streamSuffix · ${if (tree.isNotEmpty()) "${tree.size} proto fields" else "${content.size}B"}".format(Locale.US, hdr.flags),
+                    actionTag = tag,
+                    actionDetail = if (isStreamFrame) "$detail (subSeq=$subSeq, streamTag=0x%04X)".format(Locale.US, streamTag ?: 0) else detail,
+                    category = CaptureStore.resolveCategory(tag, hdr.cmd),
+                    labelSource = src,
+                    udpHeader = info,
+                    plainHex = body.toHex(),
+                    protobufTree = tree.takeIf { it.isNotEmpty() },
+                    capturedUid = uidStr,
+                    capturedNickname = nickStr
+                )
+            }
+
+            if (bestHeaderOnly != null) {
+                val (hdr, meta) = bestHeaderOnly
+                val (modeName, layout, _) = meta
+                val body = data.copyOfRange(hdr.headerLen, data.size)
+                val aesBodyHit = if (body.size >= 16 && body.size % 16 == 0) {
+                    decryptUdpAesBlock(body, activeSessionKey, activeSessionIv)
+                } else null
+                val tree = aesBodyHit?.tree ?: emptyList()
+                val cmdName = CMD_NAMES[hdr.cmd] ?: "CMD_${hdr.cmd}"
+                val info = UdpHeaderInfo(
+                    sendOption = hdr.sendOption,
+                    cmd = hdr.cmd,
+                    cmdName = cmdName,
+                    orderId = hdr.orderId,
+                    flags = hdr.flags,
+                    length = hdr.length,
+                    headerLen = hdr.headerLen,
+                    layout = layout.joinToString(""),
+                    mode = if (hdr.extId != null) "$modeName+ext" else modeName,
+                    crc7Ok = crc7Ok,
+                    bruteForced = false,
+                    xorByte = xorKey,
+                    extId = hdr.extId,
+                    extHex = hdr.extHex
+                )
+                val (tag, detail, src) = if (aesBodyHit?.keyFound == true) {
+                    Classification("SESSION_KEY", "Extracted Key + IV from ${aesBodyHit.label} RUDP body", "known_cmd")
+                } else {
+                    classifyUdp(event.timestampMs, event.direction, data.size, info, tree)
                 }
+                val (uidStr, nickStr) = extractPlayerIdentities(tree, aesBodyHit?.text)
+                return DecodedPacket(
+                    seq = seq,
+                    timestampMs = event.timestampMs,
+                    protocol = event.protocol,
+                    direction = event.direction,
+                    srcIp = event.srcIp,
+                    srcPort = event.srcPort,
+                    dstIp = event.dstIp,
+                    dstPort = event.dstPort,
+                    payloadLength = data.size,
+                    payloadHex = hex,
+                    ipPacket = event.ipPacket,
+                    decoded = true,
+                    decodeMethod = if (aesBodyHit != null) "RUDP_${aesBodyHit.label}" else "TEA_RUDP_HDR",
+                    summary = if (aesBodyHit != null) {
+                        "$cmdName (${hdr.cmd}) · ${aesBodyHit.label} · ${tree.size} proto fields"
+                    } else {
+                        "$cmdName (${hdr.cmd}) · ${info.layout} · fl=0x%02X · ${if (crc7Ok) "CRC7 OK" else "CRC7 BAD"} · header decoded (${body.size}B enc)".format(Locale.US, hdr.flags)
+                    },
+                    actionTag = tag,
+                    actionDetail = detail,
+                    category = CaptureStore.resolveCategory(tag, hdr.cmd),
+                    labelSource = src,
+                    udpHeader = info,
+                    plainHex = aesBodyHit?.plainBytes?.toHex(),
+                    protobufTree = tree.takeIf { it.isNotEmpty() },
+                    capturedUid = uidStr,
+                    capturedNickname = nickStr,
+                    decodedText = aesBodyHit?.text?.take(8192)
+                )
             }
         }
 
@@ -1419,11 +1767,6 @@ object ProtocolDecoder {
 
         // Path 2: Per-endpoint multi-packet XOR/layout confirmation (prevents wrong CMD scrambling)
         if (config.autoDetectRudp) {
-            val endpointKey = if (event.direction == Direction.C2S) {
-                "${event.dstIp}:${event.dstPort}"
-            } else {
-                "${event.srcIp}:${event.srcPort}"
-            }
             val brute = decodeUdpHeaderWithEndpoint(endpointKey, data, crc7Ok)
             if (brute != null) {
                 val (hdr, modeName, layout, xorByte) = brute
@@ -1546,15 +1889,15 @@ object ProtocolDecoder {
             if (looksLikeProto(pt) && isValidProtobuf(pt)) {
                 val tree = decodeProtobufRecursive(pt)
                 if (tree.isNotEmpty()) {
-                    val keyFound = tryExtractSessionKeys(pt, "", label.lowercase(Locale.US))
-                    if (config.autoDetectRudp) passivelyInspectMatchFrame(tree)
+                    val keyFound = tryExtractSessionKeys(pt, "", label.lowercase(Locale.US), allowScanFallback = false)
+                    if (config.autoDetectRudp) passivelyInspectMatchFrame(tree, null)
                     return UdpAesHit(label, pt, tree, null, keyFound)
                 }
             }
             val txt = tryDecodePrintableUtf8(pt)
             if (txt != null && (txt.trimStart().startsWith("{") || txt.trimStart().startsWith("[") || txt.startsWith("eyJ"))) {
                 val pretty = prettyPrintJsonIfValid(txt)
-                val keyFound = tryExtractSessionKeys(pt, "", "${label.lowercase(Locale.US)}_txt")
+                val keyFound = tryExtractSessionKeys(pt, "", "${label.lowercase(Locale.US)}_txt", allowScanFallback = false)
                 return UdpAesHit(label, pt, emptyList(), pretty, keyFound)
             }
         }
@@ -1617,26 +1960,53 @@ object ProtocolDecoder {
         return null
     }
 
-    private fun passivelyInspectMatchFrame(tree: List<ProtoField>) {
-        var foundKey: ByteArray? = null
+    private fun isPlausibleCryptoKey(bytes: ByteArray): Boolean {
+        if (bytes.size != 16) return false
+        val distinct = HashSet<Byte>(16)
+        var printableAscii = 0
+        for (b in bytes) {
+            distinct.add(b)
+            val v = b.toInt() and 0xFF
+            if (v in 0x20..0x7E) printableAscii++
+        }
+        if (distinct.size < 5) return false
+        val headAscii = String(bytes, 0, min(5, bytes.size), Charsets.US_ASCII).lowercase(Locale.US)
+        if (headAscii.startsWith("http") || headAscii.startsWith("ff_") || headAscii.startsWith("brand")) return false
+        // Reject raw plain-ASCII strings misread as 16-byte binary keys (real 16-byte TEA/AES session keys are high-entropy random bytes)
+        if (printableAscii >= 13) return false
+        return true
+    }
+
+    private fun passivelyInspectMatchFrame(tree: List<ProtoField>, prefix: Int? = null) {
+        var foundIpPort: String? = null
+        var foundHexStringKey: ByteArray? = null
+        var foundBytesKey: ByteArray? = null
         var foundMask: String? = null
+        val ipPortRegex = Regex("""^\d{1,3}(\.\d{1,3}){3}:\d{1,5}$""")
 
         fun walk(fields: List<ProtoField>) {
             for (f in fields) {
                 when (f.wireType) {
                     "STRING" -> {
-                        if (f.value.length == 32 && f.value.all { it in '0'..'9' || it in 'a'..'f' || it in 'A'..'F' }) {
-                            if (foundKey == null) foundKey = parseHexBytes(f.value, 16)
+                        if (ipPortRegex.matches(f.value)) {
+                            if (foundIpPort == null) foundIpPort = f.value
+                        } else if (f.value.length == 32 && f.value.all { it in '0'..'9' || it in 'a'..'f' || it in 'A'..'F' }) {
+                            val parsed = parseHexBytes(f.value, 16)
+                            if (foundHexStringKey == null && parsed != null && isPlausibleCryptoKey(parsed)) {
+                                foundHexStringKey = parsed
+                            }
                         } else if (f.value.length == 5 && f.value.toCharArray().sorted().joinToString("") == "01234") {
                             if (foundMask == null) foundMask = f.value
                         }
                     }
                     "BYTES" -> {
-                        if (foundKey == null && f.value.length == 32) {
-                            foundKey = parseHexBytes(f.value, 16)
-                        } else if (foundKey == null && f.value.length == 64) {
+                        if (foundBytesKey == null && f.value.length == 32) {
+                            val parsed = parseHexBytes(f.value, 16)
+                            if (parsed != null && isPlausibleCryptoKey(parsed)) foundBytesKey = parsed
+                        } else if (foundBytesKey == null && f.value.length == 64) {
                             // 32-byte key blob (matches udpcapture: split 0..16 & 16..32)
-                            foundKey = parseHexBytes(f.value.substring(0, 32), 16)
+                            val parsed = parseHexBytes(f.value.substring(0, 32), 16)
+                            if (parsed != null && isPlausibleCryptoKey(parsed)) foundBytesKey = parsed
                         }
                     }
                     "MESSAGE" -> f.nested?.let { walk(it) }
@@ -1645,8 +2015,18 @@ object ProtocolDecoder {
         }
         walk(tree)
 
-        val fk = foundKey
+        val isMatchFrame = (prefix != null && prefix in MATCH_FRAME_PREFIXES) || foundIpPort != null
+        if (!isMatchFrame) return
+
+        val fk = foundHexStringKey ?: foundBytesKey
         val fm = foundMask
+        if (fk == null && fm == null) return
+
+        val ipPort = foundIpPort
+        if (ipPort != null && fk != null) {
+            endpointTeaKeys[ipPort] = fk to (fm ?: discoveredMask)
+        }
+
         var updated = false
         if (fk != null) {
             val prevKey = discoveredTeaKey
@@ -1665,7 +2045,7 @@ object ProtocolDecoder {
             CaptureStore.recordUdpKey(
                 keyHex = activeKey.toHex(),
                 mask = activeMask,
-                source = "passive_0300_0e00"
+                source = if (ipPort != null) "passive_0300_$ipPort" else "passive_0300_0e00"
             )
         }
     }
@@ -1738,8 +2118,14 @@ object ProtocolDecoder {
             447 -> return Classification("MATCH_PROC", "Match process/sync command (CMD 447)", "known_cmd")
             448 -> return Classification("MATCH_AUTH", "Match loading/session auth (CMD 448)", "known_cmd")
             849 -> return Classification("WORLD_SYNC", "Bulk world & zone snapshot (CMD 849)", "known_cmd")
+            1900 -> return Classification("S2C_SYNC", "High-rate S2C entity movement sync (CMD 1900)", "known_cmd")
             2000 -> return Classification("S2C_SYNC", "Match sync tick (CMD 2000)", "known_cmd")
             2001 -> return Classification("S2C_SYNC", "Entity state update (CMD 2001)", "known_cmd")
+            20000 -> return Classification("S2C_SYNC", "Stream sync tick (CMD 20000)", "known_cmd")
+            20001 -> return Classification("S2C_SYNC", "Stream state update (CMD 20001)", "known_cmd")
+            20010 -> return Classification("S2C_SYNC", "Stream entity delta (CMD 20010)", "known_cmd")
+            20011 -> return Classification("S2C_EVT", "Stream gameplay event (CMD 20011)", "known_cmd")
+            20012 -> return Classification("S2C_SYNC", "Stream world state broadcast (CMD 20012)", "known_cmd")
         }
 
         // 3. Real-time per-(direction, cmd) cadence & Protobuf feature analysis
@@ -1809,6 +2195,25 @@ object ProtocolDecoder {
 
         val reliable = (hdr.orderId != null && hdr.orderId > 0) || hdr.sendOption >= 2
         val hz = if (intervalMs > 1.0) (1000.0 / intervalMs).roundToInt().coerceAtLeast(1) else 0
+
+        if (tree.isEmpty()) {
+            return if (direction == Direction.C2S) {
+                when {
+                    payloadLen <= 22 && !reliable -> Classification("KEEPALIVE", "Small C2S control packet (CMD ${hdr.cmd})", "auto_analysis")
+                    reliable -> Classification("C2S_ACT", "Reliable C2S event (CMD ${hdr.cmd}, order=${hdr.orderId ?: "-"})", "auto_analysis")
+                    count >= 5 && intervalMs < 220.0 -> Classification("C2S_STRM", "Continuous C2S stream (~${hz} pkt/s, CMD ${hdr.cmd})", "auto_analysis")
+                    else -> Classification("C2S_IN", "C2S gameplay packet (CMD ${hdr.cmd}, ${payloadLen}B)", "auto_analysis")
+                }
+            } else {
+                when {
+                    payloadLen <= 22 && !reliable -> Classification("KEEPALIVE", "Small S2C control packet (CMD ${hdr.cmd})", "auto_analysis")
+                    count >= 4 && intervalMs < 250.0 -> Classification("S2C_SYNC", "High-rate S2C sync (~${hz} pkt/s, CMD ${hdr.cmd})", "auto_analysis")
+                    payloadLen >= 180 -> Classification("WORLD_SYNC", "Large S2C world/zone packet (CMD ${hdr.cmd}, ${payloadLen}B)", "auto_analysis")
+                    reliable -> Classification("S2C_EVT", "Reliable S2C match event (CMD ${hdr.cmd}, order=${hdr.orderId ?: "-"})", "auto_analysis")
+                    else -> Classification("S2C_MSG", "S2C match packet (CMD ${hdr.cmd}, ${payloadLen}B)", "auto_analysis")
+                }
+            }
+        }
 
         if (direction == Direction.C2S) {
             if (payloadLen <= 22 && intervalMs >= 700.0) {
@@ -1907,6 +2312,8 @@ object ProtocolDecoder {
         val score: Int
     )
 
+    private fun isValidUdpFlags(flags: Int): Boolean = (flags and 0xE8) == 0
+
     private fun parseUdpHeader(data: ByteArray, layout: IntArray, xorKey: Int): ParsedUdpHeader? {
         val k = xorKey and 0xFF
         val v80 = (k shl 8) or k
@@ -1934,13 +2341,13 @@ object ProtocolDecoder {
             }
             off += size
         }
-        if (flags > 7 || sendOption > 7) return null
+        if (!isValidUdpFlags(flags) || sendOption > 7) return null
         val rem = data.size - off
         if (length == rem) {
             return ParsedUdpHeader(sendOption, cmd, orderId, flags, length, off, null, null)
         }
-        // Extended RUDP header when sendOption bit 2 (0x04) is set: [2B ext_id][1B ext_count][ext_count bytes]
-        if ((sendOption and 4) != 0 && rem >= 3) {
+        // Extended RUDP header when flags bit 2 (0x04) or sendOption bit 2 (0x04) is set: [2B ext_id][1B ext_count][ext_count bytes]
+        if (((flags and 4) != 0 || (sendOption and 4) != 0) && rem >= 3) {
             val extId = (((data[off].toInt() and 0xFF) or ((data[off + 1].toInt() and 0xFF) shl 8)) xor v80) and 0xFFFF
             val extCnt = (data[off + 2].toInt() and 0xFF) xor k
             val extTotal = 3 + extCnt
@@ -1975,7 +2382,7 @@ object ProtocolDecoder {
                 val h = parseUdpHeader(data, lkLayout, lkXor)
                 val bodyLen = if (h != null) data.size - h.headerLen else -1
                 val plausibleEnc = h != null && ((h.flags and 1) == 0 || bodyLen == 0 || bodyLen % 8 == 0)
-                if (h != null && h.flags <= 7 && h.sendOption <= 7 && h.length == bodyLen && plausibleEnc) {
+                if (h != null && isValidUdpFlags(h.flags) && h.sendOption <= 7 && h.length == bodyLen && plausibleEnc) {
                     state.consecutiveMisses = 0
                     return BruteMatch(h, "$lkMode(locked)", lkLayout, lkXor, 100)
                 }
@@ -1998,7 +2405,7 @@ object ProtocolDecoder {
         for (k in 0..255) {
             for ((mode, layout) in RUDP_LAYOUTS) {
                 val h = parseUdpHeader(data, layout, k) ?: continue
-                if (h.flags > 7 || h.sendOption > 7) continue
+                if (!isValidUdpFlags(h.flags) || h.sendOption > 7) continue
                 val bodyLen = data.size - h.headerLen
                 if (h.length != bodyLen) continue
 
@@ -2007,19 +2414,30 @@ object ProtocolDecoder {
                 if (encrypted && body.isNotEmpty() && body.size % 8 != 0) continue
 
                 var score = if (crcOk) 15 else 0
-                if (mode == "RUDP") score += 22
-                if (h.extId == null) score += 10
+                if ((h.sendOption >= 2 && mode == "RUDP") || (h.sendOption == 0 && mode == "nonRUDP")) score += 24
+                else if (mode == "RUDP") score += 10
+                if (h.extId == null) score += 8
                 score += when {
                     h.cmd in CMD_NAMES -> 40
                     h.cmd in 1..4095 -> 14
-                    h.cmd == 0 -> -20
-                    h.cmd > 16384 -> -15
+                    h.cmd == 0 -> -35
+                    h.cmd > 25000 -> -15
                     else -> 2
                 }
-                score += if (h.sendOption in 0..4) 8 else -4
-                score += if (h.flags in 0..3) 8 else -4
+                score += if (h.sendOption in 0..5) 8 else -4
+                score += if (h.flags in 0..5 || h.flags in 0x10..0x14) 8 else -4
                 if (!encrypted) {
-                    score += if (body.size >= 2 && isValidProtobuf(body)) 28 else if (body.isNotEmpty()) -20 else 4
+                    val hasStreamMarker = (h.flags and 0x10) != 0 && body.size >= 4 && (
+                        ((body[2].toInt() and 0xFF) == 0xBE && (body[3].toInt() and 0xFF) == 0xBF) ||
+                        ((body[2].toInt() and 0xFF) == 0x1B && (body[3].toInt() and 0xFF) == 0x33) ||
+                        h.cmd in 20000..20012
+                    )
+                    score += when {
+                        hasStreamMarker -> 24
+                        body.size >= 2 && isValidProtobuf(body) -> 28
+                        body.isNotEmpty() -> -12
+                        else -> 4
+                    }
                 } else if (body.size >= 8) {
                     score += 10
                 }
@@ -2671,30 +3089,47 @@ object ProtocolDecoder {
         return last
     }
 
-    private fun tryParseMajorLoginKeys(raw: ByteArray): Triple<ByteArray, ByteArray, String>? {
+    private fun tryParseMajorLoginKeys(raw: ByteArray, allowScanFallback: Boolean): Triple<ByteArray, ByteArray, String>? {
         if (raw.size < 36) return null
         val p0k = parseProtoLastBlob16(raw, 22)
         val p0v = parseProtoLastBlob16(raw, 23)
-        if (p0k != null && p0v != null) return Triple(p0k, p0v, "parse@0")
+        if (p0k != null && p0v != null && isPlausibleCryptoKey(p0k) && isPlausibleCryptoKey(p0v)) {
+            return Triple(p0k, p0v, "parse@0")
+        }
 
-        val s0k = scanBlob16(raw, 22)
-        val s0v = scanBlob16(raw, 23)
-        if (s0k != null && s0v != null) return Triple(s0k, s0v, "scan@0")
+        if (allowScanFallback) {
+            val s0k = scanBlob16(raw, 22)
+            val s0v = scanBlob16(raw, 23)
+            if (s0k != null && s0v != null && isPlausibleCryptoKey(s0k) && isPlausibleCryptoKey(s0v)) {
+                return Triple(s0k, s0v, "scan@0")
+            }
+        }
 
         if (raw.size > MAJOR_LOGIN_OFFSET + 32) {
             val sub = raw.copyOfRange(MAJOR_LOGIN_OFFSET, raw.size)
             val p64k = parseProtoLastBlob16(sub, 22)
             val p64v = parseProtoLastBlob16(sub, 23)
-            if (p64k != null && p64v != null) return Triple(p64k, p64v, "parse@64")
+            if (p64k != null && p64v != null && isPlausibleCryptoKey(p64k) && isPlausibleCryptoKey(p64v)) {
+                return Triple(p64k, p64v, "parse@64")
+            }
 
-            val s64k = scanBlob16(sub, 22)
-            val s64v = scanBlob16(sub, 23)
-            if (s64k != null && s64v != null) return Triple(s64k, s64v, "scan@64")
+            if (allowScanFallback) {
+                val s64k = scanBlob16(sub, 22)
+                val s64v = scanBlob16(sub, 23)
+                if (s64k != null && s64v != null && isPlausibleCryptoKey(s64k) && isPlausibleCryptoKey(s64v)) {
+                    return Triple(s64k, s64v, "scan@64")
+                }
+            }
         }
         return null
     }
 
-    private fun tryExtractSessionKeys(raw: ByteArray, contentEncoding: String, sourcePrefix: String): Boolean {
+    private fun tryExtractSessionKeys(
+        raw: ByteArray,
+        contentEncoding: String,
+        sourcePrefix: String,
+        allowScanFallback: Boolean = false
+    ): Boolean {
         if (raw.size < 32) return false
         val decompressed = decompressHttpBody(raw, contentEncoding)
         val candidates = if (decompressed !== raw) {
@@ -2703,7 +3138,7 @@ object ProtocolDecoder {
             listOf(raw to "")
         }
         for ((buf, suffix) in candidates) {
-            val hit = tryParseMajorLoginKeys(buf) ?: continue
+            val hit = tryParseMajorLoginKeys(buf, allowScanFallback) ?: continue
             val (key, iv, method) = hit
             discoveredSessionKey = key
             discoveredSessionIv = iv
