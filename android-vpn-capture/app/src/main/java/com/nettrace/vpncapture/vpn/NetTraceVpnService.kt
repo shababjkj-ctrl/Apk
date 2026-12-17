@@ -749,7 +749,7 @@ class NetTraceVpnService : VpnService() {
                     session.excludeCapture &&
                     session.remotePort == 443 &&
                     !session.tlsSniChecked &&
-                    !RootTlsMitmProxy.isRunning() &&
+                    (!RootTlsMitmProxy.isRunning() || RootTlsMitmProxy.isPinnedBypass(session.remoteIp, session.remotePort)) &&
                     chunk.size >= 43 &&
                     (chunk[0].toInt() and 0xFF) == 0x16 &&
                     (chunk[5].toInt() and 0xFF) == 0x01

@@ -1000,6 +1000,61 @@ object ProtocolDecoder {
             )
         }
 
+        // 0.2 Check 10-byte 0xXX19 C2S ping frames ([1B msg][0x19][00 00 00 04][4B token]) & 6B23A0E7 handshake
+        if (forcedHttp == null && event.direction == Direction.C2S && data.size == 10 &&
+            (data[1].toInt() and 0xFF) == 0x19 && readU32BE(data, 2) == 4
+        ) {
+            val msg = data[0].toInt() and 0xFF
+            return DecodedPacket(
+                seq = seq,
+                timestampMs = event.timestampMs,
+                protocol = event.protocol,
+                direction = event.direction,
+                srcIp = event.srcIp,
+                srcPort = event.srcPort,
+                dstIp = event.dstIp,
+                dstPort = event.dstPort,
+                payloadLength = data.size,
+                payloadHex = hex,
+                ipPacket = event.ipPacket,
+                decoded = true,
+                decodeMethod = "LOBBY_PING",
+                summary = "TCP %02X19 heartbeat (10B · token=%s)".format(Locale.US, msg, data.copyOfRange(6, 10).toHex()),
+                actionTag = "TCP_PING",
+                actionDetail = "Lobby TCP %02X19 4-byte ping".format(Locale.US, msg),
+                category = CaptureStore.resolveCategory("TCP_PING"),
+                labelSource = "known_cmd",
+                plainHex = data.copyOfRange(6, 10).toHex()
+            )
+        }
+        if (forcedHttp == null && data.size >= 16 &&
+            (data[0].toInt() and 0xFF) == 0x6B &&
+            (data[1].toInt() and 0xFF) == 0x23 &&
+            (data[2].toInt() and 0xFF) == 0xA0 &&
+            (data[3].toInt() and 0xFF) == 0xE7
+        ) {
+            return DecodedPacket(
+                seq = seq,
+                timestampMs = event.timestampMs,
+                protocol = event.protocol,
+                direction = event.direction,
+                srcIp = event.srcIp,
+                srcPort = event.srcPort,
+                dstIp = event.dstIp,
+                dstPort = event.dstPort,
+                payloadLength = data.size,
+                payloadHex = hex,
+                ipPacket = event.ipPacket,
+                decoded = true,
+                decodeMethod = "LOBBY_HANDSHAKE",
+                summary = "Lobby TCP Session Handshake (${data.size}B)",
+                actionTag = "LOBBY_FRAME",
+                actionDetail = "Encrypted C2S lobby key-exchange / session init (0x6B23A0E7, ${data.size}B)",
+                category = CaptureStore.resolveCategory("LOBBY_FRAME"),
+                labelSource = "known_cmd"
+            )
+        }
+
         // 1. Check C2S Auth JWT frames (0x8419, 0x8019, 0x7219, 0x8819, 0x6D19, 0x7D19)
         if (forcedHttp == null && event.direction == Direction.C2S && data.size >= 18 && (data[1].toInt() and 0xFF) == 0x19) {
             val msg = data[0].toInt() and 0xFF
@@ -1196,26 +1251,72 @@ object ProtocolDecoder {
             }
         }
 
-        // 2.2 Check Free Fire Realtime Relay 0x01 [4B BE length] frames (C2S 01 00 02 / S2C relay channel)
-        if (forcedHttp == null && data.size >= 16 && (data[0].toInt() and 0xFF) == 0x01 && (data[1].toInt() and 0xFF) == 0x00) {
+        // 2.2 Check Free Fire Realtime Relay 0x01 / 0x04 [4B BE length] frames (C2S & S2C match/voice relay)
+        if (forcedHttp == null && data.size == 7 &&
+            (data[0].toInt() and 0xFF) == 0x04 &&
+            (data[1].toInt() and 0xFF) == 0x00 &&
+            readU32BE(data, 1) == 2
+        ) {
+            val peerHex = data.copyOfRange(5, 7).toHex()
+            return DecodedPacket(
+                seq = seq,
+                timestampMs = event.timestampMs,
+                protocol = event.protocol,
+                direction = event.direction,
+                srcIp = event.srcIp,
+                srcPort = event.srcPort,
+                dstIp = event.dstIp,
+                dstPort = event.dstPort,
+                payloadLength = data.size,
+                payloadHex = hex,
+                ipPacket = event.ipPacket,
+                decoded = true,
+                decodeMethod = "FF_RELAY_0x04",
+                summary = "Relay 0x04 keepalive/ack (peer=$peerHex)",
+                actionTag = "TCP_PING",
+                actionDetail = "Free Fire Realtime TCP Relay 0x04 keepalive (peer=0x$peerHex)",
+                category = CaptureStore.resolveCategory("TCP_PING"),
+                labelSource = "known_cmd",
+                plainHex = peerHex
+            )
+        }
+        if (forcedHttp == null && data.size >= 10 &&
+            (data[0].toInt() and 0xFF) == 0x01 &&
+            (data[1].toInt() and 0xFF) == 0x00
+        ) {
             val beLen = readU32BE(data, 1)
-            val isC2sRelay = event.direction == Direction.C2S && beLen == data.size &&
-                (data[5].toInt() and 0xFF) == 0x01 && (data[6].toInt() and 0xFF) == 0x00 && (data[7].toInt() and 0xFF) == 0x02
-            val isS2cRelay = event.direction == Direction.S2C && beLen == data.size - 5 && (data[5].toInt() and 0xFF) == 0x01
-            if (isC2sRelay || isS2cRelay) {
-                val hdrOff = if (isC2sRelay) 8 else 6
-                val relaySeq = if (isC2sRelay && data.size >= 10) readU16BE(data, 8) else null
-                val uidMatch = Regex("""[1-9]\d{7,11}""").find(
-                    String(data, hdrOff, min(data.size - hdrOff, 180), Charsets.ISO_8859_1)
-                )?.value
-                val tokenEnd = min(data.size, hdrOff + 18)
-                val tokenPreview = if (tokenEnd > hdrOff + 2) data.copyOfRange(hdrOff + 2, tokenEnd).toHex() else ""
+            val relayCmd = data[5].toInt() and 0xFF
+            val hasZeroSeqHi = (data[6].toInt() and 0xFF) == 0x00
+            val isExactTotal = beLen == data.size && hasZeroSeqHi
+            val isLegacyS2c = event.direction == Direction.S2C && beLen == data.size - 5 && relayCmd == 0x01 && hasZeroSeqHi
+            if ((isExactTotal && relayCmd in setOf(0x01, 0x03, 0x04, 0x07, 0x08, 0x0C)) ||
+                (isExactTotal && data.size in 10..32) ||
+                isLegacyS2c
+            ) {
+                val hdrOff = if (hasZeroSeqHi) 10 else 6
+                val relaySeq = if (hasZeroSeqHi && data.size >= 10) readU32BE(data, 6) else null
+                val uidMatch = if (data.size > hdrOff) {
+                    Regex("""[1-9]\d{7,11}""").find(
+                        String(data, hdrOff, min(data.size - hdrOff, 220), Charsets.ISO_8859_1)
+                    )?.value
+                } else null
+                val tokenEnd = min(data.size, hdrOff + 16)
+                val tokenPreview = if (tokenEnd > hdrOff) data.copyOfRange(hdrOff, tokenEnd).toHex() else ""
                 val resolvedHost = lookupHost(if (event.direction == Direction.C2S) event.dstIp else event.srcIp)
                 val hostPart = resolvedHost?.let { " [$it]" } ?: ""
                 val reasmSuffix = if (isReassembled) " · reassembled" else ""
+                val cmdLabel = when (relayCmd) {
+                    0x01 -> "DATA"
+                    0x03 -> "JOIN"
+                    0x04 -> "SYNC_04"
+                    0x07 -> "HELLO"
+                    0x08 -> "ACK"
+                    0x0C -> "EVENT_0C"
+                    else -> "CMD_%02X".format(Locale.US, relayCmd)
+                }
                 val tree = run {
                     var bestTree: List<ProtoField> = emptyList()
-                    for (probeOff in intArrayOf(hdrOff + 2, hdrOff + 18, 44, 52, 64, 72)) {
+                    for (probeOff in intArrayOf(hdrOff, hdrOff + 16, 44, 52, 64, 72)) {
                         if (probeOff + 4 < data.size) {
                             val sub = data.copyOfRange(probeOff, data.size)
                             if (looksLikeProto(sub) && isValidProtobuf(sub)) {
@@ -1230,13 +1331,13 @@ object ProtocolDecoder {
                     bestTree
                 }
                 val summary = buildString {
-                    append("Realtime Relay 0x01")
+                    append("Relay 0x01/$cmdLabel")
                     if (relaySeq != null) append(" #$relaySeq")
                     if (!uidMatch.isNullOrBlank()) append(" · UID=$uidMatch")
                     append("$hostPart (${data.size}B)$reasmSuffix")
                 }
                 val detail = buildString {
-                    append("Free Fire Realtime Match/Voice TCP Relay")
+                    append("Free Fire Realtime TCP Relay ($cmdLabel)")
                     if (relaySeq != null) append(" · seq=$relaySeq")
                     if (!uidMatch.isNullOrBlank()) append(" · UID=$uidMatch")
                     if (tokenPreview.isNotBlank()) append(" · sid=${tokenPreview.take(16)}")
@@ -1261,10 +1362,11 @@ object ProtocolDecoder {
                     actionDetail = detail,
                     category = CaptureStore.resolveCategory("MATCH_RELAY"),
                     labelSource = "known_cmd",
+                    plainHex = if (data.size > 10) data.copyOfRange(5, data.size).toHex() else null,
                     protobufTree = tree.takeIf { it.isNotEmpty() },
                     capturedUid = uidMatch,
                     decodedText = buildString {
-                        appendLine("Frame: 0x01 (${if (isC2sRelay) "C2S totalLen=$beLen" else "S2C bodyLen=$beLen"})")
+                        appendLine("Frame: 0x01/$cmdLabel (beLen=$beLen)")
                         if (relaySeq != null) appendLine("Sequence: $relaySeq (0x%04X)".format(Locale.US, relaySeq))
                         if (!uidMatch.isNullOrBlank()) appendLine("Player UID: $uidMatch")
                         if (tokenPreview.isNotBlank()) appendLine("Session Token: $tokenPreview")
@@ -1877,9 +1979,12 @@ object ProtocolDecoder {
                 }
 
                 // Plain / Stream UDP packet ((hdr.flags and 1) == 0, e.g., flags 0x00, 0x04, 0x10, 0x14)
-                val validPlainCandidate = isActiveMask ||
+                val activeMatchedAlready = bestHeaderOnly != null && activeMask != null && !isActiveMask
+                val validPlainCandidate = !activeMatchedAlready && (
+                    isActiveMask ||
                     hdr.cmd in CMD_NAMES ||
                     (hdr.cmd in 1..25000 && ((hdr.sendOption >= 2 && modeName == "RUDP") || (hdr.sendOption == 0 && modeName == "nonRUDP")))
+                )
                 if (!validPlainCandidate) {
                     continue
                 }
@@ -3016,34 +3121,70 @@ object ProtocolDecoder {
                 combined
             }
 
-            if (direction == Direction.C2S) {
-                if (state.bytes.size >= 8 &&
-                    (state.bytes[0].toInt() and 0xFF) == 0x01 &&
+            // Free Fire Realtime TCP Relay 0x01 [4B BE totalLen] + 0x04 keepalive (both C2S & S2C)
+            val isRelayStart = (state.bytes.size >= 10 &&
+                (state.bytes[0].toInt() and 0xFF) == 0x01 &&
+                (state.bytes[1].toInt() and 0xFF) == 0x00 &&
+                readU32BE(state.bytes, 1) in 10..MAX_TCP_STREAM_BYTES &&
+                (state.bytes[5].toInt() and 0xFF) in setOf(0x01, 0x03, 0x04, 0x07, 0x08, 0x0C) &&
+                (state.bytes[6].toInt() and 0xFF) == 0x00) ||
+                (state.bytes.size >= 5 &&
+                    (state.bytes[0].toInt() and 0xFF) == 0x04 &&
                     (state.bytes[1].toInt() and 0xFF) == 0x00 &&
-                    (state.bytes[5].toInt() and 0xFF) == 0x01 &&
-                    (state.bytes[6].toInt() and 0xFF) == 0x00 &&
-                    (state.bytes[7].toInt() and 0xFF) == 0x02
-                ) {
-                    while (state.bytes.size >= 8 &&
-                        (state.bytes[0].toInt() and 0xFF) == 0x01 &&
-                        (state.bytes[1].toInt() and 0xFF) == 0x00 &&
-                        (state.bytes[5].toInt() and 0xFF) == 0x01 &&
-                        (state.bytes[6].toInt() and 0xFF) == 0x00 &&
-                        (state.bytes[7].toInt() and 0xFF) == 0x02
-                    ) {
-                        val totalLen = readU32BE(state.bytes, 1)
-                        if (totalLen !in 20..MAX_TCP_STREAM_BYTES) {
-                            results.add(AssembledTcpResult(frameBytes = state.bytes, fromMultiChunk = hadBuffered))
-                            state.bytes = ByteArray(0)
-                            break
-                        }
-                        if (state.bytes.size < totalLen) break
-                        val f = state.bytes.copyOfRange(0, totalLen)
-                        state.bytes = state.bytes.copyOfRange(totalLen, state.bytes.size)
-                        results.add(AssembledTcpResult(frameBytes = f, fromMultiChunk = hadBuffered || totalLen != chunk.size))
+                    readU32BE(state.bytes, 1) == 2)
+            if (isRelayStart) {
+                while (state.bytes.size >= 5) {
+                    val b0 = state.bytes[0].toInt() and 0xFF
+                    val b1 = state.bytes[1].toInt() and 0xFF
+                    if (b0 == 0x04 && b1 == 0x00) {
+                        val bLen = readU32BE(state.bytes, 1)
+                        if (bLen !in 1..16) break
+                        val total = 5 + bLen
+                        if (state.bytes.size < total) break
+                        val f = state.bytes.copyOfRange(0, total)
+                        state.bytes = state.bytes.copyOfRange(total, state.bytes.size)
+                        results.add(AssembledTcpResult(frameBytes = f, fromMultiChunk = hadBuffered || total != chunk.size))
+                        continue
                     }
+                    if (b0 == 0x01 && b1 == 0x00 && state.bytes.size >= 10) {
+                        val total = readU32BE(state.bytes, 1)
+                        if (total !in 10..MAX_TCP_STREAM_BYTES) break
+                        if (state.bytes.size < total) break
+                        val f = state.bytes.copyOfRange(0, total)
+                        state.bytes = state.bytes.copyOfRange(total, state.bytes.size)
+                        results.add(AssembledTcpResult(frameBytes = f, fromMultiChunk = hadBuffered || total != chunk.size))
+                        continue
+                    }
+                    break
+                }
+                if (results.isNotEmpty() || state.bytes.size <= MAX_TCP_STREAM_BYTES) {
                     return results
                 }
+            }
+
+            // 4-byte [00 00 XX XX] length-prefixed Protobuf / GVoice frames (C2S & S2C)
+            if (state.bytes.size >= 4 &&
+                (state.bytes[0].toInt() and 0xFF) == 0x00 &&
+                (state.bytes[1].toInt() and 0xFF) == 0x00 &&
+                readU32BE(state.bytes, 0) in 8..MAX_TCP_STREAM_BYTES &&
+                (state.bytes.size == 4 || (state.bytes.size >= 5 && (state.bytes[4].toInt() and 0xFF) != 0x00))
+            ) {
+                while (state.bytes.size >= 4 &&
+                    (state.bytes[0].toInt() and 0xFF) == 0x00 &&
+                    (state.bytes[1].toInt() and 0xFF) == 0x00
+                ) {
+                    val bodyLen = readU32BE(state.bytes, 0)
+                    if (bodyLen !in 8..MAX_TCP_STREAM_BYTES) break
+                    val total = 4 + bodyLen
+                    if (state.bytes.size < total) break
+                    val f = state.bytes.copyOfRange(0, total)
+                    state.bytes = state.bytes.copyOfRange(total, state.bytes.size)
+                    results.add(AssembledTcpResult(frameBytes = f, fromMultiChunk = hadBuffered || total != chunk.size))
+                }
+                return results
+            }
+
+            if (direction == Direction.C2S) {
                 if (state.bytes.size >= 2 && (state.bytes[1].toInt() and 0xFF) == 0x19) {
                     while (state.bytes.size >= 2) {
                         val msg = state.bytes[0].toInt() and 0xFF

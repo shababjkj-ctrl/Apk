@@ -49,6 +49,7 @@ object RootTlsMitmProxy {
     private val pendingTargets = ConcurrentHashMap<Int, TargetEndpoint>()
     private val pinnedBypassHosts = Collections.newSetFromMap(ConcurrentHashMap<String, Boolean>())
     private val ipPinFailCounts = ConcurrentHashMap<String, Int>()
+    private val emittedSniKeys = Collections.newSetFromMap(ConcurrentHashMap<String, Boolean>())
 
     // Strict SSL-pinned Auth / Play Services / Social / Telemetry domains: always raw-passthrough immediately
     private val BUILTIN_PINNED_SUFFIXES = listOf(
@@ -117,7 +118,21 @@ object RootTlsMitmProxy {
     fun clearPinnedBypass() {
         pinnedBypassHosts.clear()
         ipPinFailCounts.clear()
+        emittedSniKeys.clear()
         CaptureStore.pinnedBypassHosts.value = emptyList()
+    }
+
+    private fun emitTlsSniOnce(target: TargetEndpoint, clientSrcPort: Int, firstPeek: ByteArray, sniHost: String?) {
+        val key = "${(sniHost ?: target.dstIp).lowercase()}:${target.dstPort}"
+        if (!emittedSniKeys.add(key)) return
+        emitDecryptedChunk(
+            direction = Direction.C2S,
+            srcIp = "10.8.0.2",
+            srcPort = clientSrcPort,
+            dstIp = target.dstIp,
+            dstPort = target.dstPort,
+            payload = firstPeek
+        )
     }
 
     private fun markPinnedBypass(host: String?, dstIp: String, dstPort: Int) {
@@ -260,6 +275,9 @@ object RootTlsMitmProxy {
             (sniHost != null && isPinnedBypass(sniHost, target.dstPort))
 
         if (shouldBypass) {
+            if (isTls) {
+                emitTlsSniOnce(target, clientRaw.port, firstPeek, sniHost)
+            }
             runRawPassthrough(clientRaw, clientIn, clientOut, target, firstPeek, capturePlain = !isTls)
             return
         }
@@ -307,6 +325,9 @@ object RootTlsMitmProxy {
                 ssl
             } catch (_: Exception) {
                 // Upstream handshake/connect failed before we replied to client: fall back seamlessly to raw passthrough
+                if (isTls) {
+                    emitTlsSniOnce(target, clientRaw.port, firstPeek, sniHost)
+                }
                 try { upstreamSsl?.close() } catch (_: Exception) {}
                 try { upstreamRaw?.close() } catch (_: Exception) {}
                 runRawPassthrough(clientRaw, clientIn, clientOut, target, firstPeek, capturePlain = false)
@@ -331,7 +352,8 @@ object RootTlsMitmProxy {
             try {
                 clientTls.doHandshake()
             } catch (sslErr: Exception) {
-                // Client rejected our Root CA (SSL pinning on this host) -> remember for next attempt!
+                // Client rejected our Root CA (SSL pinning or Non-Root Android 7+ NetworkSecurityConfig)
+                emitTlsSniOnce(target, clientRaw.port, firstPeek, sniHost)
                 markPinnedBypass(sniHost, target.dstIp, target.dstPort)
                 try { upstreamSsl.close() } catch (_: Exception) {}
                 try { clientRaw.close() } catch (_: Exception) {}
@@ -381,10 +403,12 @@ object RootTlsMitmProxy {
                 start()
             }
 
+            var sentAnyAppData = false
             try {
                 while (running.get()) {
                     val plain = clientTls.readAppData() ?: break
                     if (plain.isEmpty()) continue
+                    sentAnyAppData = true
                     upOut.write(plain)
                     upOut.flush()
                     emitDecryptedChunk(
@@ -398,6 +422,11 @@ object RootTlsMitmProxy {
                 }
             } catch (_: Exception) {
             } finally {
+                if (!sentAnyAppData) {
+                    // Client closed immediately after TLS handshake (post-handshake CertificatePinner / User CA rejection)
+                    emitTlsSniOnce(target, clientSrcPort, firstPeek, sniHost)
+                    markPinnedBypass(sniHost, target.dstIp, target.dstPort)
+                }
                 emitDecryptedChunk(
                     direction = Direction.C2S,
                     srcIp = "10.8.0.2",
