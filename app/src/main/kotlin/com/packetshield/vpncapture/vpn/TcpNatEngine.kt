@@ -215,20 +215,24 @@ class TcpNatEngine(
                 buf.flip()
                 buf.get(data)
                 var offset = 0
-                while (offset < data.size) {
+                while (offset < data.size && created.open) {
                     val chunkLen = minOf(1360, data.size - offset)
                     val chunk = data.copyOfRange(offset, offset + chunkLen)
+                    var sent = false
                     synchronized(created) {
-                        if (!created.open) break
-                        writeTun(
-                            IpPacketParser.buildTcpPacket(
-                                created.dstIp, key.dstPort, created.srcIp, key.srcPort,
-                                created.serverSeq, created.clientNextSeq,
-                                IpPacketParser.TCP_PSH or IpPacketParser.TCP_ACK, 65535, chunk
+                        if (created.open) {
+                            writeTun(
+                                IpPacketParser.buildTcpPacket(
+                                    created.dstIp, key.dstPort, created.srcIp, key.srcPort,
+                                    created.serverSeq, created.clientNextSeq,
+                                    IpPacketParser.TCP_PSH or IpPacketParser.TCP_ACK, 65535, chunk
+                                )
                             )
-                        )
-                        created.serverSeq = (created.serverSeq + chunkLen.toLong()) and 0xFFFFFFFFL
+                            created.serverSeq = (created.serverSeq + chunkLen.toLong()) and 0xFFFFFFFFL
+                            sent = true
+                        }
                     }
+                    if (!sent) break
                     offset += chunkLen
                 }
                 logger.submitAnalyze { inspectStream(created, "S2C", data, created.s2cBuf) }
