@@ -798,7 +798,11 @@ object ProtocolDecoder {
                 }
             }
 
-            val pretty = prettyPrintJsonIfValid(utf8)
+            val pretty = if (trimmed.startsWith("eyJ") && trimmed.count { it == '.' } == 2) {
+                decodeJwtClaims(trimmed)?.toString(2) ?: prettyPrintJsonIfValid(utf8)
+            } else {
+                prettyPrintJsonIfValid(utf8)
+            }
             val (uid, nick) = extractPlayerIdentities(null, pretty)
             return HttpBodyDecodeResult(
                 plainBytes = decompressed,
@@ -959,6 +963,92 @@ object ProtocolDecoder {
         } catch (_: Exception) {
             null
         }
+    }
+
+    private fun extractDecodedTextFromProtoTree(tree: List<ProtoField>): Pair<String?, String?> {
+        val lines = ArrayList<String>()
+        var foundUid: String? = null
+
+        fun summarizeSubTree(fields: List<ProtoField>, prefix: String = "") {
+            for (f in fields) {
+                when (f.wireType) {
+                    "VARINT", "FIXED64" -> {
+                        val v = f.value.trim()
+                        if (foundUid == null && v.length in 8..11 && v.all { it in '0'..'9' } && !v.startsWith("0")) {
+                            foundUid = v
+                            lines.add("${prefix}f${f.field} (UID): $v")
+                        }
+                    }
+                    "STRING" -> {
+                        val v = f.value.trim()
+                        if (v.length in 2..120) {
+                            if (foundUid == null && v.length in 8..11 && v.all { it in '0'..'9' } && !v.startsWith("0")) {
+                                foundUid = v
+                            }
+                            lines.add("${prefix}f${f.field}: $v")
+                        }
+                    }
+                    "MESSAGE" -> f.nested?.let { summarizeSubTree(it, "$prefix${f.field}.") }
+                }
+            }
+        }
+
+        fun walk(fields: List<ProtoField>) {
+            for (f in fields) {
+                when (f.wireType) {
+                    "STRING" -> {
+                        val s = f.value.trim()
+                        if (s.startsWith("eyJ") && s.count { it == '.' } >= 1) {
+                            val claims = decodeJwtClaims(s)
+                            if (claims != null) {
+                                lines.add("JWT Claims:\n${claims.toString(2)}")
+                                val mpi = claims.optString("MatchPrepareInfo", "")
+                                if (mpi.isNotBlank()) {
+                                    try {
+                                        val mpiBytes = Base64.decode(mpi, Base64.DEFAULT)
+                                        if (mpiBytes.isNotEmpty() && looksLikeProto(mpiBytes)) {
+                                            val mpiTree = decodeProtobufRecursive(mpiBytes)
+                                            if (mpiTree.isNotEmpty()) {
+                                                lines.add("MatchPrepareInfo Protobuf (${mpiTree.size} fields):")
+                                                summarizeSubTree(mpiTree, "  ")
+                                            }
+                                        }
+                                    } catch (_: Exception) {
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    "BYTES" -> {
+                        val rawBytes = hexToBytesOrNull(f.value)
+                        if (rawBytes != null && rawBytes.size >= 16) {
+                            val ascii = String(rawBytes, Charsets.ISO_8859_1)
+                            val b64Match = Regex("""eyJ[A-Za-z0-9+/_-]{12,}={0,2}""").find(ascii)
+                            if (b64Match != null) {
+                                try {
+                                    val token = b64Match.value
+                                    val decoded = if ('.' in token) {
+                                        decodeJwtClaims(token)?.toString(2)
+                                    } else {
+                                        val b = Base64.decode(token, if ('-' in token || '_' in token) Base64.URL_SAFE else Base64.DEFAULT)
+                                        tryDecodePrintableUtf8(b)?.let { prettyPrintJsonIfValid(it) }
+                                    }
+                                    if (!decoded.isNullOrBlank()) {
+                                        lines.add("Embedded JSON/JWT (f${f.field}):\n$decoded")
+                                    }
+                                } catch (_: Exception) {
+                                }
+                            }
+                        }
+                    }
+                    "MESSAGE" -> f.nested?.let { walk(it) }
+                }
+            }
+        }
+
+        walk(tree)
+        val out = if (lines.isNotEmpty()) lines.joinToString("\n").take(8192) else null
+        return out to foundUid
     }
 
     private fun decodeSingleTcp(
@@ -1147,6 +1237,7 @@ object ProtocolDecoder {
                             classifyTcp(prefix, data.size, tree, false)
                         }
                         val (uidStr, nickStr) = extractPlayerIdentities(tree)
+                        val (extraText, extraUid) = extractDecodedTextFromProtoTree(tree)
                         return DecodedPacket(
                             seq = seq,
                             timestampMs = event.timestampMs,
@@ -1168,14 +1259,41 @@ object ProtocolDecoder {
                             labelSource = src,
                             plainHex = body.toHex(),
                             protobufTree = tree,
-                            capturedUid = uidStr,
-                            capturedNickname = nickStr
+                            capturedUid = uidStr ?: extraUid,
+                            capturedNickname = nickStr,
+                            decodedText = extraText
                         )
                     }
                 }
                 val text = tryDecodePrintableUtf8(body)
                 if (text != null) {
+                    val firstByte = data[0].toInt() and 0xFF
+                    if (firstByte >= 0x80 && body.size <= 16) {
+                        return DecodedPacket(
+                            seq = seq,
+                            timestampMs = event.timestampMs,
+                            protocol = event.protocol,
+                            direction = event.direction,
+                            srcIp = event.srcIp,
+                            srcPort = event.srcPort,
+                            dstIp = event.dstIp,
+                            dstPort = event.dstPort,
+                            payloadLength = data.size,
+                            payloadHex = hex,
+                            ipPacket = event.ipPacket,
+                            decoded = true,
+                            decodeMethod = "LOBBY_PONG",
+                            summary = "Lobby %s pong (%dB: %s)$reasmSuffix".format(Locale.US, frameTypeHex, body.size, text.take(24)),
+                            actionTag = "TCP_PING",
+                            actionDetail = "Server lobby heartbeat pong ($frameTypeHex, ${body.size}B: ${text.take(24)})",
+                            category = CaptureStore.resolveCategory("TCP_PING"),
+                            labelSource = "known_cmd",
+                            plainHex = body.toHex(),
+                            decodedText = text.take(256)
+                        )
+                    }
                     val (uidStr, nickStr) = extractPlayerIdentities(null, text)
+                    val pretty = prettyPrintJsonIfValid(text)
                     return DecodedPacket(
                         seq = seq,
                         timestampMs = event.timestampMs,
@@ -1189,7 +1307,7 @@ object ProtocolDecoder {
                         payloadHex = hex,
                         ipPacket = event.ipPacket,
                         decoded = true,
-                        decodeMethod = "TEXT_0x%02X".format(Locale.US, data[0].toInt() and 0xFF),
+                        decodeMethod = "TEXT_0x%02X".format(Locale.US, firstByte),
                         summary = "Text $frameTypeHex (${body.size}B)$reasmSuffix: ${text.take(64)}",
                         actionTag = "LOBBY_FRAME",
                         actionDetail = text.take(160),
@@ -1197,7 +1315,8 @@ object ProtocolDecoder {
                         labelSource = "known_cmd",
                         plainHex = body.toHex(),
                         capturedUid = uidStr,
-                        capturedNickname = nickStr
+                        capturedNickname = nickStr,
+                        decodedText = pretty.take(8192)
                     )
                 }
                 if (body.size >= 16 && body.size % 16 == 0) {
@@ -1289,7 +1408,10 @@ object ProtocolDecoder {
             val relayCmd = data[5].toInt() and 0xFF
             val hasZeroSeqHi = (data[6].toInt() and 0xFF) == 0x00
             val isExactTotal = beLen == data.size && hasZeroSeqHi
-            val isLegacyS2c = event.direction == Direction.S2C && beLen == data.size - 5 && relayCmd == 0x01 && hasZeroSeqHi
+            val isLegacyS2c = event.direction == Direction.S2C &&
+                beLen == data.size - 5 &&
+                relayCmd in setOf(0x01, 0x03, 0x04, 0x07, 0x08, 0x0C) &&
+                hasZeroSeqHi
             if ((isExactTotal && relayCmd in setOf(0x01, 0x03, 0x04, 0x07, 0x08, 0x0C)) ||
                 (isExactTotal && data.size in 10..32) ||
                 isLegacyS2c
@@ -1301,6 +1423,11 @@ object ProtocolDecoder {
                         String(data, hdrOff, min(data.size - hdrOff, 220), Charsets.ISO_8859_1)
                     )?.value
                 } else null
+                val asciiStrings = if (data.size > hdrOff) {
+                    Regex("""[A-Za-z0-9#_|./:-]{4,}""").findAll(
+                        String(data, hdrOff, min(data.size - hdrOff, 1024), Charsets.ISO_8859_1)
+                    ).map { it.value }.filterNot { it == uidMatch }.distinct().take(10).toList()
+                } else emptyList()
                 val tokenEnd = min(data.size, hdrOff + 16)
                 val tokenPreview = if (tokenEnd > hdrOff) data.copyOfRange(hdrOff, tokenEnd).toHex() else ""
                 val resolvedHost = lookupHost(if (event.direction == Direction.C2S) event.dstIp else event.srcIp)
@@ -1372,6 +1499,7 @@ object ProtocolDecoder {
                         if (!uidMatch.isNullOrBlank()) appendLine("Player UID: $uidMatch")
                         if (tokenPreview.isNotBlank()) appendLine("Session Token: $tokenPreview")
                         if (!resolvedHost.isNullOrBlank()) appendLine("Server Host: $resolvedHost")
+                        if (asciiStrings.isNotEmpty()) appendLine("Strings: ${asciiStrings.joinToString(" | ")}")
                     }.trim()
                 )
             }
@@ -1600,6 +1728,7 @@ object ProtocolDecoder {
                     classifyTcp(null, data.size, tree, false)
                 }
                 val (uidStr, nickStr) = extractPlayerIdentities(tree)
+                val (extraText, extraUid) = extractDecodedTextFromProtoTree(tree)
                 return DecodedPacket(
                     seq = seq,
                     timestampMs = event.timestampMs,
@@ -1621,8 +1750,9 @@ object ProtocolDecoder {
                     labelSource = src,
                     plainHex = data.toHex(),
                     protobufTree = tree,
-                    capturedUid = uidStr,
-                    capturedNickname = nickStr
+                    capturedUid = uidStr ?: extraUid,
+                    capturedNickname = nickStr,
+                    decodedText = extraText
                 )
             }
         }
@@ -2719,7 +2849,7 @@ object ProtocolDecoder {
             val extId = (((data[off].toInt() and 0xFF) or ((data[off + 1].toInt() and 0xFF) shl 8)) xor v80) and 0xFFFF
             val extCnt = (data[off + 2].toInt() and 0xFF) xor k
             val extTotal = 3 + extCnt
-            if (rem == extTotal + length) {
+            if (extCnt in 0..32 && rem == extTotal + length) {
                 val extBytes = ByteArray(extCnt) { idx ->
                     ((data[off + 3 + idx].toInt() and 0xFF) xor k).toByte()
                 }
@@ -3073,6 +3203,12 @@ object ProtocolDecoder {
     private fun isLikelyS2cFrameHeader(buf: ByteArray): Boolean {
         if (buf.size < 5 || looksLikeTlsRecord(buf) || looksLikeHttp(buf)) return false
         if ((buf[1].toInt() and 0xFF) != 0) return false
+        // 0x01 relay frames use total=beLen (not 5+bodyLen) and are handled cleanly by the relay loop below
+        if ((buf[0].toInt() and 0xFF) == 0x01 && buf.size >= 6 &&
+            (buf[5].toInt() and 0xFF) in setOf(0x01, 0x03, 0x04, 0x07, 0x08, 0x0C)
+        ) {
+            return false
+        }
         val bodyLen = readU32BE(buf, 1)
         return bodyLen in 1..MAX_TCP_STREAM_BYTES
     }
@@ -3120,6 +3256,15 @@ object ProtocolDecoder {
                 combined.copyOfRange(combined.size - MAX_TCP_STREAM_BYTES, combined.size)
             } else {
                 combined
+            }
+
+            // Wait cleanly if a partial 0x01 relay header arrived (< 10 bytes) so S2C fallback never mis-slices it
+            if (state.bytes.size in 2..9 &&
+                (state.bytes[0].toInt() and 0xFF) == 0x01 &&
+                (state.bytes[1].toInt() and 0xFF) == 0x00 &&
+                readU32BE(state.bytes, 1) in 10..MAX_TCP_STREAM_BYTES
+            ) {
+                return results
             }
 
             // Free Fire Realtime TCP Relay 0x01 [4B BE totalLen] + 0x04 keepalive (both C2S & S2C)

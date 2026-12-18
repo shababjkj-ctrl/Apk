@@ -304,9 +304,7 @@ class NetTraceVpnService : VpnService() {
                 } catch (_: Throwable) {
                 }
             }
-            if (RootCaManager.isRootHttpsEnabled(applicationContext) &&
-                RootCaManager.isAnyCaInstalled(applicationContext)
-            ) {
+            if (RootCaManager.isRootHttpsEnabled(applicationContext)) {
                 try {
                     RootTlsMitmProxy.start(
                         context = applicationContext,

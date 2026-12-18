@@ -698,9 +698,13 @@ class MainActivity : AppCompatActivity() {
             }
             mitmActive -> {
                 val count = CaptureStore.mitmDecryptCount.value
-                val prefix = if (sysCa) "ROOT" else "VPN"
-                binding.btnRootSetup.text = if (count > 0) "$prefix TLS:$count" else "$prefix TLS ●"
-                binding.btnRootSetup.setTextColor(Color.parseColor("#34D399"))
+                val prefix = when {
+                    sysCa -> "ROOT TLS"
+                    userCa -> "VPN TLS"
+                    else -> "SNI+HTTP"
+                }
+                binding.btnRootSetup.text = if (count > 0) "$prefix:$count" else "$prefix ●"
+                binding.btnRootSetup.setTextColor(Color.parseColor(if (anyCa) "#34D399" else "#22D3EE"))
                 binding.btnRootSetup.setBackgroundResource(R.drawable.bg_tab_selected)
             }
             sysCa && enabled -> {
@@ -786,10 +790,10 @@ class MainActivity : AppCompatActivity() {
         root.addView(swAutoBypass)
 
         val swLocalConfig = SwitchMaterial(this).apply {
-            text = "Legacy Only: localconfig.json (OFF · ignored on OB56+)"
+            text = "Shizuku LocalConfig Relay (redirects supported login/HTTP APIs without CA)"
             isChecked = RootCaManager.isLocalConfigRelayEnabled(this@MainActivity)
-            setTextColor(Color.parseColor("#94A3B8"))
-            textSize = 11f
+            setTextColor(Color.parseColor("#CBD5E1"))
+            textSize = 11.5f
             setPadding(0, 0, 0, gap)
         }
         root.addView(swLocalConfig)
@@ -835,9 +839,15 @@ class MainActivity : AppCompatActivity() {
                         appendLine("Magisk/KSU Mod : ACTIVE (Persists on reboot)")
                     }
                     if (lcLive || RootCaManager.isLocalConfigRelayEnabled(this@MainActivity)) {
-                        appendLine("Legacy Config  : ${if (lcLive) "LIVE ($lcSummary)" else "MANUAL ON"}")
+                        appendLine("LocalConfig Relay: ${if (lcLive) "LIVE ($lcSummary)" else "ARMED (Starts with VPN)"}")
                     }
-                    appendLine("TLS MITM Flows : $mitmCount flows (${if (CaptureStore.isRootActive.value) "LIVE" else "Standby"})")
+                    val mitmMode = when {
+                        !CaptureStore.isRootActive.value -> "Standby"
+                        st.systemCaInstalled || st.apexCaInstalled -> "LIVE · Full System CA MITM"
+                        st.userCaInstalled -> "LIVE · Non-Root User CA MITM + SNI"
+                        else -> "LIVE · SNI + HTTP Inspect (Install User CA for MITM)"
+                    }
+                    appendLine("TLS MITM Flows : $mitmCount decrypted ($mitmMode)")
                     if (pinned.isNotEmpty()) {
                         append("Pinned Bypassed: ${pinned.joinToString(", ")}")
                     } else {

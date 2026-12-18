@@ -51,6 +51,27 @@ object RootTlsMitmProxy {
     private val ipPinFailCounts = ConcurrentHashMap<String, Int>()
     private val emittedSniKeys = Collections.newSetFromMap(ConcurrentHashMap<String, Boolean>())
 
+    @Volatile
+    private var cachedCaInstalled: Boolean = false
+
+    @Volatile
+    private var lastCaCheckMs: Long = 0L
+
+    private fun hasInstalledCaCached(ctx: Context): Boolean {
+        val now = System.currentTimeMillis()
+        if (now - lastCaCheckMs >= 3000L) {
+            cachedCaInstalled = try {
+                RootCaManager.isAnyCaInstalled(ctx)
+            } catch (_: Exception) {
+                false
+            }
+            lastCaCheckMs = now
+        }
+        return cachedCaInstalled
+    }
+
+    fun isMitmDecryptReady(): Boolean = running.get() && cachedCaInstalled
+
     // Strict SSL-pinned Auth / Play Services / Social / Telemetry domains: always raw-passthrough immediately
     private val BUILTIN_PINNED_SUFFIXES = listOf(
         "google.com",
@@ -134,7 +155,8 @@ object RootTlsMitmProxy {
     private fun markPinnedBypass(host: String?, dstIp: String, dstPort: Int) {
         val ctx = appContext ?: return
         if (!RootCaManager.isAutoBypassPinnedEnabled(ctx)) return
-        val maxIpFails = if (RootCaManager.isSystemCaPresentOnDevice(ctx)) 2 else 1
+        // Only bypass the shared CDN IP after repeated failures on hosts without SNI or 4+ pinned host failures
+        val maxIpFails = 4
         var added = false
         if (!host.isNullOrBlank()) {
             added = pinnedBypassHosts.add("${host.lowercase()}:$dstPort") || added
@@ -179,6 +201,8 @@ object RootTlsMitmProxy {
                 allowCoreThreadTimeOut(true)
             }
             running.set(true)
+            lastCaCheckMs = 0L
+            hasInstalledCaCached(ctx)
             CaptureStore.isRootActive.value = true
 
             acceptThread = Thread({
@@ -264,8 +288,11 @@ object RootTlsMitmProxy {
         }
         val hostLabel = sniHost ?: target.dstIp
 
-        // If non-TLS, built-in pinned SDK/Auth domain, or already learned pinned host -> clean raw passthrough
+        // If non-TLS, no CA installed yet, built-in pinned domain, or already learned pinned host -> passthrough + SNI log
+        val ctx = appContext
+        val hasCa = ctx != null && hasInstalledCaCached(ctx)
         val shouldBypass = !isTls ||
+            !hasCa ||
             isBuiltinPinnedHost(sniHost) ||
             isPinnedBypass(target.dstIp, target.dstPort) ||
             (sniHost != null && isPinnedBypass(sniHost, target.dstPort))
