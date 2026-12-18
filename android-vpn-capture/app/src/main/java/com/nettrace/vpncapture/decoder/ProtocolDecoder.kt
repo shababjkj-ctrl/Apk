@@ -976,7 +976,7 @@ object ProtocolDecoder {
                         val v = f.value.trim()
                         if (foundUid == null && v.length in 8..11 && v.all { it in '0'..'9' } && !v.startsWith("0")) {
                             foundUid = v
-                            lines.add("${prefix}f${f.field} (UID): $v")
+                            lines.add("${prefix}f${f.fieldNumber} (UID): $v")
                         }
                     }
                     "STRING" -> {
@@ -985,10 +985,10 @@ object ProtocolDecoder {
                             if (foundUid == null && v.length in 8..11 && v.all { it in '0'..'9' } && !v.startsWith("0")) {
                                 foundUid = v
                             }
-                            lines.add("${prefix}f${f.field}: $v")
+                            lines.add("${prefix}f${f.fieldNumber}: $v")
                         }
                     }
-                    "MESSAGE" -> f.nested?.let { summarizeSubTree(it, "$prefix${f.field}.") }
+                    "MESSAGE" -> f.nested?.let { summarizeSubTree(it, "$prefix${f.fieldNumber}.") }
                 }
             }
         }
@@ -1034,7 +1034,7 @@ object ProtocolDecoder {
                                         tryDecodePrintableUtf8(b)?.let { prettyPrintJsonIfValid(it) }
                                     }
                                     if (!decoded.isNullOrBlank()) {
-                                        lines.add("Embedded JSON/JWT (f${f.field}):\n$decoded")
+                                        lines.add("Embedded JSON/JWT (f${f.fieldNumber}):\n$decoded")
                                     }
                                 } catch (_: Exception) {
                                 }

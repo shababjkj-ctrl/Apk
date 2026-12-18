@@ -306,7 +306,7 @@ object RootTlsMitmProxy {
         }
 
         // TLS MITM path
-        val ctx = appContext ?: run {
+        if (ctx == null) {
             try { clientRaw.close() } catch (_: Exception) {}
             return
         }
