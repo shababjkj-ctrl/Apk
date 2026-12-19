@@ -1,0 +1,6 @@
+{
+  "_note": "IMPORTANT: Keep your GitHub repository PRIVATE if you enter your token here. Environment variables (Railway Variables / AI Studio Secrets) override these values automatically.",
+  "telegramBotToken": "9213023162:AAHxE9SJoYkC9WtSglhBe1pwqSNytPcHibE",
+  "telegramAllowedChatIds": "8571850085",
+  "defaultRoom": "DURALINK"
+}

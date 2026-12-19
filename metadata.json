@@ -1,0 +1,6 @@
+{
+  "name": "DuraLink — Long-Range Phone Controller",
+  "description": "Real-time internet-relay long-range smartphone controller, telemetry monitor, remote camera, GPS tracker, and voice broadcast system.",
+  "requestFramePermissions": ["camera", "microphone", "geolocation"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
