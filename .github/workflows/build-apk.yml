@@ -23,10 +23,10 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: 8.7
-      - name: Build Debug & Release APKs
-        run: gradle assembleDebug assembleRelease
-      - name: Upload APK Artifacts
+      - name: Build Single Release APK
+        run: gradle assembleRelease
+      - name: Upload Single APK Artifact
         uses: actions/upload-artifact@v4
         with:
           name: FTC-GLORY-V5-APK
-          path: android-apk-project/app/build/outputs/apk/**/*.apk
+          path: android-apk-project/app/build/outputs/apk/release/app-release.apk

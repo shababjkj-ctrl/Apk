@@ -21,6 +21,7 @@ import android.webkit.WebViewClient
 import android.widget.Button
 import android.widget.EditText
 import android.widget.LinearLayout
+import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
@@ -34,6 +35,9 @@ class MainActivity : AppCompatActivity() {
     private lateinit var offlineBar: LinearLayout
     private lateinit var bootOverlay: LinearLayout
     private lateinit var bootStatusText: TextView
+    private lateinit var bootErrorScroll: ScrollView
+    private lateinit var bootErrorText: TextView
+    private lateinit var btnRetryBoot: Button
 
     private val prefs by lazy { getSharedPreferences("ftc_prefs", Context.MODE_PRIVATE) }
     private val handler = Handler(Looper.getMainLooper())
@@ -49,9 +53,21 @@ class MainActivity : AppCompatActivity() {
         offlineBar = findViewById(R.id.offlineBar)
         bootOverlay = findViewById(R.id.bootOverlay)
         bootStatusText = findViewById(R.id.bootStatusText)
+        bootErrorScroll = findViewById(R.id.bootErrorScroll)
+        bootErrorText = findViewById(R.id.bootErrorText)
+        btnRetryBoot = findViewById(R.id.btnRetryBoot)
 
         findViewById<Button>(R.id.btnConfigure).setOnClickListener {
             promptServerUrl()
+        }
+
+        btnRetryBoot.setOnClickListener {
+            bootErrorScroll.visibility = View.GONE
+            btnRetryBoot.visibility = View.GONE
+            bootStatusText.text = "Retrying Python engine..."
+            PythonEngineRunner.resetAndRetry(applicationContext)
+            PythonServerService.ensureStarted(applicationContext)
+            waitForPythonAndLoad(0)
         }
 
         val settings = webView.settings
@@ -90,7 +106,8 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
-        // Boot the real Python aiohttp + br_engine server inside Android
+        // Boot the real Python aiohttp + br_engine server directly inside Android
+        PythonEngineRunner.start(applicationContext)
         PythonServerService.ensureStarted(applicationContext)
         waitForPythonAndLoad(0)
     }
@@ -128,20 +145,26 @@ class MainActivity : AppCompatActivity() {
             } catch (_: Exception) {
             }
 
+            val pyErr = if (!ready) PythonEngineRunner.pollPythonError() else null
+            val statusMsg = PythonEngineRunner.statusText
+
             handler.post {
                 if (ready) {
                     loadedOnce = true
+                    bootStatusText.text = "Connected! Opening FTC Dashboard..."
                     webView.loadUrl("$target/")
+                } else if (!pyErr.isNullOrBlank()) {
+                    bootStatusText.text = "Python startup failed:"
+                    bootErrorText.text = pyErr
+                    bootErrorScroll.visibility = View.VISIBLE
+                    btnRetryBoot.visibility = View.VISIBLE
+                } else if (attempt < 120) {
+                    bootStatusText.text = "$statusMsg (${attempt + 1})"
+                    handler.postDelayed({ waitForPythonAndLoad(attempt + 1) }, 350L)
                 } else {
-                    val err = PythonServerService.startupError
-                    if (!err.isNullOrBlank()) {
-                        bootStatusText.text = "Python error: $err"
-                    } else if (attempt < 75) {
-                        handler.postDelayed({ waitForPythonAndLoad(attempt + 1) }, 350L)
-                    } else {
-                        bootOverlay.visibility = View.GONE
-                        offlineBar.visibility = View.VISIBLE
-                    }
+                    bootStatusText.text = "Timed out waiting for port 20000."
+                    btnRetryBoot.visibility = View.VISIBLE
+                    offlineBar.visibility = View.VISIBLE
                 }
             }
         }
@@ -226,9 +249,13 @@ class MainActivity : AppCompatActivity() {
                     action = OverlayLogService.ACTION_START
                     putExtra(OverlayLogService.EXTRA_SERVER_URL, targetUrl)
                 }
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                    startForegroundService(intent)
-                } else {
+                try {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                        startForegroundService(intent)
+                    } else {
+                        startService(intent)
+                    }
+                } catch (_: Throwable) {
                     startService(intent)
                 }
             }

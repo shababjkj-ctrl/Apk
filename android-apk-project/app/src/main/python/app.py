@@ -90,12 +90,14 @@ USERS_FILE = os.path.join(CURRENT_DIR, "users.json")
 COUPONS_FILE = os.path.join(CURRENT_DIR, "coupons.json")
 NOTICES_FILE = os.path.join(CURRENT_DIR, "notices.json")
 TEAMS_DIR = os.path.join(CURRENT_DIR, "teams")
-TEMPLATES_DIR = os.path.join(BASE_DIR, "templates")
-ASSETS_DIR = os.path.join(BASE_DIR, "assets")
+TEMPLATES_DIR = os.path.join(CURRENT_DIR, "templates")
+ASSETS_DIR = os.path.join(CURRENT_DIR, "assets")
 
-os.makedirs(TEAMS_DIR, exist_ok=True)
-os.makedirs(TEMPLATES_DIR, exist_ok=True)
-os.makedirs(ASSETS_DIR, exist_ok=True)
+for _d in (TEAMS_DIR, TEMPLATES_DIR, ASSETS_DIR):
+    try:
+        os.makedirs(_d, exist_ok=True)
+    except Exception:
+        pass
 
 TOKEN_CACHE_TTL = 21600
 ADMIN_PASSWORD = os.environ.get("ADMIN_PASSWORD", "FTC")
@@ -3970,7 +3972,7 @@ async def main():
                         "uid": uid,
                         "password": pwd,
                         "account_id": str(a.get("account_id") or uid),
-                        "nickname": str(a.get("nickname") or f"JXE_{uid[-4:]}"),
+                        "nickname": str(a.get("nickname") or f"FTC_{uid[-4:]}"),
                         "region": reg,
                         "level": int(a.get("level", 2) or 2),
                         "exp": int(a.get("exp", 48) or 48),

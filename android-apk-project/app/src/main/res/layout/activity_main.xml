@@ -42,6 +42,36 @@
             android:text="Starting built-in Python BR engine..."
             android:textColor="#CBD2C4"
             android:textSize="12sp" />
+
+        <ScrollView
+            android:id="@+id/bootErrorScroll"
+            android:layout_width="match_parent"
+            android:layout_height="180dp"
+            android:layout_marginTop="14dp"
+            android:background="#151711"
+            android:padding="10dp"
+            android:visibility="gone">
+
+            <TextView
+                android:id="@+id/bootErrorText"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:fontFamily="monospace"
+                android:textColor="#F87171"
+                android:textSize="10sp" />
+        </ScrollView>
+
+        <Button
+            android:id="@+id/btnRetryBoot"
+            android:layout_width="wrap_content"
+            android:layout_height="40dp"
+            android:layout_marginTop="12dp"
+            android:backgroundTint="#D4B86A"
+            android:text="Retry Python Server"
+            android:textAllCaps="false"
+            android:textColor="#0B0C09"
+            android:textSize="12sp"
+            android:visibility="gone" />
     </LinearLayout>
 
     <LinearLayout

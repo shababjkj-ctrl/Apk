@@ -12,8 +12,8 @@ android {
         applicationId = "com.ftc.glory"
         minSdk = 24
         targetSdk = 34
-        versionCode = 51
-        versionName = "5.1"
+        versionCode = 52
+        versionName = "5.2"
         buildConfigField("String", "DEFAULT_SERVER_URL", "\"http://127.0.0.1:20000\"")
 
         ndk {
@@ -52,7 +52,7 @@ chaquopy {
             install("multidict==5.1.0")
             install("frozenlist==1.4.0")
             install("pycryptodome==3.21.0")
-            install("protobuf==4.25.5")
+            install("protobuf==7.37.1")
             install("httpx>=0.25.0")
             install("requests>=2.31.0")
             install("urllib3>=2.0.0")

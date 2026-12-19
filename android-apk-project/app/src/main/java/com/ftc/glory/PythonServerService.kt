@@ -9,24 +9,27 @@ import android.content.Intent
 import android.os.Build
 import android.os.IBinder
 import androidx.core.app.NotificationCompat
-import com.chaquo.python.Python
-import com.chaquo.python.android.AndroidPlatform
-import java.util.concurrent.Executors
 
 class PythonServerService : Service() {
 
     companion object {
         private const val CHANNEL_ID = "ftc_python_engine_channel"
-        private val executor = Executors.newSingleThreadExecutor()
-        @Volatile
-        var startupError: String? = null
+
+        val startupError: String?
+            get() = PythonEngineRunner.lastError
 
         fun ensureStarted(context: Context) {
-            val intent = Intent(context, PythonServerService::class.java)
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                context.startForegroundService(intent)
-            } else {
-                context.startService(intent)
+            PythonEngineRunner.start(context.applicationContext)
+            try {
+                val intent = Intent(context, PythonServerService::class.java)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    context.startForegroundService(intent)
+                } else {
+                    context.startService(intent)
+                }
+            } catch (_: Throwable) {
+                // Foreground service restrictions on some OEM devices are safely ignored
+                // because PythonEngineRunner runs directly in-process.
             }
         }
     }
@@ -36,32 +39,16 @@ class PythonServerService : Service() {
     override fun onCreate() {
         super.onCreate()
         createNotificationChannel()
-        startForeground(102, buildNotification())
-        bootPythonEngine()
+        try {
+            startForeground(102, buildNotification())
+        } catch (_: Throwable) {
+        }
+        PythonEngineRunner.start(applicationContext)
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        bootPythonEngine()
+        PythonEngineRunner.start(applicationContext)
         return START_STICKY
-    }
-
-    private fun bootPythonEngine() {
-        executor.execute {
-            try {
-                if (!Python.isStarted()) {
-                    Python.start(AndroidPlatform(applicationContext))
-                }
-                val py = Python.getInstance()
-                val mod = py.getModule("android_entry")
-                mod.callAttr("start_server", applicationContext.filesDir.absolutePath, 20000)
-                val err = mod.callAttr("get_last_error")?.toString()
-                if (!err.isNullOrBlank()) {
-                    startupError = err
-                }
-            } catch (e: Throwable) {
-                startupError = e.message ?: e.toString()
-            }
-        }
     }
 
     private fun createNotificationChannel() {

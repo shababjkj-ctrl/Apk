@@ -60,6 +60,7 @@ class OverlayLogService : Service() {
     @SuppressLint("InflateParams", "ClickableViewAccessibility")
     override fun onCreate() {
         super.onCreate()
+        PythonEngineRunner.start(applicationContext)
         PythonServerService.ensureStarted(applicationContext)
         createNotificationChannel()
         startForeground(101, buildNotification())

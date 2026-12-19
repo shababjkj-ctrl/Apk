@@ -14,8 +14,22 @@ _last_error = ""
 def _prepare_data_dir(data_dir: str):
     os.makedirs(data_dir, exist_ok=True)
     os.makedirs(os.path.join(data_dir, "teams"), exist_ok=True)
+    os.makedirs(os.path.join(data_dir, "templates"), exist_ok=True)
+    os.makedirs(os.path.join(data_dir, "assets"), exist_ok=True)
 
     base_dir = os.path.dirname(os.path.abspath(__file__))
+
+    # Fallback copy if templates/assets/users.json exist next to android_entry.py
+    for folder in ("templates", "assets"):
+        src_folder = os.path.join(base_dir, folder)
+        dst_folder = os.path.join(data_dir, folder)
+        if os.path.isdir(src_folder):
+            for name in os.listdir(src_folder):
+                src_p = os.path.join(src_folder, name)
+                dst_p = os.path.join(dst_folder, name)
+                if os.path.isfile(src_p) and not os.path.exists(dst_p):
+                    shutil.copy2(src_p, dst_p)
+
     src_users = os.path.join(base_dir, "users.json")
     dst_users = os.path.join(data_dir, "users.json")
 
@@ -53,6 +67,7 @@ def start_server(data_dir: str, port: int = 20000) -> str:
         if _started:
             return "already_started"
         _started = True
+        _last_error = ""
 
     os.environ["FTC_DATA_DIR"] = data_dir
     os.environ["PORT"] = str(port)
@@ -62,8 +77,12 @@ def start_server(data_dir: str, port: int = 20000) -> str:
     if base_dir not in sys.path:
         sys.path.insert(0, base_dir)
 
-    _prepare_data_dir(data_dir)
-    os.chdir(data_dir)
+    try:
+        _prepare_data_dir(data_dir)
+        os.chdir(data_dir)
+    except Exception:
+        _last_error = traceback.format_exc()
+        return "error"
 
     def _runner():
         global _last_error
