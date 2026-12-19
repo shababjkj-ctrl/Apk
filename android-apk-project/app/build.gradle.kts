@@ -13,7 +13,7 @@ android {
         targetSdk = 34
         versionCode = 50
         versionName = "5.0"
-        buildConfigField("String", "DEFAULT_SERVER_URL", "\"https://ais-dev-3ltvs3lah5iscqovinx56q-299740697924.asia-southeast1.run.app\"")
+        buildConfigField("String", "DEFAULT_SERVER_URL", "\"local\"")
     }
 
     buildTypes {

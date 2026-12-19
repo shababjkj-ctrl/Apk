@@ -42,7 +42,8 @@ class OverlayLogService : Service() {
     private lateinit var hudLogsText: TextView
     private lateinit var hudLogScroll: ScrollView
 
-    private var serverUrl: String = BuildConfig.DEFAULT_SERVER_URL
+    private var serverUrl: String = "local"
+    private var localBaseUrl: String = ""
     private val handler = Handler(Looper.getMainLooper())
     private val executor = Executors.newSingleThreadExecutor()
     private var running = false
@@ -60,6 +61,7 @@ class OverlayLogService : Service() {
     @SuppressLint("InflateParams", "ClickableViewAccessibility")
     override fun onCreate() {
         super.onCreate()
+        localBaseUrl = LocalHttpServer.ensureStarted(applicationContext)
         createNotificationChannel()
         startForeground(101, buildNotification())
 
@@ -122,6 +124,14 @@ class OverlayLogService : Service() {
         return START_STICKY
     }
 
+    private fun isLocalMode(): Boolean {
+        return serverUrl.isBlank() ||
+            serverUrl == "local" ||
+            serverUrl == localBaseUrl ||
+            serverUrl.contains("ais-pre-") ||
+            serverUrl.contains("ais-dev-")
+    }
+
     @SuppressLint("ClickableViewAccessibility")
     private fun attachDragListener(target: View, isBubble: Boolean) {
         var initialX = 0
@@ -164,12 +174,16 @@ class OverlayLogService : Service() {
     private fun fetchLiveLogs() {
         executor.execute {
             try {
-                val conn = (URL("$serverUrl/api/stats").openConnection() as HttpURLConnection).apply {
-                    connectTimeout = 3000
-                    readTimeout = 3000
+                val json = if (isLocalMode()) {
+                    LocalFtcEngine.getStats()
+                } else {
+                    val conn = (URL("$serverUrl/api/stats").openConnection() as HttpURLConnection).apply {
+                        connectTimeout = 3000
+                        readTimeout = 3000
+                    }
+                    JSONObject(conn.inputStream.bufferedReader().readText())
                 }
-                val body = conn.inputStream.bufferedReader().readText()
-                val json = JSONObject(body)
+
                 val online = json.optInt("total_online", 0)
                 val totalBots = json.optInt("total_accounts", 0)
                 val activeMatches = json.optInt("total_active_matches", 0)
@@ -193,7 +207,7 @@ class OverlayLogService : Service() {
                 }
             } catch (_: Exception) {
                 handler.post {
-                    hudMetrics.text = "Reconnecting to $serverUrl..."
+                    hudMetrics.text = "Reconnecting..."
                 }
             }
         }
@@ -202,12 +216,16 @@ class OverlayLogService : Service() {
     private fun triggerPauseAll() {
         executor.execute {
             try {
-                val conn = (URL("$serverUrl/api/account/pause_all").openConnection() as HttpURLConnection).apply {
-                    requestMethod = "POST"
-                    connectTimeout = 3000
-                    readTimeout = 3000
+                if (isLocalMode()) {
+                    LocalFtcEngine.pauseAllToggle()
+                } else {
+                    val conn = (URL("$serverUrl/api/account/pause_all").openConnection() as HttpURLConnection).apply {
+                        requestMethod = "POST"
+                        connectTimeout = 3000
+                        readTimeout = 3000
+                    }
+                    conn.inputStream.close()
                 }
-                conn.inputStream.close()
                 fetchLiveLogs()
             } catch (_: Exception) {
             }
