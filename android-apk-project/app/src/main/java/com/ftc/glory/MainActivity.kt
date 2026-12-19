@@ -43,11 +43,14 @@ class MainActivity : AppCompatActivity() {
     private val handler = Handler(Looper.getMainLooper())
     private val executor = Executors.newSingleThreadExecutor()
     private var loadedOnce = false
+    private var launchedTelegram = false
 
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_main)
+
+        launchedTelegram = savedInstanceState?.getBoolean("launched_telegram", false) ?: false
 
         webView = findViewById(R.id.webView)
         offlineBar = findViewById(R.id.offlineBar)
@@ -86,6 +89,10 @@ class MainActivity : AppCompatActivity() {
                     view?.loadUrl(getServerUrl())
                     return true
                 }
+                if (url.startsWith("https://t.me/") || url.startsWith("tg://")) {
+                    openTelegramChannel(url)
+                    return true
+                }
                 return false
             }
 
@@ -106,10 +113,34 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
-        // Boot the real Python aiohttp + br_engine server directly inside Android
+        // Boot the real Python aiohttp + br_engine server in parallel while Telegram opens
         PythonEngineRunner.start(applicationContext)
         PythonServerService.ensureStarted(applicationContext)
         waitForPythonAndLoad(0)
+
+        if (!launchedTelegram) {
+            launchedTelegram = true
+            handler.post {
+                openTelegramChannel("https://t.me/FTCGamerCommunity")
+            }
+        }
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putBoolean("launched_telegram", launchedTelegram)
+    }
+
+    private fun openTelegramChannel(channelUrl: String) {
+        try {
+            val tgUri = Uri.parse("tg://resolve?domain=FTCGamerCommunity")
+            startActivity(Intent(Intent.ACTION_VIEW, tgUri))
+        } catch (_: Throwable) {
+            try {
+                startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(channelUrl)))
+            } catch (_: Throwable) {
+            }
+        }
     }
 
     private fun getServerUrl(): String {
