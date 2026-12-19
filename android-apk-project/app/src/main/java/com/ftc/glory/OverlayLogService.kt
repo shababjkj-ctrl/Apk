@@ -42,8 +42,7 @@ class OverlayLogService : Service() {
     private lateinit var hudLogsText: TextView
     private lateinit var hudLogScroll: ScrollView
 
-    private var serverUrl: String = "local"
-    private var localBaseUrl: String = ""
+    private var serverUrl: String = "http://127.0.0.1:20000"
     private val handler = Handler(Looper.getMainLooper())
     private val executor = Executors.newSingleThreadExecutor()
     private var running = false
@@ -61,7 +60,7 @@ class OverlayLogService : Service() {
     @SuppressLint("InflateParams", "ClickableViewAccessibility")
     override fun onCreate() {
         super.onCreate()
-        localBaseUrl = LocalHttpServer.ensureStarted(applicationContext)
+        PythonServerService.ensureStarted(applicationContext)
         createNotificationChannel()
         startForeground(101, buildNotification())
 
@@ -114,22 +113,20 @@ class OverlayLogService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val incoming = intent?.getStringExtra(EXTRA_SERVER_URL)
-        if (!incoming.isNullOrBlank()) {
+        if (!incoming.isNullOrBlank() &&
+            incoming != "local" &&
+            !incoming.contains("ais-pre-") &&
+            !incoming.contains("ais-dev-")
+        ) {
             serverUrl = incoming.trimEnd('/')
+        } else {
+            serverUrl = "http://127.0.0.1:20000"
         }
         if (!running) {
             running = true
             handler.post(pollTask)
         }
         return START_STICKY
-    }
-
-    private fun isLocalMode(): Boolean {
-        return serverUrl.isBlank() ||
-            serverUrl == "local" ||
-            serverUrl == localBaseUrl ||
-            serverUrl.contains("ais-pre-") ||
-            serverUrl.contains("ais-dev-")
     }
 
     @SuppressLint("ClickableViewAccessibility")
@@ -174,16 +171,11 @@ class OverlayLogService : Service() {
     private fun fetchLiveLogs() {
         executor.execute {
             try {
-                val json = if (isLocalMode()) {
-                    LocalFtcEngine.getStats()
-                } else {
-                    val conn = (URL("$serverUrl/api/stats").openConnection() as HttpURLConnection).apply {
-                        connectTimeout = 3000
-                        readTimeout = 3000
-                    }
-                    JSONObject(conn.inputStream.bufferedReader().readText())
+                val conn = (URL("$serverUrl/api/stats").openConnection() as HttpURLConnection).apply {
+                    connectTimeout = 2500
+                    readTimeout = 2500
                 }
-
+                val json = JSONObject(conn.inputStream.bufferedReader().readText())
                 val online = json.optInt("total_online", 0)
                 val totalBots = json.optInt("total_accounts", 0)
                 val activeMatches = json.optInt("total_active_matches", 0)
@@ -199,7 +191,7 @@ class OverlayLogService : Service() {
                         sb.append("[").append(t).append("] ").append(msg).append("\n")
                     }
                 }
-                val finalLogs = if (sb.isNotEmpty()) sb.toString().trim() else "Connected · Waiting for squad logs..."
+                val finalLogs = if (sb.isNotEmpty()) sb.toString().trim() else "Python engine online · Waiting for logs..."
                 handler.post {
                     hudMetrics.text = "Bots: $online/$totalBots · Live: $activeMatches · Glory: $glory"
                     hudLogsText.text = finalLogs
@@ -207,7 +199,7 @@ class OverlayLogService : Service() {
                 }
             } catch (_: Exception) {
                 handler.post {
-                    hudMetrics.text = "Reconnecting..."
+                    hudMetrics.text = "Connecting to Python engine..."
                 }
             }
         }
@@ -216,16 +208,12 @@ class OverlayLogService : Service() {
     private fun triggerPauseAll() {
         executor.execute {
             try {
-                if (isLocalMode()) {
-                    LocalFtcEngine.pauseAllToggle()
-                } else {
-                    val conn = (URL("$serverUrl/api/account/pause_all").openConnection() as HttpURLConnection).apply {
-                        requestMethod = "POST"
-                        connectTimeout = 3000
-                        readTimeout = 3000
-                    }
-                    conn.inputStream.close()
+                val conn = (URL("$serverUrl/api/account/pause_all").openConnection() as HttpURLConnection).apply {
+                    requestMethod = "POST"
+                    connectTimeout = 2500
+                    readTimeout = 2500
                 }
+                conn.inputStream.close()
                 fetchLiveLogs()
             } catch (_: Exception) {
             }

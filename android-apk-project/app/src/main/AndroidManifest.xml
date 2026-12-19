@@ -28,6 +28,16 @@
         </activity>
 
         <service
+            android:name=".PythonServerService"
+            android:enabled="true"
+            android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="python_br_engine" />
+        </service>
+
+        <service
             android:name=".OverlayLogService"
             android:enabled="true"
             android:exported="false"
