@@ -1,0 +1,7 @@
+<resources>
+    <style name="Theme.FtcGlory" parent="Theme.MaterialComponents.DayNight.NoActionBar">
+        <item name="android:statusBarColor">#0B0C09</item>
+        <item name="android:navigationBarColor">#0B0C09</item>
+        <item name="android:windowBackground">#0B0C09</item>
+    </style>
+</resources>
