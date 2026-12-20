@@ -1,0 +1,4 @@
+-keep class com.nettrace.vpncapture.model.** { *; }
+-keep class com.nettrace.vpncapture.shizuku.** { *; }
+-keep class rikka.shizuku.** { *; }
+-dontwarn org.bouncycastle.**

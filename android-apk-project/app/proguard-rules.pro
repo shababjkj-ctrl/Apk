@@ -1,1 +1,0 @@
--keepclassmembers class com.ftc.glory.MainActivity$FtcAndroidBridge { *; }
