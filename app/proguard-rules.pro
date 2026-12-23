@@ -1,0 +1,2 @@
+-keep class com.ftcgamer.jxebot.** { *; }
+-keep class com.arthenica.ffmpegkit.** { *; }

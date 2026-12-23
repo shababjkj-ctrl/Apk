@@ -1,0 +1,15 @@
+=============================================================
+FTC music bot — Free Fire OB56 Standalone APK Project
+Channel: https://t.me/FTCGamerCommunity
+=============================================================
+
+১) GitHub দিয়ে ফোনেই .APK বানানো:
+   - GitHub.com-এ এই ফাইলগুলো আপলোড করুন।
+   - Actions ট্যাবে গিয়ে "Build FTC music bot APK" -> "Run workflow" চাপুন।
+   - ~৩ মিনিট পর Artifacts থেকে "FTC-music-bot-APK" ডাউনলোড করে ইনস্টল করুন!
+
+২) বৈশিষ্ট্য:
+   - Telegram বট ছাড়াই সরাসরি APK থেকেই সব কাজ করে (মিউজিক সার্চ, প্লে, ইমোট, চ্যাট, টিম)!
+   - UID/Password ছাড়াই Auto-Guest অটোমেটিক তৈরি হয়ে লগইন হয় এবং উপরে TEAM CODE দেখায়!
+   - APK এর ভেতরে ও বাইরে নাম: FTC music bot
+   - APK অন করলেই https://t.me/FTCGamerCommunity চ্যানেলে নিয়ে যাবে।

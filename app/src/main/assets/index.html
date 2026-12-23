@@ -1,0 +1,793 @@
+<!DOCTYPE html>
+<html lang="bn">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>FTC music bot</title>
+  <style>
+    :root {
+      --bg: #090b0f;
+      --card: #12151c;
+      --card-2: #181c26;
+      --border: #232938;
+      --text: #f3f4f6;
+      --muted: #9ca3af;
+      --accent: #10b981;
+      --accent-dark: #059669;
+      --danger: #ef4444;
+      --sky: #38bdf8;
+    }
+    * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+    body {
+      margin: 0;
+      padding: 0 0 82px 0;
+      background: var(--bg);
+      color: var(--text);
+      font-family: system-ui, -apple-system, 'Segoe UI', sans-serif;
+      font-size: 14px;
+      line-height: 1.45;
+    }
+    .topbar {
+      position: sticky;
+      top: 0;
+      z-index: 25;
+      background: rgba(9, 11, 15, 0.94);
+      backdrop-filter: blur(10px);
+      border-bottom: 1px solid var(--border);
+      padding: 12px 16px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+    }
+    .brand {
+      font-weight: 800;
+      font-size: 16px;
+      color: #fff;
+      letter-spacing: -0.01em;
+    }
+    .channel-btn {
+      background: #161b24;
+      color: var(--accent);
+      border: 1px solid #263144;
+      border-radius: 10px;
+      padding: 8px 12px;
+      font-size: 12px;
+      font-weight: 700;
+      cursor: pointer;
+      white-space: nowrap;
+    }
+    .wrap { max-width: 680px; margin: 0 auto; padding: 12px 14px; }
+    .team-hero {
+      background: linear-gradient(145deg, #111824 0%, #0d141c 100%);
+      border: 1px solid #243247;
+      border-radius: 18px;
+      padding: 14px 16px;
+      margin-bottom: 12px;
+    }
+    .hero-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      margin-bottom: 8px;
+    }
+    .status-txt {
+      font-size: 12px;
+      font-weight: 700;
+      color: var(--muted);
+    }
+    .status-txt.online { color: var(--accent); }
+    .team-box {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      background: #07090d;
+      border: 1px solid #202a3b;
+      border-radius: 14px;
+      padding: 12px 14px;
+    }
+    .team-label { font-size: 11px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.05em; }
+    .team-code {
+      font-family: monospace;
+      font-size: 28px;
+      font-weight: 800;
+      color: #fff;
+      letter-spacing: 2px;
+      line-height: 1.1;
+      margin-top: 2px;
+    }
+    .copy-btn {
+      background: #17202e;
+      color: #e5e7eb;
+      border: 1px solid #2b384e;
+      border-radius: 10px;
+      min-height: 40px;
+      padding: 0 14px;
+      font-size: 12px;
+      font-weight: 700;
+      cursor: pointer;
+    }
+    .meta-row {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 8px;
+      margin-top: 10px;
+    }
+    .meta-chip {
+      background: #0b0e14;
+      border: 1px solid #1e2533;
+      border-radius: 10px;
+      padding: 8px 10px;
+    }
+    .meta-k { font-size: 10.5px; color: var(--muted); }
+    .meta-v {
+      font-family: monospace;
+      font-size: 12px;
+      font-weight: 700;
+      color: #e5e7eb;
+      margin-top: 2px;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      padding: 14px;
+      margin-bottom: 12px;
+    }
+    .card h2 {
+      margin: 0 0 4px;
+      font-size: 15px;
+      font-weight: 700;
+      color: #fff;
+    }
+    .hint { font-size: 12px; color: var(--muted); margin: 0 0 10px; }
+    .field { margin-bottom: 10px; }
+    .field:last-child { margin-bottom: 0; }
+    label {
+      display: block;
+      font-size: 12.5px;
+      font-weight: 600;
+      color: #e5e7eb;
+      margin-bottom: 5px;
+    }
+    input, select {
+      width: 100%;
+      min-height: 44px;
+      background: var(--bg);
+      color: #fff;
+      border: 1px solid var(--border);
+      border-radius: 11px;
+      padding: 8px 12px;
+      font-size: 13.5px;
+      outline: none;
+    }
+    input:focus, select:focus { border-color: var(--accent); }
+    .btn {
+      width: 100%;
+      min-height: 46px;
+      border: none;
+      border-radius: 12px;
+      font-weight: 700;
+      font-size: 13.5px;
+      cursor: pointer;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      padding: 0 12px;
+    }
+    .btn-sm { min-height: 40px; font-size: 12.5px; }
+    .btn-primary { background: var(--accent); color: #042f2e; }
+    .btn-secondary { background: var(--card-2); color: #e5e7eb; border: 1px solid var(--border); }
+    .btn-danger { background: var(--danger); color: #fff; }
+    .btn:disabled { opacity: 0.6; }
+    .row-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+    .row-3 { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 8px; }
+    .inline-input { display: flex; gap: 8px; align-items: stretch; }
+    .inline-input input { flex: 1; }
+    .inline-input .btn { width: auto; min-width: 92px; }
+    .song-item {
+      background: var(--card-2);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 10px 12px;
+      margin-top: 8px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+    }
+    .song-title { font-size: 12.5px; font-weight: 600; color: #fff; }
+    .song-dur { font-size: 11px; color: var(--muted); font-family: monospace; margin-top: 2px; }
+    .play-pill {
+      background: var(--accent);
+      color: #042f2e;
+      border: none;
+      border-radius: 9px;
+      min-height: 36px;
+      padding: 0 12px;
+      font-weight: 800;
+      font-size: 12px;
+      cursor: pointer;
+      white-space: nowrap;
+    }
+    .logs {
+      background: #05070a;
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 10px;
+      height: 185px;
+      overflow-y: auto;
+      font-family: monospace;
+      font-size: 11px;
+      color: #d1d5db;
+      white-space: pre-wrap;
+      word-break: break-word;
+    }
+    .notice {
+      margin-top: 8px;
+      padding: 9px 11px;
+      border-radius: 10px;
+      background: #0f1b17;
+      border: 1px solid #1e4b3a;
+      color: #a7f3d0;
+      font-size: 12px;
+    }
+    .err-box {
+      margin-top: 8px;
+      padding: 9px 11px;
+      border-radius: 10px;
+      background: #2a1215;
+      border: 1px solid #7f1d1d;
+      color: #fecaca;
+      font-size: 12px;
+    }
+    .bottom-nav {
+      position: fixed;
+      bottom: 0; left: 0; right: 0;
+      z-index: 30;
+      background: rgba(12, 14, 19, 0.96);
+      backdrop-filter: blur(10px);
+      border-top: 1px solid var(--border);
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      height: 64px;
+    }
+    .nav-btn {
+      background: transparent;
+      border: none;
+      color: var(--muted);
+      font-size: 11.5px;
+      font-weight: 600;
+      cursor: pointer;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 2px;
+    }
+    .nav-btn.active { color: var(--accent); }
+    .hidden { display: none; }
+    .acc-item {
+      background: var(--card-2);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 12px;
+      margin-top: 10px;
+    }
+    .mono { font-family: monospace; }
+  </style>
+</head>
+<body>
+  <div class="topbar">
+    <div class="brand">FTC music bot</div>
+    <button class="channel-btn" onclick="openCommunity()">FTCGamerCommunity</button>
+  </div>
+
+  <div class="wrap">
+    <!-- ALWAYS-VISIBLE TEAM CODE + AUTO GUEST HERO -->
+    <div class="team-hero">
+      <div class="hero-top">
+        <span id="st-status" class="status-txt">অপেক্ষায় (Stopped)</span>
+        <span id="st-nowplaying" style="font-size:11.5px;color:#93c5fd;max-width:58%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">Music: Idle</span>
+      </div>
+
+      <div class="team-box">
+        <div>
+          <div class="team-label">TEAM CODE</div>
+          <div id="st-team" class="team-code">---</div>
+        </div>
+        <button type="button" id="copyTeamBtn" class="copy-btn" onclick="copyTeamCode()">কপি</button>
+      </div>
+
+      <div class="meta-row">
+        <div class="meta-chip">
+          <div class="meta-k">Auto-Guest UID</div>
+          <div id="st-uid" class="meta-v">Auto</div>
+        </div>
+        <div class="meta-chip">
+          <div class="meta-k">Voice / Members</div>
+          <div id="st-voice" class="meta-v">OFF · 0</div>
+        </div>
+      </div>
+    </div>
+
+    <!-- TAB 1: BOT & SQUAD -->
+    <div id="tab-home">
+      <div class="card">
+        <h2>১. অটো-গেস্ট লগইন ও টিম কন্ট্রোল</h2>
+        <p class="hint">কোনো UID, Password বা Telegram বট লাগবে না! সার্ভার সিলেক্ট করে চালু চাপলেই অটো Guest আইডি বানিয়ে টিম তৈরি করবে।</p>
+
+        <div class="row-2" style="margin-bottom: 10px;">
+          <div>
+            <label for="region">Free Fire সার্ভার</label>
+            <select id="region">
+              <option value="BD">BD</option><option value="IND">IND</option><option value="SG">SG</option><option value="ID">ID</option><option value="PK">PK</option><option value="VN">VN</option><option value="TH">TH</option><option value="TW">TW</option><option value="BR">BR</option><option value="ME">ME</option><option value="US">US</option><option value="SAC">SAC</option><option value="EUROPE">EUROPE</option><option value="RU">RU</option>
+            </select>
+          </div>
+          <div>
+            <label for="squadSize">স্কোয়াড মোড</label>
+            <select id="squadSize">
+              <option value="3">Squad (4 জন)</option>
+              <option value="2">Duo (2 জন)</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="row-2" style="margin-bottom: 8px;">
+          <button type="button" id="startBtn" class="btn btn-primary" onclick="startBot()">বট চালু করুন</button>
+          <button type="button" id="stopBtn" class="btn btn-danger" onclick="stopBot()">বন্ধ করুন</button>
+        </div>
+
+        <div class="row-3" style="margin-bottom: 10px;">
+          <button type="button" class="btn btn-secondary btn-sm" onclick="createSquad()">নতুন টিম</button>
+          <button type="button" class="btn btn-secondary btn-sm" onclick="openMic()">মাইক ON</button>
+          <button type="button" class="btn btn-secondary btn-sm" onclick="switchNewGuest()">নতুন Guest</button>
+        </div>
+
+        <div class="inline-input">
+          <input id="joinCodeInput" type="text" inputmode="numeric" placeholder="বন্ধুর Team Code দিয়ে Join করুন" />
+          <button type="button" class="btn btn-secondary btn-sm" onclick="joinSquad()">Join</button>
+        </div>
+
+        <div id="homeActionMsg" class="hidden"></div>
+      </div>
+
+      <div class="card">
+        <h2>২. ইমোট, টিম চ্যাট ও ভয়েস</h2>
+        <div class="inline-input" style="margin-bottom: 8px;">
+          <input id="chatInput" type="text" placeholder="স্কোয়াড চ্যাটে মেসেজ লিখুন..." />
+          <button type="button" class="btn btn-primary btn-sm" onclick="sendChat()">পাঠান</button>
+        </div>
+        <div class="inline-input" style="margin-bottom: 8px;">
+          <input id="emoteInput" type="text" inputmode="numeric" value="909000001" placeholder="Emote ID (যেমন 909000001)" />
+          <button type="button" class="btn btn-secondary btn-sm" onclick="sendEmote()">ইমোট</button>
+        </div>
+        <div class="inline-input">
+          <input id="ttsInput" type="text" placeholder="TTS টেক্সট লিখুন (বট মুখে বলবে)..." />
+          <button type="button" class="btn btn-secondary btn-sm" onclick="speakTts()">বলুন</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- TAB 2: DIRECT MUSIC PLAYER -->
+    <div id="tab-music" class="hidden">
+      <div class="card">
+        <h2>মিউজিক সার্চ ও প্লে (APK থেকেই)</h2>
+        <p class="hint">Telegram ছাড়াই এখান থেকে যেকোনো গান খুঁজে সরাসরি স্কোয়াড ভয়েসে বাজান।</p>
+
+        <div class="inline-input" style="margin-bottom: 10px;">
+          <input id="songQuery" type="text" placeholder="গানের নাম লিখুন (যেমন: NEFFEX Diamonds)" />
+          <button type="button" id="searchBtn" class="btn btn-primary btn-sm" onclick="searchSongs()">খুঁজুন</button>
+        </div>
+
+        <div class="row-2" style="margin-bottom: 8px;">
+          <button type="button" class="btn btn-secondary btn-sm" onclick="playDefault()">ডিফল্ট MP3 চালান</button>
+          <button type="button" class="btn btn-danger btn-sm" onclick="stopAudio()">⏹ গান বন্ধ করুন</button>
+        </div>
+
+        <div class="row-2">
+          <button type="button" class="btn btn-secondary btn-sm" onclick="pickAudio()">ফোন থেকে MP3 নিন</button>
+          <button type="button" class="btn btn-secondary btn-sm" onclick="pickCookies()">cookies.txt দিন</button>
+        </div>
+
+        <div id="musicMsg" class="hidden"></div>
+        <div id="searchResults"></div>
+      </div>
+    </div>
+
+    <!-- TAB 3: GUEST MAKER -->
+    <div id="tab-guest" class="hidden">
+      <div class="card">
+        <h2>Free Fire Guest অ্যাকাউন্ট জেনারেটর</h2>
+        <p class="hint">বট তো অটোমেটিক Guest বানায়-ই, চাইলে এখান থেকেও আলাদা Guest UID ও Password বানিয়ে সেভ করতে পারেন।</p>
+
+        <div class="row-2">
+          <div class="field">
+            <label for="genRegion">সার্ভার (Region)</label>
+            <select id="genRegion">
+              <option value="BD">BD</option><option value="IND">IND</option><option value="SG">SG</option><option value="ID">ID</option><option value="PK">PK</option><option value="VN">VN</option><option value="TH">TH</option><option value="TW">TW</option><option value="BR">BR</option><option value="ME">ME</option><option value="US">US</option><option value="SAC">SAC</option><option value="EUROPE">EUROPE</option><option value="RU">RU</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="genCount">কয়টি বানাবেন</label>
+            <select id="genCount">
+              <option value="1">1 Account</option>
+              <option value="2">2 Accounts</option>
+              <option value="3">3 Accounts</option>
+              <option value="5">5 Accounts</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="field">
+          <label for="genNick">পছন্দের নাম (ঐচ্ছিক)</label>
+          <input id="genNick" type="text" placeholder="খালি রাখলে অটো নাম" />
+        </div>
+
+        <button type="button" id="genBtn" class="btn btn-primary" onclick="generateGuests()">নতুন Guest অ্যাকাউন্ট তৈরি করুন</button>
+        <div id="guestResults"></div>
+      </div>
+    </div>
+
+    <!-- TAB 4: LOGS & SETTINGS -->
+    <div id="tab-logs" class="hidden">
+      <div class="card">
+        <h2>লাইভ স্ট্যাটাস ও লগ</h2>
+        <div id="logBox" class="logs">FTC music bot প্রস্তুত... "বট চালু করুন" চাপুন।</div>
+      </div>
+
+      <div class="card">
+        <h2>ঐচ্ছিক: নিজস্ব UID / Telegram রিমোট</h2>
+        <p class="hint">সাধারণত খালি রাখুন — অটোমেটিক Guest বানিয়ে চলবে। চাইলে নির্দিষ্ট UID বা Telegram Token বসাতে পারেন।</p>
+        <div class="row-2" style="margin-bottom: 8px;">
+          <input id="customUid" type="text" placeholder="Custom UID (ঐচ্ছিক)" />
+          <input id="customPw" type="password" placeholder="Password (ঐচ্ছিক)" />
+        </div>
+        <div class="row-2" style="margin-bottom: 8px;">
+          <input id="botToken" type="text" placeholder="Telegram Token (ঐচ্ছিক)" />
+          <input id="adminId" type="text" inputmode="numeric" placeholder="Admin ID (ঐচ্ছিক)" />
+        </div>
+        <button type="button" class="btn btn-secondary btn-sm" onclick="saveOptionalConfig()">সেটিংস সেভ করুন</button>
+        <div style="margin-top: 10px;">
+          <button type="button" class="btn btn-primary btn-sm" onclick="openCommunity()">Open https://t.me/FTCGamerCommunity</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="bottom-nav">
+    <button id="nav-home" class="nav-btn active" onclick="switchTab('home')">🎮 টিম ও বট</button>
+    <button id="nav-music" class="nav-btn" onclick="switchTab('music')">🎵 মিউজিক</button>
+    <button id="nav-guest" class="nav-btn" onclick="switchTab('guest')">🎲 গেস্ট</button>
+    <button id="nav-logs" class="nav-btn" onclick="switchTab('logs')">📜 লগ</button>
+  </div>
+
+  <script>
+    var DEFAULT_CFG = {"botToken":"","adminId":"","region":"TW","autoGuest":true,"uid":"","password":"","groqKey":"","autoAcceptInvites":true};
+
+    function init() {
+      var cfg = DEFAULT_CFG;
+      try {
+        if (window.JxeBridge && window.JxeBridge.getConfigJson) {
+          var raw = window.JxeBridge.getConfigJson();
+          if (raw) cfg = Object.assign({}, DEFAULT_CFG, JSON.parse(raw));
+        }
+      } catch (e) {}
+      document.getElementById('region').value = cfg.region || 'BD';
+      document.getElementById('genRegion').value = cfg.region || 'BD';
+      document.getElementById('customUid').value = cfg.uid || '';
+      document.getElementById('customPw').value = cfg.password || '';
+      document.getElementById('botToken').value = cfg.botToken || '';
+      document.getElementById('adminId').value = cfg.adminId || '';
+      setInterval(pollState, 1100);
+    }
+
+    function readConfig() {
+      var uidVal = document.getElementById('customUid').value.trim();
+      var pwVal = document.getElementById('customPw').value.trim();
+      return {
+        region: document.getElementById('region').value,
+        squadMode: parseInt(document.getElementById('squadSize').value, 10) || 3,
+        autoGuest: !(uidVal && pwVal),
+        uid: uidVal,
+        password: pwVal,
+        botToken: document.getElementById('botToken').value.trim(),
+        adminId: document.getElementById('adminId').value.trim(),
+        autoAcceptInvites: true
+      };
+    }
+
+    function showBox(id, msg, isErr) {
+      var el = document.getElementById(id);
+      if (!msg) { el.className = 'hidden'; el.textContent = ''; return; }
+      el.className = isErr ? 'err-box' : 'notice';
+      el.textContent = msg;
+    }
+
+    function saveOptionalConfig() {
+      var cfg = readConfig();
+      if (window.JxeBridge) {
+        window.JxeBridge.saveConfigJson(JSON.stringify(cfg));
+      }
+      showBox('homeActionMsg', 'সেটিংস সেভ হয়েছে!', false);
+    }
+
+    function startBot() {
+      var cfg = readConfig();
+      showBox('homeActionMsg', 'Auto-Guest তৈরি ও গেমে লগইন শুরু হচ্ছে...', false);
+      if (window.JxeBridge) {
+        window.JxeBridge.saveConfigJson(JSON.stringify(cfg));
+        window.JxeBridge.startBot(JSON.stringify(cfg));
+      }
+    }
+
+    function stopBot() {
+      if (window.JxeBridge) window.JxeBridge.stopBot();
+      showBox('homeActionMsg', 'বট বন্ধ করা হচ্ছে...', false);
+    }
+
+    function createSquad() {
+      showBox('homeActionMsg', 'নতুন টিম কোড তৈরি হচ্ছে...', false);
+      if (window.JxeBridge) window.JxeBridge.createSquad();
+    }
+
+    function joinSquad() {
+      var code = document.getElementById('joinCodeInput').value.trim();
+      if (!code) { showBox('homeActionMsg', 'আগে Team Code লিখুন।', true); return; }
+      showBox('homeActionMsg', 'টিম কোড ' + code + '-এ জয়েন করা হচ্ছে...', false);
+      if (window.JxeBridge) window.JxeBridge.joinSquad(code);
+    }
+
+    function openMic() {
+      if (window.JxeBridge) window.JxeBridge.openMic();
+      showBox('homeActionMsg', 'ভয়েস মাইক কানেক্ট হচ্ছে...', false);
+    }
+
+    function switchNewGuest() {
+      var reg = document.getElementById('region').value;
+      showBox('homeActionMsg', reg + ' সার্ভারে নতুন Guest তৈরি করে লগইন করা হচ্ছে...', false);
+      if (window.JxeBridge) window.JxeBridge.switchNewGuest(reg);
+    }
+
+    function sendChat() {
+      var txt = document.getElementById('chatInput').value.trim();
+      if (!txt) return;
+      document.getElementById('chatInput').value = '';
+      if (window.JxeBridge) window.JxeBridge.sendTeamChat(txt);
+    }
+
+    function sendEmote() {
+      var eid = document.getElementById('emoteInput').value.trim();
+      if (!eid) return;
+      if (window.JxeBridge) window.JxeBridge.sendEmote(eid);
+    }
+
+    function speakTts() {
+      var txt = document.getElementById('ttsInput').value.trim();
+      if (!txt) return;
+      if (window.JxeBridge) window.JxeBridge.speakTts(txt);
+    }
+
+    function searchSongs() {
+      var q = document.getElementById('songQuery').value.trim();
+      if (!q) { showBox('musicMsg', 'আগে গানের নাম লিখুন।', true); return; }
+      var btn = document.getElementById('searchBtn');
+      btn.disabled = true;
+      btn.textContent = '...';
+      showBox('musicMsg', 'গান খোঁজা হচ্ছে: ' + q, false);
+      if (window.JxeBridge) window.JxeBridge.searchSongs(q);
+    }
+
+    function playDefault() {
+      showBox('musicMsg', 'ডিফল্ট অডিও চালানো হচ্ছে...', false);
+      if (window.JxeBridge) window.JxeBridge.playDefaultAudio();
+    }
+
+    function stopAudio() {
+      if (window.JxeBridge) window.JxeBridge.stopAudio();
+      showBox('musicMsg', 'মিউজিক থামানো হয়েছে।', false);
+    }
+
+    function pickCookies() {
+      if (window.JxeBridge) window.JxeBridge.pickCookiesFile();
+    }
+
+    function pickAudio() {
+      if (window.JxeBridge) window.JxeBridge.pickAudioFile();
+    }
+
+    function openCommunity() {
+      if (window.JxeBridge) window.JxeBridge.openExternalUrl('https://t.me/FTCGamerCommunity');
+      else window.open('https://t.me/FTCGamerCommunity', '_blank');
+    }
+
+    function copyTeamCode() {
+      var code = document.getElementById('st-team').textContent.trim();
+      if (!code || code === '-' || code === '---') return;
+      if (window.JxeBridge && window.JxeBridge.copyText) {
+        window.JxeBridge.copyText('Team Code', code);
+      }
+      var btn = document.getElementById('copyTeamBtn');
+      btn.textContent = 'কপি হয়েছে';
+      setTimeout(function() { btn.textContent = 'কপি'; }, 1500);
+    }
+
+    window.onActionResult = function(jsonStr) {
+      try {
+        var r = JSON.parse(jsonStr);
+        if (r.target === 'music') {
+          showBox('musicMsg', r.message || '', !r.ok);
+        } else {
+          showBox('homeActionMsg', r.message || '', !r.ok);
+        }
+      } catch (e) {}
+    };
+
+    window.onSongsFound = function(jsonStr) {
+      var btn = document.getElementById('searchBtn');
+      btn.disabled = false;
+      btn.textContent = 'খুঁজুন';
+      var out = document.getElementById('searchResults');
+      out.innerHTML = '';
+      try {
+        var res = JSON.parse(jsonStr);
+        if (res.error) {
+          showBox('musicMsg', res.error, true);
+          return;
+        }
+        var list = res.results || [];
+        if (!list.length) {
+          showBox('musicMsg', 'কোনো গান পাওয়া যায়নি। অন্য নামে চেষ্টা করুন।', true);
+          return;
+        }
+        showBox('musicMsg', list.length + 'টি গান পাওয়া গেছে — Play চাপুন:', false);
+        list.forEach(function(item) {
+          var row = document.createElement('div');
+          row.className = 'song-item';
+          var info = document.createElement('div');
+          info.style.minWidth = '0';
+          var t = document.createElement('div');
+          t.className = 'song-title';
+          t.textContent = String(item.title || 'Track');
+          var d = document.createElement('div');
+          d.className = 'song-dur';
+          d.textContent = 'সময়: ' + String(item.duration || '?');
+          info.appendChild(t);
+          info.appendChild(d);
+
+          var pbtn = document.createElement('button');
+          pbtn.className = 'play-pill';
+          pbtn.textContent = '▶ Play';
+          pbtn.onclick = function() {
+            showBox('musicMsg', 'লোড ও প্লে হচ্ছে: ' + String(item.title || ''), false);
+            if (window.JxeBridge) {
+              window.JxeBridge.playSongUrl(String(item.url || ''), String(item.title || 'Track'));
+            }
+          };
+          row.appendChild(info);
+          row.appendChild(pbtn);
+          out.appendChild(row);
+        });
+      } catch (e) {
+        showBox('musicMsg', String(e), true);
+      }
+    };
+
+    function pollState() {
+      if (!window.JxeBridge || !window.JxeBridge.getBotStateJson) return;
+      try {
+        var st = JSON.parse(window.JxeBridge.getBotStateJson());
+        var statusEl = document.getElementById('st-status');
+        if (st.online) {
+          statusEl.textContent = 'অনলাইন (' + (st.region || 'BD') + ')';
+          statusEl.className = 'status-txt online';
+        } else if (st.running) {
+          statusEl.textContent = 'কানেক্ট হচ্ছে...';
+          statusEl.className = 'status-txt';
+        } else {
+          statusEl.textContent = 'অপেক্ষায় (Stopped)';
+          statusEl.className = 'status-txt';
+        }
+        document.getElementById('st-team').textContent = (st.teamCode && st.teamCode !== '-') ? st.teamCode : '---';
+        document.getElementById('st-uid').textContent = st.uid ? (st.uid + (st.nickname ? ' · ' + st.nickname : '')) : 'Auto-Guest';
+        document.getElementById('st-voice').textContent = (st.voiceState || 'OFF') + ' · ' + (st.membersCount || 0) + ' জন';
+        document.getElementById('st-nowplaying').textContent = st.nowPlaying ? ('🎵 ' + st.nowPlaying) : 'Music: Idle';
+
+        if (st.logs) {
+          var box = document.getElementById('logBox');
+          var atBottom = (box.scrollHeight - box.scrollTop - box.clientHeight) < 40;
+          box.textContent = st.logs;
+          if (atBottom) box.scrollTop = box.scrollHeight;
+        }
+      } catch (e) {}
+    }
+
+    function generateGuests() {
+      var reg = document.getElementById('genRegion').value;
+      var cnt = parseInt(document.getElementById('genCount').value, 10) || 1;
+      var nick = document.getElementById('genNick').value.trim();
+      var btn = document.getElementById('genBtn');
+      btn.disabled = true;
+      btn.textContent = 'তৈরি হচ্ছে...';
+      if (window.JxeBridge && window.JxeBridge.createGuestAccounts) {
+        window.JxeBridge.createGuestAccounts(reg, cnt, nick);
+      }
+    }
+
+    window.onGuestsCreated = function(jsonStr) {
+      var btn = document.getElementById('genBtn');
+      btn.disabled = false;
+      btn.textContent = 'নতুন Guest অ্যাকাউন্ট তৈরি করুন';
+      var out = document.getElementById('guestResults');
+      out.innerHTML = '';
+      try {
+        var res = JSON.parse(jsonStr);
+        if (res.error) {
+          var errBox = document.createElement('div');
+          errBox.className = 'acc-item';
+          errBox.style.color = '#fca5a5';
+          errBox.textContent = String(res.error);
+          out.appendChild(errBox);
+          return;
+        }
+        (res.accounts || []).forEach(function(a) {
+          var card = document.createElement('div');
+          card.className = 'acc-item';
+          var head = document.createElement('div');
+          var strong = document.createElement('strong');
+          strong.textContent = String(a.nickname || 'Guest');
+          head.appendChild(strong);
+          head.appendChild(document.createTextNode(' · ' + String(a.region || 'BD')));
+          var uidDiv = document.createElement('div');
+          uidDiv.className = 'mono';
+          uidDiv.style.cssText = 'font-size:12px;margin-top:4px;';
+          uidDiv.textContent = 'UID: ' + String(a.uid || '');
+          var pwDiv = document.createElement('div');
+          pwDiv.className = 'mono';
+          pwDiv.style.cssText = 'font-size:11px;color:#9ca3af;word-break:break-all;';
+          pwDiv.textContent = 'PASS: ' + String(a.password || '');
+          var actions = document.createElement('div');
+          actions.style.cssText = 'margin-top:8px;display:flex;gap:8px;';
+          var useBtn = document.createElement('button');
+          useBtn.className = 'btn btn-secondary btn-sm';
+          useBtn.textContent = 'এই আইডি দিয়ে লগইন';
+          useBtn.onclick = function() {
+            document.getElementById('customUid').value = String(a.uid || '');
+            document.getElementById('customPw').value = String(a.password || '');
+            document.getElementById('region').value = String(a.region || 'BD');
+            saveOptionalConfig();
+            startBot();
+            switchTab('home');
+          };
+          actions.appendChild(useBtn);
+          card.appendChild(head);
+          card.appendChild(uidDiv);
+          card.appendChild(pwDiv);
+          card.appendChild(actions);
+          out.appendChild(card);
+        });
+      } catch (e) {
+        var failBox = document.createElement('div');
+        failBox.className = 'acc-item';
+        failBox.textContent = String(e);
+        out.appendChild(failBox);
+      }
+    };
+
+    function switchTab(name) {
+      ['home', 'music', 'guest', 'logs'].forEach(function(t) {
+        document.getElementById('tab-' + t).classList.toggle('hidden', t !== name);
+        document.getElementById('nav-' + t).classList.toggle('active', t === name);
+      });
+    }
+
+    init();
+  </script>
+</body>
+</html>
