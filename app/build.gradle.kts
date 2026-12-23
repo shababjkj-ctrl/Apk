@@ -23,6 +23,10 @@ android {
     chaquopy {
         defaultConfig {
             version = "3.11"
+            val pyBin = System.getenv("CHAQUOPY_PYTHON")
+            if (!pyBin.isNullOrBlank()) {
+                buildPython(pyBin)
+            }
             pip {
                 install("requests")
                 install("pycryptodome")
