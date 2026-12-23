@@ -10,6 +10,7 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.provider.OpenableColumns
 import android.webkit.JavascriptInterface
 import android.webkit.WebChromeClient
 import android.webkit.WebView
@@ -26,12 +27,11 @@ import kotlin.concurrent.thread
 class MainActivity : AppCompatActivity() {
 
     private lateinit var webView: WebView
-    private var pickTarget: String = "cookies"
 
-    private val filePickerLauncher =
+    private val audioPickerLauncher =
         registerForActivityResult(ActivityResultContracts.GetContent()) { uri: Uri? ->
             if (uri != null) {
-                copyPickedFile(uri, pickTarget)
+                replaceDefaultAudio(uri)
             }
         }
 
@@ -56,7 +56,7 @@ class MainActivity : AppCompatActivity() {
         webView.addJavascriptInterface(JxeBridge(), "JxeBridge")
         webView.loadUrl("file:///android_asset/index.html")
 
-        // Open official Telegram channel automatically whenever the APK is opened fresh
+        // Open official Telegram channel automatically whenever APK opens fresh
         if (savedInstanceState == null) {
             try {
                 startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://t.me/FTCGamerCommunity")))
@@ -71,25 +71,54 @@ class MainActivity : AppCompatActivity() {
         return Python.getInstance()
     }
 
-    private fun copyPickedFile(uri: Uri, kind: String) {
-        val destName = if (kind == "cookies") "cookies.txt" else "s1.mp3"
-        val destFile = File(filesDir, destName)
+    private fun getDisplayName(uri: Uri): String {
         try {
-            contentResolver.openInputStream(uri)?.use { input ->
-                destFile.outputStream().use { output ->
-                    input.copyTo(output)
+            contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                    if (idx >= 0) {
+                        val name = cursor.getString(idx)
+                        if (!name.isNullOrBlank()) return name
+                    }
                 }
             }
-            ensurePython().getModule("android_runner")
-                .callAttr("append_log", "[ANDROID] Saved $destName (${destFile.length()} bytes)")
-            val msg = JSONObject()
-                .put("ok", true)
-                .put("target", "music")
-                .put("message", "$destName সেভ হয়েছে!")
-                .toString()
-            emitJsCallback("onActionResult", msg)
-        } catch (t: Throwable) {
-            android.util.Log.e("FtcMusicBot", "File copy failed", t)
+        } catch (_: Throwable) {}
+        return "default_song.mp3"
+    }
+
+    private fun replaceDefaultAudio(uri: Uri) {
+        thread(isDaemon = true) {
+            try {
+                val displayName = getDisplayName(uri)
+                val rawExt = displayName.substringAfterLast('.', "mp3").lowercase().replace(Regex("[^a-z0-9]"), "")
+                val ext = if (rawExt in listOf("mp3", "m4a", "aac", "ogg", "wav", "flac", "opus")) rawExt else "mp3"
+
+                // Auto-delete all previous default song files so storage never fills up
+                filesDir.listFiles()?.forEach { f ->
+                    if (f.isFile && (f.name.startsWith("default_song") || f.name.startsWith("s1."))) {
+                        f.delete()
+                    }
+                }
+
+                val destFile = File(filesDir, "default_song.$ext")
+                contentResolver.openInputStream(uri)?.use { input ->
+                    destFile.outputStream().use { output ->
+                        input.copyTo(output)
+                    }
+                }
+                File(filesDir, "default_song_name.txt").writeText(displayName)
+
+                val resJson = ensurePython().getModule("android_runner")
+                    .callAttr("set_default_song", destFile.absolutePath, displayName)
+                    .toString()
+                emitJsCallback("onSongUpdated", resJson)
+            } catch (t: Throwable) {
+                val errJson = JSONObject()
+                    .put("ok", false)
+                    .put("message", t.message ?: "Failed to save song")
+                    .toString()
+                emitJsCallback("onSongUpdated", errJson)
+            }
         }
     }
 
@@ -180,33 +209,7 @@ class MainActivity : AppCompatActivity() {
         fun switchNewGuest(region: String) = runPyAction("home", "switch_new_guest_json", filesDir.absolutePath, region)
 
         @JavascriptInterface
-        fun sendTeamChat(msg: String) = runPyAction("home", "send_chat_json", msg)
-
-        @JavascriptInterface
-        fun sendEmote(emoteId: String) = runPyAction("home", "send_emote_json", emoteId)
-
-        @JavascriptInterface
-        fun speakTts(text: String) = runPyAction("music", "speak_tts_json", text)
-
-        @JavascriptInterface
-        fun searchSongs(query: String) {
-            thread(isDaemon = true) {
-                val resJson = try {
-                    ensurePython().getModule("android_runner")
-                        .callAttr("search_songs_json", query)
-                        .toString()
-                } catch (t: Throwable) {
-                    JSONObject().put("error", t.message ?: "Search failed").toString()
-                }
-                emitJsCallback("onSongsFound", resJson)
-            }
-        }
-
-        @JavascriptInterface
-        fun playSongUrl(url: String, title: String) = runPyAction("music", "play_song_url_json", url, title)
-
-        @JavascriptInterface
-        fun playDefaultAudio() = runPyAction("music", "play_default_json")
+        fun playDefaultAudio() = runPyAction("music", "play_default_json", filesDir.absolutePath)
 
         @JavascriptInterface
         fun stopAudio() = runPyAction("music", "stop_audio_json")
@@ -226,15 +229,8 @@ class MainActivity : AppCompatActivity() {
         }
 
         @JavascriptInterface
-        fun pickCookiesFile() {
-            pickTarget = "cookies"
-            runOnUiThread { filePickerLauncher.launch("text/plain") }
-        }
-
-        @JavascriptInterface
         fun pickAudioFile() {
-            pickTarget = "audio"
-            runOnUiThread { filePickerLauncher.launch("audio/*") }
+            runOnUiThread { audioPickerLauncher.launch("audio/*") }
         }
 
         @JavascriptInterface

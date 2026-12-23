@@ -36,13 +36,12 @@ class BotForegroundService : Service() {
                 }
                 val py = Python.getInstance()
                 val mod = py.getModule("android_runner")
-                mod.callAttr("get_state_json").toString()
-            } catch (t: Throwable) {
+                mod.callAttr("get_state_json", context.filesDir.absolutePath).toString()
+            } catch (_: Throwable) {
                 JSONObject()
                     .put("running", isRunning)
                     .put("online", false)
                     .put("teamCode", "-")
-                    .put("logs", "")
                     .toString()
             }
         }
@@ -61,7 +60,7 @@ class BotForegroundService : Service() {
         }
 
         ensureChannel()
-        startForeground(NOTIF_ID, buildNotification("FTC music bot চালু আছে (Auto-Guest)"))
+        startForeground(NOTIF_ID, buildNotification("FTC music bot is running"))
 
         val cfgJson = intent?.getStringExtra(EXTRA_CONFIG_JSON) ?: "{}"
         acquireWakeLock()
