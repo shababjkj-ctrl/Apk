@@ -25,13 +25,13 @@ jobs:
 
       - name: Install dependencies & build web bundle
         run: |
-          npm install
+          npm install --legacy-peer-deps
           npm run build
 
       - name: Initialize Capacitor Android & build debug APK
         run: |
-          npm install @capacitor/core @capacitor/cli @capacitor/android
-          npx cap add android || true
+          npm install --legacy-peer-deps @capacitor/core @capacitor/cli @capacitor/android
+          if [ ! -d "android" ]; then npx cap add android; fi
           npx cap sync android
           cd android && chmod +x gradlew && ./gradlew assembleDebug
 
