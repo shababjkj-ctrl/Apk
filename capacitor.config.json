@@ -1,0 +1,8 @@
+{
+  "appId": "com.keyforgelab.keyboard",
+  "appName": "KeyForge Lab",
+  "webDir": "dist",
+  "server": {
+    "androidScheme": "https"
+  }
+}

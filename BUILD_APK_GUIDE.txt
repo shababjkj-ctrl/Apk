@@ -1,6 +1,0 @@
-FTC music bot — Lightweight Android APK Project
-Channel: https://t.me/FTCGamerCommunity
-
-1. Push to GitHub -> Actions -> Build FTC music bot APK -> Download FTC-music-bot-APK.
-2. Uses arm64-v8a + ffmpeg-kit-audio (slim APK size, ~22-28 MB instead of 120+ MB).
-3. Auto-Guest login (no UID/Password needed), Default Song auto-loop + auto-delete previous song, Guest Generator.

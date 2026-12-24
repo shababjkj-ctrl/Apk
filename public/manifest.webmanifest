@@ -1,0 +1,10 @@
+{
+  "name": "KeyForge Lab — Smart Keyboard",
+  "short_name": "KeyForge",
+  "description": "Smart custom keyboard studio with inline AI, zero-width steganography, inline math evaluator, Bangla phonetic typing, and mechanical sound synthesis.",
+  "start_url": "/",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#090B10",
+  "theme_color": "#090B10"
+}
