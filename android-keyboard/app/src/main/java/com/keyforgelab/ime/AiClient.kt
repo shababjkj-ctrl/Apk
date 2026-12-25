@@ -45,6 +45,13 @@ enum class AiProvider(
         defaultModel = "llama-3.3-70b-versatile",
         tokenHint = "gsk_..."
     ),
+    XAI(
+        id = "xai",
+        label = "Grok (xAI)",
+        defaultUrl = "https://api.x.ai/v1/chat/completions",
+        defaultModel = "grok-4-fast-non-reasoning",
+        tokenHint = "xai-..."
+    ),
     DEEPSEEK(
         id = "deepseek",
         label = "DeepSeek",
@@ -76,6 +83,7 @@ enum class AiProvider(
                 t.startsWith("AIza") -> GEMINI
                 t.startsWith("sk-or-") -> OPENROUTER
                 t.startsWith("gsk_") -> GROQ
+                t.startsWith("xai-") -> XAI
                 t.startsWith("sk-ant-") -> CLAUDE
                 t.startsWith("sk-") && current != DEEPSEEK && current != CUSTOM -> OPENAI
                 else -> null
@@ -204,7 +212,7 @@ object AiClient {
                 Triple(endpoint, body, "anthropic")
             }
 
-            AiProvider.OPENAI, AiProvider.OPENROUTER, AiProvider.GROQ, AiProvider.DEEPSEEK, AiProvider.CUSTOM -> {
+            AiProvider.OPENAI, AiProvider.OPENROUTER, AiProvider.GROQ, AiProvider.XAI, AiProvider.DEEPSEEK, AiProvider.CUSTOM -> {
                 val endpoint = normalizeChatUrl(customUrl, provider.defaultUrl)
                 val messages = JSONArray()
                     .put(JSONObject().put("role", "system").put("content", SYSTEM_PROMPT))

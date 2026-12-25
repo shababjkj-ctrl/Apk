@@ -206,7 +206,7 @@ class MainActivity : AppCompatActivity() {
             textSize = 12f
             setTextColor(Color.parseColor("#94A3B8"))
             setPadding(0, dp(8), 0, 0)
-            text = "যেকোনো AI টোকেন (Gemini, ChatGPT, OpenRouter, Groq, DeepSeek, Claude বা Custom API) বসিয়ে Save ও Test AI চাপুন।"
+            text = "যেকোনো AI টোকেন (Gemini, ChatGPT, OpenRouter, Groq, Grok/xAI, DeepSeek, Claude বা Custom API) বসিয়ে Save ও Test AI চাপুন।"
         }
 
         fun renderAiProviders() {
@@ -250,7 +250,7 @@ class MainActivity : AppCompatActivity() {
             val rawToken = tokenInput.text.toString().trim()
             val detected = AiProvider.detectFromToken(rawToken, selectedProvider)
             var note = ""
-            if (detected != null && detected != selectedProvider && selectedProvider != AiProvider.CUSTOM) {
+            if (detected != null && detected != selectedProvider && (selectedProvider != AiProvider.CUSTOM || detected == AiProvider.XAI)) {
                 selectedProvider = detected
                 modelInput.setText(detected.defaultModel)
                 urlInput.setText(detected.defaultUrl)
