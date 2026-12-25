@@ -27,6 +27,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var styleStrip: LinearLayout
     private lateinit var heightRow: LinearLayout
     private lateinit var handRow: LinearLayout
+    private lateinit var banglaLayoutRow: LinearLayout
     private lateinit var macroListLayout: LinearLayout
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -53,11 +54,11 @@ class MainActivity : AppCompatActivity() {
                 textSize = 18f
                 gravity = Gravity.CENTER
                 setTypeface(Typeface.MONOSPACE, Typeface.BOLD)
-                setTextColor(Color.parseColor("#020A05"))
+                setTextColor(Color.parseColor("#010814"))
                 background = GradientDrawable().apply {
-                    setColor(Color.parseColor("#00FF66"))
-                    cornerRadius = dp(6).toFloat()
-                    setStroke(dp(1), Color.parseColor("#66FF99"))
+                    setColor(Color.parseColor("#00A8FF"))
+                    cornerRadius = dp(4).toFloat()
+                    setStroke(dp(1), Color.parseColor("#5CD1FF"))
                 }
                 layoutParams = LinearLayout.LayoutParams(dp(46), dp(46)).apply {
                     marginEnd = dp(12)
@@ -70,13 +71,13 @@ class MainActivity : AppCompatActivity() {
                     text = "KeyForge Terminal IME"
                     textSize = 20f
                     setTypeface(Typeface.MONOSPACE, Typeface.BOLD)
-                    setTextColor(Color.parseColor("#00FF66"))
+                    setTextColor(Color.parseColor("#38BDF8"))
                 })
                 addView(TextView(this@MainActivity).apply {
-                    text = "Hacker Keycaps · Bangla · AI · Stego · Morse"
+                    text = "Blue Hacker Keycaps · Ridmik বাংলা · AI"
                     textSize = 11.5f
                     setTypeface(Typeface.MONOSPACE)
-                    setTextColor(Color.parseColor("#4ADE80"))
+                    setTextColor(Color.parseColor("#60A5FA"))
                 })
             })
         }
@@ -97,7 +98,7 @@ class MainActivity : AppCompatActivity() {
         // 1. Activation Card
         val setupCard = makeCard().apply {
             addView(sectionTitle("১. ফোনে কীবোর্ড চালু ও সিলেক্ট করুন"))
-            addView(makeBtn("Step 1: Enable KeyForge in Settings", "#F59E0B", "#090B10") {
+            addView(makeBtn("Step 1: Enable KeyForge in Settings", "#00A8FF", "#010814") {
                 startActivity(Intent(Settings.ACTION_INPUT_METHOD_SETTINGS))
             })
             addView(spacer(9))
@@ -132,7 +133,7 @@ class MainActivity : AppCompatActivity() {
         styleScroll.addView(styleStrip)
         val themeCard = makeCard().apply {
             addView(sectionTitle("৩. কীবোর্ড থিম ও বাটন স্টাইল"))
-            addView(subLabel("থিম বাছাই করুন (7 Themes · Matrix ও Cyber Deck হ্যাকার থিম)"))
+            addView(subLabel("থিম বাছাই করুন (8 Themes · Hacker Blue ডিফল্ট নীল)"))
             addView(themeScroll)
             addView(spacer(12))
             addView(subLabel("বাটন স্টাইল বাছাই করুন (9 Button Styles)"))
@@ -142,9 +143,13 @@ class MainActivity : AppCompatActivity() {
         // 4. Layout & Preferences Card
         heightRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         handRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        banglaLayoutRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
 
         val prefsCard = makeCard().apply {
-            addView(sectionTitle("৪. সাইজ, এক হাত মোড ও সেটিংস"))
+            addView(sectionTitle("৪. সাইজ, বাংলা লেআউট ও সেটিংস"))
+            addView(subLabel("বাংলা কীবোর্ড লেআউট (Ridmik স্টাইল)"))
+            addView(banglaLayoutRow)
+            addView(spacer(10))
             addView(subLabel("Keyboard Height"))
             addView(heightRow)
             addView(spacer(10))
@@ -373,10 +378,11 @@ class MainActivity : AppCompatActivity() {
                 setLineSpacing(dp(4).toFloat(), 1f)
                 setTextColor(Color.parseColor("#CBD5E1"))
                 text = listOf(
-                    "• AI বাটন  →  বাংলা/ইংরেজি প্রশ্ন লিখুন, Paste ও Copy Ans করুন",
+                    "• বাংলা বাটন  →  Ridmik স্টাইল সরাসরি বাংলা (প্রভাত / জাতীয়) ও ফনেটিক",
+                    "• AI বাটন  →  বাংলা/ইংরেজি প্রশ্ন লিখুন, Paste, Edit, Del All ও Copy Ans",
                     "• Mic বাটন  →  ভয়েস টাইপিং (বাংলা ও ইংরেজি, AI-তেও কাজ করে)",
                     "• Clip বাটন  →  সব কপি করা লেখা ও পিন করা স্নিপেট",
-                    "• ☺ বাটন  →  ৩১২+ ইমোজি (Smiles, Love, Food, Fun, Kaomoji, বাংলা)",
+                    "• ☺ বাটন  →  ১,১০০+ স্মুথ ইমোজি (৮টি ক্যাটাগরি + Combos + Art + ×3/×5)",
                     "• Font বাটন  →  ১৮টি স্টাইলিশ ফন্টে সরাসরি টাইপ করুন",
                     "• Smart Predictions  →  অটো ওয়ার্ড সাজেশন ও নতুন শব্দ মনে রাখা",
                     "• Auto Numpad  →  ফোন/OTP/নম্বর ফিল্ডে অটো বড় নামপ্যাড",
@@ -413,6 +419,7 @@ class MainActivity : AppCompatActivity() {
 
         renderThemes()
         renderStyles()
+        renderBanglaLayoutRow()
         renderHeightRow()
         renderHandRow()
         renderMacros()
@@ -451,7 +458,10 @@ class MainActivity : AppCompatActivity() {
                     text = t.name + if (selected) " ✓" else ""
                     textSize = 11.2f
                     maxLines = 1
-                    setTypeface(if (t.id == KeyThemes.MATRIX.id || t.id == KeyThemes.CYBERDECK.id) Typeface.MONOSPACE else Typeface.DEFAULT, Typeface.BOLD)
+                    setTypeface(
+                        if (t.id == KeyThemes.CYBER_BLUE.id || t.id == KeyThemes.CYBERDECK.id || t.id == KeyThemes.MATRIX.id) Typeface.MONOSPACE else Typeface.DEFAULT,
+                        Typeface.BOLD
+                    )
                     setTextColor(t.keyText)
                 })
                 setOnClickListener {
@@ -569,6 +579,18 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun renderBanglaLayoutRow() {
+        banglaLayoutRow.removeAllViews()
+        val current = ImePrefs.getBanglaLayout(this)
+        listOf("probhat" to "প্রভাত (Probhat)", "jatiyo" to "জাতীয় (Jatiyo)").forEach { (id, label) ->
+            banglaLayoutRow.addView(makeSegmentBtn(label, current == id) {
+                ImePrefs.setBanglaLayout(this, id)
+                renderBanglaLayoutRow()
+                updateImeStatus()
+            })
+        }
+    }
+
     private fun renderHeightRow() {
         heightRow.removeAllViews()
         val current = ImePrefs.getHeightMode(this)
@@ -664,11 +686,11 @@ class MainActivity : AppCompatActivity() {
             textSize = 12f
             gravity = Gravity.CENTER
             setTypeface(Typeface.DEFAULT_BOLD)
-            setTextColor(if (active) Color.parseColor("#090B10") else Color.parseColor("#CBD5E1"))
+            setTextColor(if (active) Color.parseColor("#010814") else Color.parseColor("#CBD5E1"))
             background = GradientDrawable().apply {
-                setColor(if (active) Color.parseColor("#F59E0B") else Color.parseColor("#0B0E14"))
-                cornerRadius = dp(8).toFloat()
-                setStroke(dp(1), if (active) Color.parseColor("#F59E0B") else Color.parseColor("#2A3447"))
+                setColor(if (active) Color.parseColor("#00A8FF") else Color.parseColor("#07101F"))
+                cornerRadius = dp(6).toFloat()
+                setStroke(dp(1), if (active) Color.parseColor("#5CD1FF") else Color.parseColor("#1E3A5F"))
             }
             setPadding(dp(8), dp(9), dp(8), dp(9))
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
@@ -722,7 +744,8 @@ class MainActivity : AppCompatActivity() {
         val aiName = AiProvider.byId(ImePrefs.getAiProvider(this)).label
         val themeName = KeyThemes.byId(ImePrefs.getThemeId(this)).name
         val styleName = KeyStyle.byId(ImePrefs.getKeyStyleId(this)).label
-        keyStatsView.text = "Keys: $total  ·  AI: $aiName  ·  Macros: $macroCount  ·  Theme: $themeName  ·  Style: $styleName"
+        val bnLayoutName = if (ImePrefs.getBanglaLayout(this) == "jatiyo") "Jatiyo" else "Probhat"
+        keyStatsView.text = "Keys: $total · AI: $aiName · BN: $bnLayoutName · Theme: $themeName · Style: $styleName"
     }
 
     private fun makeCard(): LinearLayout = LinearLayout(this).apply {

@@ -183,9 +183,31 @@ object KeyThemes {
         popupText = Color.parseColor("#031016")
     )
 
-    val ALL: List<KeyTheme> = listOf(MATRIX, CYBERDECK, OBSIDIAN, AMOLED, RETRO, MATCHA, COBALT)
+    val CYBER_BLUE = KeyTheme(
+        id = "cyber_blue",
+        name = "Hacker Blue",
+        canvasBg = Color.parseColor("#01050C"),
+        toolbarBg = Color.parseColor("#040B18"),
+        keyTop = Color.parseColor("#061429"),
+        keyLip = Color.parseColor("#004080"),
+        keyPressed = Color.parseColor("#0E3B75"),
+        modTop = Color.parseColor("#030B17"),
+        modLip = Color.parseColor("#002B59"),
+        modPressed = Color.parseColor("#0A2C57"),
+        accentTop = Color.parseColor("#00A8FF"),
+        accentLip = Color.parseColor("#005A9E"),
+        accentPressed = Color.parseColor("#5CD1FF"),
+        keyText = Color.parseColor("#38BDF8"),
+        hintText = Color.parseColor("#60A5FA"),
+        accentText = Color.parseColor("#010814"),
+        border = Color.parseColor("#0F5599"),
+        popupBg = Color.parseColor("#00A8FF"),
+        popupText = Color.parseColor("#010814")
+    )
 
-    fun byId(id: String): KeyTheme = ALL.find { it.id == id } ?: MATRIX
+    val ALL: List<KeyTheme> = listOf(CYBER_BLUE, CYBERDECK, COBALT, AMOLED, OBSIDIAN, RETRO, MATCHA, MATRIX)
+
+    fun byId(id: String): KeyTheme = ALL.find { it.id == id } ?: CYBER_BLUE
 }
 
 enum class KeyStyle(val id: String, val label: String, val bnHint: String) {
@@ -208,7 +230,10 @@ enum class KeyStyle(val id: String, val label: String, val bnHint: String) {
 object KeyStyleRenderer {
 
     fun isHackerStyle(style: KeyStyle, theme: KeyTheme): Boolean =
-        style == KeyStyle.TERMINAL || theme.id == KeyThemes.MATRIX.id || theme.id == KeyThemes.CYBERDECK.id
+        style == KeyStyle.TERMINAL ||
+            theme.id == KeyThemes.CYBER_BLUE.id ||
+            theme.id == KeyThemes.CYBERDECK.id ||
+            theme.id == KeyThemes.MATRIX.id
 
     fun lipOffsetDp(style: KeyStyle): Int = when (style) {
         KeyStyle.ELEVATED -> 3
@@ -242,14 +267,18 @@ object KeyStyleRenderer {
         val (normalDrawable, pressedDrawable) = when (style) {
             KeyStyle.TERMINAL -> {
                 val glowStroke = when {
-                    isAccent -> theme.accentTop
-                    isMod -> blendColor(theme.accentTop, strokeColor, 0.58f)
-                    else -> blendColor(theme.accentTop, strokeColor, 0.38f)
+                    isAccent -> lighten(theme.accentTop, 0.28f)
+                    isMod -> blendColor(theme.accentTop, strokeColor, 0.65f)
+                    else -> blendColor(theme.accentTop, strokeColor, 0.48f)
                 }
                 val glowLip = if (isAccent) {
-                    darken(theme.accentTop, 0.35f)
+                    darken(theme.accentTop, 0.40f)
                 } else {
-                    blendColor(theme.accentTop, lipColor, 0.28f)
+                    blendColor(theme.accentTop, lipColor, 0.35f)
+                }
+                val topRim = GradientDrawable().apply {
+                    setColor(if (isAccent) lighten(theme.accentTop, 0.45f) else adjustAlpha(theme.accentTop, if (isMod) 0.55f else 0.72f))
+                    cornerRadius = r
                 }
                 val lip = GradientDrawable().apply {
                     setColor(glowLip)
@@ -258,20 +287,26 @@ object KeyStyleRenderer {
                 val face = GradientDrawable(
                     GradientDrawable.Orientation.TOP_BOTTOM,
                     intArrayOf(
-                        if (isAccent) topColor else lighten(topColor, 0.04f),
-                        if (isAccent) darken(topColor, 0.12f) else darken(topColor, 0.28f)
+                        if (isAccent) lighten(topColor, 0.12f) else lighten(topColor, 0.06f),
+                        if (isAccent) darken(topColor, 0.14f) else darken(topColor, 0.36f)
                     )
                 ).apply {
                     cornerRadius = r
                     setStroke(dp(1), glowStroke)
                 }
-                val pFace = GradientDrawable().apply {
-                    setColor(if (isAccent) pressedColor else blendColor(theme.accentTop, pressedColor, 0.32f))
+                val pFace = GradientDrawable(
+                    GradientDrawable.Orientation.TOP_BOTTOM,
+                    intArrayOf(
+                        if (isAccent) pressedColor else blendColor(theme.accentTop, pressedColor, 0.55f),
+                        if (isAccent) darken(pressedColor, 0.15f) else blendColor(theme.accentTop, pressedColor, 0.28f)
+                    )
+                ).apply {
                     cornerRadius = r
-                    setStroke(dp(2), theme.accentTop)
+                    setStroke(dp(2), lighten(theme.accentTop, 0.25f))
                 }
-                val n = LayerDrawable(arrayOf(lip, face)).apply {
-                    setLayerInset(1, 0, 0, 0, dp(2))
+                val n = LayerDrawable(arrayOf(lip, topRim, face)).apply {
+                    setLayerInset(1, dp(1), 0, dp(1), dp(2))
+                    setLayerInset(2, 0, dp(1), 0, dp(2))
                 }
                 val p = LayerDrawable(arrayOf(lip, pFace)).apply {
                     setLayerInset(1, 0, dp(1), 0, dp(1))

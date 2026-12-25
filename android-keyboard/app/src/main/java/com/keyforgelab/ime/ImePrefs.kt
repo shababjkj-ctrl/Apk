@@ -21,6 +21,7 @@ object ImePrefs {
     private const val KEY_POPUP = "ime_popup"
     private const val KEY_NUM_ROW = "ime_num_row"
     private const val KEY_BN_HINTS = "ime_bn_hints"
+    private const val KEY_BANGLA_LAYOUT = "ime_bangla_layout"
     private const val KEY_AUTO_CAP = "ime_auto_cap"
     private const val KEY_DOUBLE_SPACE_DOT = "ime_double_space_dot"
     private const val KEY_INVOICE_COUNTER = "ime_invoice_counter"
@@ -70,7 +71,7 @@ object ImePrefs {
     }
 
     fun getThemeId(context: Context): String =
-        prefs(context).getString(KEY_THEME, KeyThemes.MATRIX.id) ?: KeyThemes.MATRIX.id
+        prefs(context).getString(KEY_THEME, KeyThemes.CYBER_BLUE.id) ?: KeyThemes.CYBER_BLUE.id
 
     fun setThemeId(context: Context, id: String) {
         prefs(context).edit().putString(KEY_THEME, id).apply()
@@ -81,6 +82,13 @@ object ImePrefs {
 
     fun setKeyStyleId(context: Context, id: String) {
         prefs(context).edit().putString(KEY_STYLE, id).apply()
+    }
+
+    fun getBanglaLayout(context: Context): String =
+        prefs(context).getString(KEY_BANGLA_LAYOUT, "probhat") ?: "probhat"
+
+    fun setBanglaLayout(context: Context, layout: String) {
+        prefs(context).edit().putString(KEY_BANGLA_LAYOUT, layout).apply()
     }
 
     fun getHeightMode(context: Context): String =

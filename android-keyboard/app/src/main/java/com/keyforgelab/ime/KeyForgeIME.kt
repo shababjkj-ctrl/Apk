@@ -42,17 +42,18 @@ class KeyForgeIME : InputMethodService() {
     }
 
     private enum class EmojiTab {
-        SMILEYS, LOVE, FOOD, FUN, COMBOS, ART, KAOMOJI, PHRASES
+        SMILEYS, PEOPLE, ANIMALS, FOOD, TRAVEL, ACTIVITY, OBJECTS, SYMBOLS, COMBOS, ART
     }
 
     private enum class AppContext {
-        GENERAL, BROWSER, DEV, CHAT
+        GENERAL, DEV, CHAT
     }
 
     private val mainHandler = Handler(Looper.getMainLooper())
 
-    private var theme: KeyTheme = KeyThemes.MATRIX
+    private var theme: KeyTheme = KeyThemes.CYBER_BLUE
     private var cachedKeyStyle: KeyStyle = KeyStyle.TERMINAL
+    private var cachedBanglaLayout: String = "probhat"
     private var activeDrawer: DrawerMode = DrawerMode.NONE
     private var emojiTab: EmojiTab = EmojiTab.SMILEYS
     private var activeFont: FancyFont = FancyFont.NORMAL
@@ -126,8 +127,9 @@ class KeyForgeIME : InputMethodService() {
     private var cachedDoubleSpaceDot = true
     private var pendingKeyCount = 0
 
-    // Track letter & shift views so Shift updates happen in-place without rebuilding the keyboard
+    // Track letter, Bangla shift & shift views so Shift updates happen in-place without rebuilding the keyboard
     private val letterKeyLabels = mutableListOf<Pair<String, TextView>>()
+    private val banglaShiftViews = mutableListOf<Triple<String, TextView, TextView?>>()
     private var shiftKeyFrame: FrameLayout? = null
     private var shiftKeyLabel: TextView? = null
     private var popupAccentBg: GradientDrawable? = null
@@ -202,6 +204,41 @@ class KeyForgeIME : InputMethodService() {
 
     private val banglaKars = listOf("া", "ি", "ী", "ু", "ূ", "ৃ", "ে", "ৈ", "ো", "ৌ", "্", "ং", "ঃ", "ঁ", "।", "৳", "অ", "আ", "ই", "ঈ", "উ", "ঊ", "ঋ", "এ", "ঐ", "ও", "ঔ")
 
+    // Ridmik Probhat (প্রভাত) exact normal -> Shift character map
+    private val probhatShiftMap = mapOf(
+        "দ" to "ধ", "ূ" to "ঊ", "ী" to "ঈ", "র" to "ড়", "ট" to "ঠ",
+        "এ" to "ঐ", "ু" to "উ", "ি" to "ই", "ও" to "ঔ", "প" to "ফ",
+        "া" to "অ", "স" to "ষ", "ড" to "ঢ", "ত" to "থ", "গ" to "ঘ",
+        "হ" to "ঃ", "জ" to "ঝ", "ক" to "খ", "ল" to "ং",
+        "য়" to "য", "শ" to "ঢ়", "চ" to "ছ", "আ" to "ঋ", "ব" to "ভ",
+        "ন" to "ণ", "ম" to "ঙ",
+        "।" to ",", "্" to "ঁ"
+    )
+    private val probhatKarStrip = listOf(
+        "ে", "ৈ", "ো", "ৌ", "্", "ৃ", "ঞ", "ৎ", "ঁ", "ং", "ঃ", "৳",
+        ",", "?", "!", "১", "২", "৩", "৪", "৫", "৬", "৭", "৮", "৯", "০",
+        "অ", "আ", "ই", "ঈ", "উ", "ঊ", "ঋ", "এ", "ঐ", "ও", "ঔ"
+    )
+
+    // Ridmik Jatiyo (জাতীয় / National) normal -> Shift character map
+    private val jatiyoShiftMap = mapOf(
+        "ৌ" to "ঔ", "ৈ" to "ঐ", "া" to "অ", "ী" to "ঈ", "ূ" to "ঊ",
+        "ব" to "ভ", "হ" to "ঃ", "গ" to "ঘ", "দ" to "ধ", "জ" to "ঝ",
+        "ো" to "ও", "ে" to "এ", "্" to "আ", "ি" to "ই", "ু" to "উ",
+        "প" to "ফ", "র" to "ড়", "ক" to "খ", "ত" to "থ", "চ" to "ছ",
+        "ং" to "ঙ", "ম" to "শ", "ন" to "ণ", "ট" to "ঠ", "ল" to "ষ",
+        "স" to "ড", "য" to "য়", "ড়" to "ঢ",
+        "।" to "?", "," to "!"
+    )
+    private val jatiyoKarStrip = listOf(
+        "ৃ", "ঋ", "ঞ", "ৎ", "ঁ", "ঢ়", "৳",
+        "১", "২", "৩", "৪", "৫", "৬", "৭", "৮", "৯", "০",
+        "অ", "আ", "ই", "ঈ", "উ", "ঊ", "এ", "ঐ", "ও", "ঔ", "ং", "ঃ", "।"
+    )
+
+    private fun currentBanglaShiftMap(): Map<String, String> =
+        if (cachedBanglaLayout == "jatiyo") jatiyoShiftMap else probhatShiftMap
+
     private val morseMap = mapOf(
         ".-" to "A", "-..." to "B", "-.-." to "C", "-.." to "D", "." to "E",
         "..-." to "F", "--." to "G", "...." to "H", ".." to "I", ".---" to "J",
@@ -232,6 +269,7 @@ class KeyForgeIME : InputMethodService() {
 
     private fun refreshPerfCaches() {
         cachedKeyStyle = KeyStyle.byId(ImePrefs.getKeyStyleId(this))
+        cachedBanglaLayout = ImePrefs.getBanglaLayout(this)
         cachedHaptic = ImePrefs.isHapticEnabled(this)
         cachedSound = ImePrefs.isSoundEnabled(this)
         cachedPopup = ImePrefs.isPopupEnabled(this)
@@ -353,7 +391,6 @@ class KeyForgeIME : InputMethodService() {
 
         val pkg = info?.packageName?.lowercase().orEmpty()
         appContext = when {
-            pkg.contains("chrome") || pkg.contains("browser") || pkg.contains("firefox") || pkg.contains("edge") -> AppContext.BROWSER
             pkg.contains("termux") || pkg.contains("vscode") || pkg.contains("acode") || pkg.contains("code") -> AppContext.DEV
             pkg.contains("whatsapp") || pkg.contains("orca") || pkg.contains("telegram") || pkg.contains("mms") || pkg.contains("messaging") -> AppContext.CHAT
             else -> AppContext.GENERAL
@@ -962,50 +999,38 @@ class KeyForgeIME : InputMethodService() {
                 }
                 renderDrawerContent()
             })
-            addView(makeChip("😀 Smiles", emojiTab == EmojiTab.SMILEYS) {
-                emojiTab = EmojiTab.SMILEYS
-                renderDrawerContent()
-            })
-            addView(makeChip("❤️ Love", emojiTab == EmojiTab.LOVE) {
-                emojiTab = EmojiTab.LOVE
-                renderDrawerContent()
-            })
-            addView(makeChip("✨ Combos", emojiTab == EmojiTab.COMBOS) {
-                emojiTab = EmojiTab.COMBOS
-                renderDrawerContent()
-            })
-            addView(makeChip("🎨 Art", emojiTab == EmojiTab.ART) {
-                emojiTab = EmojiTab.ART
-                renderDrawerContent()
-            })
-            addView(makeChip("🍔 Food", emojiTab == EmojiTab.FOOD) {
-                emojiTab = EmojiTab.FOOD
-                renderDrawerContent()
-            })
-            addView(makeChip("🔥 Fun", emojiTab == EmojiTab.FUN) {
-                emojiTab = EmojiTab.FUN
-                renderDrawerContent()
-            })
-            addView(makeChip("Kaomoji", emojiTab == EmojiTab.KAOMOJI) {
-                emojiTab = EmojiTab.KAOMOJI
-                renderDrawerContent()
-            })
-            addView(makeChip("বাংলা", emojiTab == EmojiTab.PHRASES) {
-                emojiTab = EmojiTab.PHRASES
-                renderDrawerContent()
-            })
+            val tabs = listOf(
+                EmojiTab.SMILEYS to "😀",
+                EmojiTab.PEOPLE to "❤️",
+                EmojiTab.ANIMALS to "🐶",
+                EmojiTab.FOOD to "🍔",
+                EmojiTab.TRAVEL to "🚀",
+                EmojiTab.ACTIVITY to "🎮",
+                EmojiTab.OBJECTS to "💻",
+                EmojiTab.SYMBOLS to "🔵",
+                EmojiTab.COMBOS to "✨ Combos",
+                EmojiTab.ART to "🎨 Art"
+            )
+            tabs.forEach { (tab, label) ->
+                addView(makeChip(label, emojiTab == tab) {
+                    emojiTab = tab
+                    renderDrawerContent()
+                })
+            }
         }
         tabScroll.addView(tabRow)
 
         val scroll = ScrollView(this).apply {
+            isVerticalScrollBarEnabled = false
+            overScrollMode = View.OVER_SCROLL_IF_CONTENT_SCROLLS
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
-                dp(148)
+                dp(168)
             )
         }
 
         fun sendEmojiItem(item: String) {
-            val out = if (emojiRepeat > 1 && emojiTab in setOf(EmojiTab.SMILEYS, EmojiTab.LOVE, EmojiTab.FOOD, EmojiTab.FUN)) {
+            val out = if (emojiRepeat > 1 && emojiTab != EmojiTab.COMBOS && emojiTab != EmojiTab.ART) {
                 item.repeat(emojiRepeat)
             } else {
                 item
@@ -1018,58 +1043,94 @@ class KeyForgeIME : InputMethodService() {
             }
         }
 
-        fun emojiGrid(items: List<String>) = GridLayout(this).apply {
-            columnCount = 8
-            items.forEach { emoji ->
-                addView(TextView(this@KeyForgeIME).apply {
-                    text = emoji
-                    textSize = 21f
-                    gravity = Gravity.CENTER
-                    setPadding(dp(2), dp(6), dp(2), dp(6))
-                    layoutParams = GridLayout.LayoutParams().apply {
-                        width = 0
-                        columnSpec = GridLayout.spec(GridLayout.UNDEFINED, 1f)
-                    }
-                    setOnClickListener {
-                        playFeedback(it)
-                        sendEmojiItem(emoji)
-                    }
-                })
+        // Fast LinearLayout row builder (avoids heavy GridLayout constraint passes for silky smooth scrolling)
+        fun fastEmojiRows(items: List<String>) = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            items.chunked(8).forEach { chunk ->
+                val row = LinearLayout(this@KeyForgeIME).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    layoutParams = LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.MATCH_PARENT,
+                        LinearLayout.LayoutParams.WRAP_CONTENT
+                    )
+                }
+                chunk.forEach { emoji ->
+                    row.addView(TextView(this@KeyForgeIME).apply {
+                        text = emoji
+                        textSize = 22f
+                        maxLines = 1
+                        includeFontPadding = false
+                        gravity = Gravity.CENTER
+                        setPadding(0, dp(6), 0, dp(6))
+                        layoutParams = LinearLayout.LayoutParams(0, dp(38), 1f)
+                        setOnClickListener {
+                            playFeedback(it)
+                            sendEmojiItem(emoji)
+                        }
+                    })
+                }
+                repeat(8 - chunk.size) {
+                    row.addView(View(this@KeyForgeIME).apply {
+                        layoutParams = LinearLayout.LayoutParams(0, dp(38), 1f)
+                    })
+                }
+                addView(row)
             }
         }
 
-        fun cardGrid(items: List<String>, cols: Int, textSp: Float, suffix: String = "") = GridLayout(this).apply {
-            columnCount = cols
-            items.forEach { item ->
-                addView(TextView(this@KeyForgeIME).apply {
-                    text = item
-                    textSize = textSp
-                    gravity = Gravity.CENTER
-                    setTextColor(theme.keyText)
-                    background = makeKey3D(theme.modTop, theme.modLip, theme.modPressed, theme.border, 8)
-                    setPadding(dp(6), dp(8), dp(6), dp(8))
-                    layoutParams = GridLayout.LayoutParams().apply {
-                        width = 0
-                        columnSpec = GridLayout.spec(GridLayout.UNDEFINED, 1f)
-                        setMargins(dp(2), dp(2), dp(2), dp(2))
-                    }
-                    setOnClickListener {
-                        playFeedback(it)
-                        sendEmojiItem(item + suffix)
-                    }
-                })
+        fun fastCardRows(items: List<String>, cols: Int, textSp: Float, suffix: String = "") = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            val cardRadius = if (KeyStyleRenderer.isHackerStyle(cachedKeyStyle, theme)) dp(3).toFloat() else dp(8).toFloat()
+            items.chunked(cols).forEach { chunk ->
+                val row = LinearLayout(this@KeyForgeIME).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    layoutParams = LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.MATCH_PARENT,
+                        LinearLayout.LayoutParams.WRAP_CONTENT
+                    ).apply { bottomMargin = dp(4) }
+                }
+                chunk.forEach { item ->
+                    row.addView(TextView(this@KeyForgeIME).apply {
+                        text = item
+                        textSize = textSp
+                        gravity = Gravity.CENTER
+                        setTextColor(theme.keyText)
+                        background = GradientDrawable().apply {
+                            setColor(theme.modTop)
+                            cornerRadius = cardRadius
+                            setStroke(dp(1), theme.border)
+                        }
+                        setPadding(dp(6), dp(8), dp(6), dp(8))
+                        layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                            marginStart = dp(2)
+                            marginEnd = dp(2)
+                        }
+                        setOnClickListener {
+                            playFeedback(it)
+                            sendEmojiItem(item + suffix)
+                        }
+                    })
+                }
+                repeat(cols - chunk.size) {
+                    row.addView(View(this@KeyForgeIME).apply {
+                        layoutParams = LinearLayout.LayoutParams(0, 1, 1f)
+                    })
+                }
+                addView(row)
             }
         }
 
         val content: View = when (emojiTab) {
-            EmojiTab.SMILEYS -> emojiGrid(TextToolsEngine.EMOJI_SMILEYS)
-            EmojiTab.LOVE -> emojiGrid(TextToolsEngine.EMOJI_LOVE_HANDS)
-            EmojiTab.FOOD -> emojiGrid(TextToolsEngine.EMOJI_FOOD_ANIMALS)
-            EmojiTab.FUN -> emojiGrid(TextToolsEngine.EMOJI_SYMBOLS_FUN)
-            EmojiTab.COMBOS -> cardGrid(TextToolsEngine.EMOJI_COMBOS, cols = 3, textSp = 17f, suffix = " ")
-            EmojiTab.ART -> cardGrid(TextToolsEngine.TEXT_ART, cols = 2, textSp = 12f)
-            EmojiTab.KAOMOJI -> cardGrid(TextToolsEngine.KAOMOJI, cols = 2, textSp = 13f)
-            EmojiTab.PHRASES -> cardGrid(TextToolsEngine.BANGLA_PHRASES, cols = 2, textSp = 12f, suffix = " ")
+            EmojiTab.SMILEYS -> fastEmojiRows(TextToolsEngine.EMOJI_SMILEYS)
+            EmojiTab.PEOPLE -> fastEmojiRows(TextToolsEngine.EMOJI_PEOPLE)
+            EmojiTab.ANIMALS -> fastEmojiRows(TextToolsEngine.EMOJI_ANIMALS)
+            EmojiTab.FOOD -> fastEmojiRows(TextToolsEngine.EMOJI_FOOD)
+            EmojiTab.TRAVEL -> fastEmojiRows(TextToolsEngine.EMOJI_TRAVEL)
+            EmojiTab.ACTIVITY -> fastEmojiRows(TextToolsEngine.EMOJI_ACTIVITY)
+            EmojiTab.OBJECTS -> fastEmojiRows(TextToolsEngine.EMOJI_OBJECTS)
+            EmojiTab.SYMBOLS -> fastEmojiRows(TextToolsEngine.EMOJI_SYMBOLS)
+            EmojiTab.COMBOS -> fastCardRows(TextToolsEngine.EMOJI_COMBOS, cols = 3, textSp = 17f, suffix = " ")
+            EmojiTab.ART -> fastCardRows(TextToolsEngine.TEXT_ART, cols = 2, textSp = 12f)
         }
 
         scroll.addView(content)
@@ -1269,11 +1330,13 @@ class KeyForgeIME : InputMethodService() {
     private fun rebuildKeys() {
         keysContainer.removeAllViews()
         letterKeyLabels.clear()
+        banglaShiftViews.clear()
         shiftKeyFrame = null
         shiftKeyLabel = null
 
         val showNumbers = ImePrefs.isNumberRowEnabled(this)
         val showBnHints = ImePrefs.isBanglaHintsEnabled(this) && isBanglaMode && !isSymbols
+        val bnShiftMap = currentBanglaShiftMap()
 
         val baseHeightDp = when (ImePrefs.getHeightMode(this)) {
             "compact" -> 42
@@ -1300,20 +1363,21 @@ class KeyForgeIME : InputMethodService() {
                 listOf("=\\<", "*", "\"", "'", ":", ";", "!", "?", "⌫"),
                 listOf("ABC", "🌐", ",", "SPACE", ".", "↵")
             )
-            isDirectBangla && isBanglaVowelPage -> listOf(
-                listOf("১", "২", "৩", "৪", "৫", "৬", "৭", "৮", "৯", "০"),
-                listOf("অ", "আ", "ই", "ঈ", "উ", "ঊ", "ঋ", "এ", "ঐ", "ও"),
-                listOf("ঔ", "া", "ি", "ী", "ু", "ূ", "ৃ", "ে", "ৈ", "ো"),
-                listOf("কখ", "ৌ", "্", "ং", "ঃ", "ঁ", "ৎ", "৳", "⌫"),
-                listOf("?123", "🌐", "।", "SPACE", ",", "↵")
-            )
-            isDirectBangla -> listOf(
-                listOf("ক", "খ", "গ", "ঘ", "ঙ", "চ", "ছ", "জ", "ঝ", "ঞ"),
-                listOf("ট", "ঠ", "ড", "ঢ", "ণ", "ত", "থ", "দ", "ধ", "ন"),
-                listOf("প", "ফ", "ব", "ভ", "ম", "য", "র", "ল", "শ", "ষ"),
-                listOf("অআ", "স", "হ", "ড়", "ঢ়", "য়", "া", "ি", "⌫"),
-                listOf("?123", "🌐", "।", "SPACE", ",", "↵")
-            )
+            isDirectBangla && cachedBanglaLayout == "jatiyo" -> buildList {
+                if (showNumbers) add(listOf("১", "২", "৩", "৪", "৫", "৬", "৭", "৮", "৯", "০"))
+                add(listOf("ৌ", "ৈ", "া", "ী", "ূ", "ব", "হ", "গ", "দ", "জ"))
+                add(listOf("ো", "ে", "্", "ি", "ু", "প", "র", "ক", "ত", "চ"))
+                add(listOf("⇧", "ং", "ম", "ন", "ট", "ল", "স", "য", "ড়", "⌫"))
+                add(listOf("?123", "🌐", "।", "SPACE", ",", "↵"))
+            }
+            isDirectBangla -> buildList {
+                // Default Ridmik Probhat (প্রভাত) layout
+                if (showNumbers) add(listOf("১", "২", "৩", "৪", "৫", "৬", "৭", "৮", "৯", "০"))
+                add(listOf("দ", "ূ", "ী", "র", "ট", "এ", "ু", "ি", "ও", "প"))
+                add(listOf("া", "স", "ড", "ত", "গ", "হ", "জ", "ক", "ল"))
+                add(listOf("⇧", "য়", "শ", "চ", "আ", "ব", "ন", "ম", "⌫"))
+                add(listOf("?123", "🌐", "।", "SPACE", "্", "↵"))
+            }
             else -> buildList {
                 if (showNumbers) add(listOf("1", "2", "3", "4", "5", "6", "7", "8", "9", "0"))
                 add(listOf("q", "w", "e", "r", "t", "y", "u", "i", "o", "p"))
@@ -1324,8 +1388,10 @@ class KeyForgeIME : InputMethodService() {
         }
 
         rows.forEachIndexed { rowIdx, row ->
-            val isNumberRow = !isSymbols && !isDirectBangla && showNumbers && rowIdx == 0
-            val isHomeRow = !isSymbols && !isDirectBangla && ((showNumbers && rowIdx == 2) || (!showNumbers && rowIdx == 1))
+            val isNumberRow = !isSymbols && showNumbers && rowIdx == 0
+            val isProbhatHomeRow = isDirectBangla && cachedBanglaLayout != "jatiyo" && ((showNumbers && rowIdx == 2) || (!showNumbers && rowIdx == 1))
+            val isEnHomeRow = !isSymbols && !isDirectBangla && ((showNumbers && rowIdx == 2) || (!showNumbers && rowIdx == 1))
+            val isHomeRow = isEnHomeRow || isProbhatHomeRow
             val rowHeight = dp(if (isNumberRow) baseHeightDp - 11 else baseHeightDp)
 
             val rowLayout = LinearLayout(this).apply {
@@ -1348,7 +1414,7 @@ class KeyForgeIME : InputMethodService() {
             for (key in row) {
                 val weight = when (key) {
                     "SPACE" -> 3.9f
-                    "⇧", "⌫", "↵" -> 1.48f
+                    "⇧", "⌫", "↵" -> if (isDirectBangla && cachedBanglaLayout == "jatiyo") 1.32f else 1.48f
                     "?123", "ABC", "=\\<", "অআ", "কখ" -> 1.38f
                     else -> 1f
                 }
@@ -1376,9 +1442,10 @@ class KeyForgeIME : InputMethodService() {
                 val fgColor = if (isAccent || isShiftLit) theme.accentText else theme.keyText
 
                 val isHacker = KeyStyleRenderer.isHackerStyle(cachedKeyStyle, theme)
+                val bnShiftedGlyph = if (isDirectBangla && !isSymbols && !isNumpadMode) bnShiftMap[key] else null
                 val displayText = when {
                     key == "SPACE" -> when {
-                        isDirectBangla -> "বাংলা · স্পেস"
+                        isDirectBangla -> if (cachedBanglaLayout == "jatiyo") "বাংলা · জাতীয়" else "বাংলা · প্রভাত"
                         isBanglaMode -> "ফনেটিক · স্পেস"
                         activeFont != FancyFont.NORMAL -> TextToolsEngine.styleText("KeyForge", activeFont)
                         isHacker -> ">_ KEYFORGE"
@@ -1386,6 +1453,7 @@ class KeyForgeIME : InputMethodService() {
                     }
                     key == "⇧" && isCapsLock -> "⇪"
                     key == "⇧" && isShifted -> "⬆"
+                    bnShiftedGlyph != null && (isShifted || isCapsLock) -> bnShiftedGlyph
                     (isShifted || isCapsLock) && key.length == 1 && key[0].isLetter() && !isDirectBangla -> {
                         val up = key.uppercase()
                         if (activeFont != FancyFont.NORMAL && !isBanglaMode) TextToolsEngine.styleText(up, activeFont) else up
@@ -1397,6 +1465,7 @@ class KeyForgeIME : InputMethodService() {
                 }
 
                 val cornerHint = when {
+                    bnShiftedGlyph != null -> if (isShifted || isCapsLock) key else bnShiftedGlyph
                     showBnHints -> banglaHintMap[key]
                     !isSymbols && !isDirectBangla && !isNumberRow && !showNumbers -> longPressAltMap[key]
                     else -> null
@@ -1422,7 +1491,7 @@ class KeyForgeIME : InputMethodService() {
                         key == "SPACE" -> 12f
                         isNumberRow -> 14f
                         key.length > 1 -> 12.5f
-                        isDirectBangla -> 16f
+                        isDirectBangla -> 16.5f
                         else -> 18f
                     }
                     val keyFont = if (isHacker) Typeface.MONOSPACE else Typeface.DEFAULT
@@ -1438,17 +1507,11 @@ class KeyForgeIME : InputMethodService() {
                 }
                 keyFrame.addView(mainLabel)
 
-                if (key == "⇧") {
-                    shiftKeyFrame = keyFrame
-                    shiftKeyLabel = mainLabel
-                } else if (key.length == 1 && key[0].isLetter()) {
-                    letterKeyLabels.add(key to mainLabel)
-                }
-
+                var hintViewRef: TextView? = null
                 if (cornerHint != null) {
-                    keyFrame.addView(TextView(this).apply {
+                    val hv = TextView(this).apply {
                         text = cornerHint
-                        textSize = 9f
+                        textSize = if (isDirectBangla) 9.5f else 9f
                         if (isHacker) setTypeface(Typeface.MONOSPACE, Typeface.BOLD)
                         setTextColor(if (isAccent || isShiftLit) theme.accentText else theme.hintText)
                         includeFontPadding = false
@@ -1458,7 +1521,18 @@ class KeyForgeIME : InputMethodService() {
                             FrameLayout.LayoutParams.WRAP_CONTENT,
                             Gravity.TOP or Gravity.END
                         )
-                    })
+                    }
+                    hintViewRef = hv
+                    keyFrame.addView(hv)
+                }
+
+                if (key == "⇧") {
+                    shiftKeyFrame = keyFrame
+                    shiftKeyLabel = mainLabel
+                } else if (bnShiftedGlyph != null) {
+                    banglaShiftViews.add(Triple(key, mainLabel, hintViewRef))
+                } else if (key.length == 1 && key[0].isLetter() && !isDirectBangla) {
+                    letterKeyLabels.add(key to mainLabel)
                 }
 
                 when (key) {
@@ -1526,14 +1600,25 @@ class KeyForgeIME : InputMethodService() {
                     }
                     else -> {
                         val isSingleChar = key.length == 1
-                        val alt = if (!isSymbols) longPressAltMap[key] else null
+                        val alt = when {
+                            isSymbols -> null
+                            isDirectBangla -> bnShiftMap[key]
+                            else -> longPressAltMap[key]
+                        }
                         var longPressed = false
                         val longPressTask = Runnable {
                             if (alt != null) {
                                 longPressed = true
                                 playFeedback(keyFrame)
                                 showKeyPopup(keyFrame, alt, autoHideMs = 180)
-                                commitPlainText(alt)
+                                if (activeDrawer == DrawerMode.AI) {
+                                    flushPhoneticIntoAi()
+                                    aiPromptBuffer.append(alt)
+                                    updateAiPromptDisplay()
+                                    refreshStrip()
+                                } else {
+                                    commitPlainText(alt)
+                                }
                             }
                         }
                         keyFrame.setOnTouchListener { v, event ->
@@ -1542,10 +1627,10 @@ class KeyForgeIME : InputMethodService() {
                                     longPressed = false
                                     v.isPressed = true
                                     playFeedback(v)
-                                    val liveLabel = if (isSingleChar && key[0].isLetter() && (isShifted || isCapsLock)) {
-                                        key.uppercase()
-                                    } else {
-                                        displayText
+                                    val liveLabel = when {
+                                        isDirectBangla && (isShifted || isCapsLock) && bnShiftMap[key] != null -> bnShiftMap[key]!!
+                                        !isDirectBangla && isSingleChar && key[0].isLetter() && (isShifted || isCapsLock) -> key.uppercase()
+                                        else -> displayText
                                     }
                                     if (isSingleChar) showKeyPopup(v, liveLabel, autoHideMs = 0)
                                     if (alt != null) mainHandler.postDelayed(longPressTask, 380)
@@ -1583,13 +1668,23 @@ class KeyForgeIME : InputMethodService() {
         }
     }
 
-    /** Instant in-place shift update — avoids tearing down & rebuilding 40+ Views on every capital letter! */
+    /** Instant in-place shift update — avoids tearing down & rebuilding 40+ Views on every Shift tap! */
     private fun updateShiftStateInPlace() {
         val upper = isShifted || isCapsLock
         val fancy = activeFont != FancyFont.NORMAL && !isBanglaMode
         letterKeyLabels.forEach { (base, label) ->
             val raw = if (upper) base.uppercase() else base
             label.text = if (fancy) TextToolsEngine.styleText(raw, activeFont) else raw
+        }
+        if (isDirectBangla) {
+            val bnMap = currentBanglaShiftMap()
+            banglaShiftViews.forEach { (base, mainTv, hintTv) ->
+                val shifted = bnMap[base]
+                if (shifted != null) {
+                    mainTv.text = if (upper) shifted else base
+                    hintTv?.text = if (upper) base else shifted
+                }
+            }
         }
         val sf = shiftKeyFrame
         val sl = shiftKeyLabel
@@ -1714,7 +1809,11 @@ class KeyForgeIME : InputMethodService() {
                 }
             }
             else -> {
-                val rawOut = if ((isShifted || isCapsLock) && !isDirectBangla) key.uppercase() else key
+                val rawOut = when {
+                    isDirectBangla && !isSymbols && !isNumpadMode && (isShifted || isCapsLock) -> currentBanglaShiftMap()[key] ?: key
+                    (isShifted || isCapsLock) && !isDirectBangla -> key.uppercase()
+                    else -> key
+                }
                 if (activeDrawer == DrawerMode.AI) {
                     aiStatusMsg = ""
                     if (isBanglaMode && !isDirectBangla && !isSymbols && !isNumpadMode && key.length == 1 && key[0].isLetter()) {
@@ -1954,7 +2053,12 @@ class KeyForgeIME : InputMethodService() {
                     refreshStrip()
                 })
             }
-            banglaKars.forEach { kar ->
+            val stripItems = when {
+                isDirectBangla && cachedBanglaLayout == "jatiyo" -> jatiyoKarStrip
+                isDirectBangla -> probhatKarStrip
+                else -> banglaKars
+            }
+            stripItems.forEach { kar ->
                 stripRow.addView(TextView(this).apply {
                     text = kar
                     textSize = 14f
@@ -2002,7 +2106,6 @@ class KeyForgeIME : InputMethodService() {
 
         // App-Aware Context Shortcut Strip
         val contextChips = when (appContext) {
-            AppContext.BROWSER -> listOf("https://", ".com", ".bd", "www.")
             AppContext.DEV -> listOf("{}", "()", "=>", "!=", ";")
             AppContext.CHAT -> listOf("আসছি", "ধন্যবাদ!", "ঠিক আছে", "😂")
             AppContext.GENERAL -> emptyList()
