@@ -24,6 +24,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var statusBanner: TextView
     private lateinit var keyStatsView: TextView
     private lateinit var themeStrip: LinearLayout
+    private lateinit var styleStrip: LinearLayout
     private lateinit var heightRow: LinearLayout
     private lateinit var handRow: LinearLayout
     private lateinit var macroListLayout: LinearLayout
@@ -48,14 +49,15 @@ class MainActivity : AppCompatActivity() {
             setPadding(0, 0, 0, dp(16))
 
             addView(TextView(this@MainActivity).apply {
-                text = "K"
-                textSize = 22f
+                text = ">_"
+                textSize = 18f
                 gravity = Gravity.CENTER
-                setTypeface(Typeface.DEFAULT_BOLD)
-                setTextColor(Color.parseColor("#090B10"))
+                setTypeface(Typeface.MONOSPACE, Typeface.BOLD)
+                setTextColor(Color.parseColor("#020A05"))
                 background = GradientDrawable().apply {
-                    setColor(Color.parseColor("#F59E0B"))
-                    cornerRadius = dp(12).toFloat()
+                    setColor(Color.parseColor("#00FF66"))
+                    cornerRadius = dp(6).toFloat()
+                    setStroke(dp(1), Color.parseColor("#66FF99"))
                 }
                 layoutParams = LinearLayout.LayoutParams(dp(46), dp(46)).apply {
                     marginEnd = dp(12)
@@ -65,15 +67,16 @@ class MainActivity : AppCompatActivity() {
             addView(LinearLayout(this@MainActivity).apply {
                 orientation = LinearLayout.VERTICAL
                 addView(TextView(this@MainActivity).apply {
-                    text = "KeyForge Smart Keyboard"
-                    textSize = 21f
-                    setTypeface(Typeface.DEFAULT_BOLD)
-                    setTextColor(Color.WHITE)
+                    text = "KeyForge Terminal IME"
+                    textSize = 20f
+                    setTypeface(Typeface.MONOSPACE, Typeface.BOLD)
+                    setTextColor(Color.parseColor("#00FF66"))
                 })
                 addView(TextView(this@MainActivity).apply {
-                    text = "3D Keycaps · Bangla Phonetic · AI · Stego · Morse"
-                    textSize = 12f
-                    setTextColor(Color.parseColor("#94A3B8"))
+                    text = "Hacker Keycaps · Bangla · AI · Stego · Morse"
+                    textSize = 11.5f
+                    setTypeface(Typeface.MONOSPACE)
+                    setTextColor(Color.parseColor("#4ADE80"))
                 })
             })
         }
@@ -120,13 +123,20 @@ class MainActivity : AppCompatActivity() {
             addView(testInput)
         }
 
-        // 3. Visual Theme Selector
+        // 3. Visual Theme & Button Style Selector
         val themeScroll = HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false }
         themeStrip = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         themeScroll.addView(themeStrip)
+        val styleScroll = HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false }
+        styleStrip = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        styleScroll.addView(styleStrip)
         val themeCard = makeCard().apply {
-            addView(sectionTitle("৩. কীবোর্ড থিম (5 Themes)"))
+            addView(sectionTitle("৩. কীবোর্ড থিম ও বাটন স্টাইল"))
+            addView(subLabel("থিম বাছাই করুন (7 Themes · Matrix ও Cyber Deck হ্যাকার থিম)"))
             addView(themeScroll)
+            addView(spacer(12))
+            addView(subLabel("বাটন স্টাইল বাছাই করুন (9 Button Styles)"))
+            addView(styleScroll)
         }
 
         // 4. Layout & Preferences Card
@@ -402,6 +412,7 @@ class MainActivity : AppCompatActivity() {
         setContentView(rootScroll)
 
         renderThemes()
+        renderStyles()
         renderHeightRow()
         renderHandRow()
         renderMacros()
@@ -424,9 +435,9 @@ class MainActivity : AppCompatActivity() {
                 background = GradientDrawable().apply {
                     setColor(t.canvasBg)
                     cornerRadius = dp(10).toFloat()
-                    setStroke(dp(if (selected) 2 else 1), if (selected) Color.parseColor("#F59E0B") else t.border)
+                    setStroke(dp(if (selected) 2 else 1), if (selected) t.accentTop else t.border)
                 }
-                layoutParams = LinearLayout.LayoutParams(dp(92), LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                layoutParams = LinearLayout.LayoutParams(dp(96), LinearLayout.LayoutParams.WRAP_CONTENT).apply {
                     marginEnd = dp(8)
                 }
                 addView(LinearLayout(this@MainActivity).apply {
@@ -438,16 +449,111 @@ class MainActivity : AppCompatActivity() {
                 })
                 addView(TextView(this@MainActivity).apply {
                     text = t.name + if (selected) " ✓" else ""
-                    textSize = 11.5f
-                    setTypeface(Typeface.DEFAULT_BOLD)
+                    textSize = 11.2f
+                    maxLines = 1
+                    setTypeface(if (t.id == KeyThemes.MATRIX.id || t.id == KeyThemes.CYBERDECK.id) Typeface.MONOSPACE else Typeface.DEFAULT, Typeface.BOLD)
                     setTextColor(t.keyText)
                 })
                 setOnClickListener {
                     ImePrefs.setThemeId(this@MainActivity, t.id)
                     renderThemes()
+                    renderStyles()
+                    updateImeStatus()
                 }
             }
             themeStrip.addView(card)
+        }
+    }
+
+    private fun renderStyles() {
+        styleStrip.removeAllViews()
+        val currentStyleId = ImePrefs.getKeyStyleId(this)
+        val activeTheme = KeyThemes.byId(ImePrefs.getThemeId(this))
+        val density = resources.displayMetrics.density
+
+        KeyStyle.ALL.forEach { st ->
+            val selected = st.id == currentStyleId
+            val isHacker = KeyStyleRenderer.isHackerStyle(st, activeTheme)
+            val card = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                gravity = Gravity.CENTER
+                setPadding(dp(10), dp(10), dp(10), dp(9))
+                background = GradientDrawable().apply {
+                    setColor(activeTheme.canvasBg)
+                    cornerRadius = if (st == KeyStyle.TERMINAL || st == KeyStyle.SHARP) dp(4).toFloat() else dp(10).toFloat()
+                    setStroke(
+                        dp(if (selected) 2 else 1),
+                        if (selected) activeTheme.accentTop else activeTheme.border
+                    )
+                }
+                layoutParams = LinearLayout.LayoutParams(dp(118), LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                    marginEnd = dp(8)
+                }
+
+                // Live miniature keycap preview row
+                addView(LinearLayout(this@MainActivity).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER
+                    setPadding(0, 0, 0, dp(7))
+                    addView(miniKeyCap("অ", st, activeTheme, density, isAccent = false))
+                    addView(miniKeyCap("K", st, activeTheme, density, isAccent = false))
+                    addView(miniKeyCap("↵", st, activeTheme, density, isAccent = true))
+                })
+
+                addView(TextView(this@MainActivity).apply {
+                    text = st.label + if (selected) " ✓" else ""
+                    textSize = 11f
+                    maxLines = 1
+                    setTypeface(if (isHacker) Typeface.MONOSPACE else Typeface.DEFAULT, Typeface.BOLD)
+                    setTextColor(activeTheme.keyText)
+                })
+                addView(TextView(this@MainActivity).apply {
+                    text = st.bnHint
+                    textSize = 10f
+                    maxLines = 1
+                    setTextColor(activeTheme.hintText)
+                })
+
+                setOnClickListener {
+                    ImePrefs.setKeyStyleId(this@MainActivity, st.id)
+                    renderStyles()
+                    updateImeStatus()
+                }
+            }
+            styleStrip.addView(card)
+        }
+    }
+
+    private fun miniKeyCap(
+        label: String,
+        style: KeyStyle,
+        theme: KeyTheme,
+        density: Float,
+        isAccent: Boolean
+    ): TextView = TextView(this).apply {
+        val isHacker = KeyStyleRenderer.isHackerStyle(style, theme)
+        text = label
+        textSize = 11.5f
+        gravity = Gravity.CENTER
+        includeFontPadding = false
+        setTypeface(if (isHacker) Typeface.MONOSPACE else Typeface.DEFAULT, Typeface.BOLD)
+        setTextColor(if (isAccent) theme.accentText else theme.keyText)
+        setPadding(0, 0, 0, dp(KeyStyleRenderer.lipOffsetDp(style)))
+        background = KeyStyleRenderer.build(
+            density = density,
+            style = style,
+            theme = theme,
+            topColor = if (isAccent) theme.accentTop else theme.keyTop,
+            lipColor = if (isAccent) theme.accentLip else theme.keyLip,
+            pressedColor = if (isAccent) theme.accentPressed else theme.keyPressed,
+            strokeColor = theme.border,
+            baseRadiusDp = 6,
+            isAccent = isAccent,
+            isMod = false
+        )
+        layoutParams = LinearLayout.LayoutParams(dp(28), dp(26)).apply {
+            marginStart = dp(2)
+            marginEnd = dp(2)
         }
     }
 
@@ -614,7 +720,9 @@ class MainActivity : AppCompatActivity() {
         val macroCount = ImePrefs.getMacros(this).size
         val learnedCount = ImePrefs.getLearnedWords(this).size
         val aiName = AiProvider.byId(ImePrefs.getAiProvider(this)).label
-        keyStatsView.text = "Keys: $total  ·  AI: $aiName  ·  Macros: $macroCount  ·  Learned: $learnedCount  ·  Theme: ${KeyThemes.byId(ImePrefs.getThemeId(this)).name}"
+        val themeName = KeyThemes.byId(ImePrefs.getThemeId(this)).name
+        val styleName = KeyStyle.byId(ImePrefs.getKeyStyleId(this)).label
+        keyStatsView.text = "Keys: $total  ·  AI: $aiName  ·  Macros: $macroCount  ·  Theme: $themeName  ·  Style: $styleName"
     }
 
     private fun makeCard(): LinearLayout = LinearLayout(this).apply {

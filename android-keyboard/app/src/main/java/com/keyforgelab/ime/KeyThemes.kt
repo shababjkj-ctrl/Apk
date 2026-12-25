@@ -1,6 +1,10 @@
 package com.keyforgelab.ime
 
 import android.graphics.Color
+import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.LayerDrawable
+import android.graphics.drawable.StateListDrawable
+import kotlin.math.roundToInt
 
 data class KeyTheme(
     val id: String,
@@ -135,7 +139,339 @@ object KeyThemes {
         popupText = Color.parseColor("#08121E")
     )
 
-    val ALL: List<KeyTheme> = listOf(OBSIDIAN, AMOLED, RETRO, MATCHA, COBALT)
+    val MATRIX = KeyTheme(
+        id = "matrix",
+        name = "Matrix",
+        canvasBg = Color.parseColor("#020604"),
+        toolbarBg = Color.parseColor("#040B07"),
+        keyTop = Color.parseColor("#06130B"),
+        keyLip = Color.parseColor("#004D1F"),
+        keyPressed = Color.parseColor("#0E3D22"),
+        modTop = Color.parseColor("#040D08"),
+        modLip = Color.parseColor("#003816"),
+        modPressed = Color.parseColor("#0A2E19"),
+        accentTop = Color.parseColor("#00FF66"),
+        accentLip = Color.parseColor("#00993D"),
+        accentPressed = Color.parseColor("#66FF99"),
+        keyText = Color.parseColor("#00FF66"),
+        hintText = Color.parseColor("#2DD477"),
+        accentText = Color.parseColor("#020A05"),
+        border = Color.parseColor("#0D5C2E"),
+        popupBg = Color.parseColor("#00FF66"),
+        popupText = Color.parseColor("#020A05")
+    )
 
-    fun byId(id: String): KeyTheme = ALL.find { it.id == id } ?: OBSIDIAN
+    val CYBERDECK = KeyTheme(
+        id = "cyberdeck",
+        name = "Cyber Deck",
+        canvasBg = Color.parseColor("#04070D"),
+        toolbarBg = Color.parseColor("#070D17"),
+        keyTop = Color.parseColor("#091322"),
+        keyLip = Color.parseColor("#004D61"),
+        keyPressed = Color.parseColor("#0F2C45"),
+        modTop = Color.parseColor("#060C16"),
+        modLip = Color.parseColor("#003647"),
+        modPressed = Color.parseColor("#0B2136"),
+        accentTop = Color.parseColor("#00F0FF"),
+        accentLip = Color.parseColor("#008FA3"),
+        accentPressed = Color.parseColor("#66F6FF"),
+        keyText = Color.parseColor("#7DF9FF"),
+        hintText = Color.parseColor("#22D3EE"),
+        accentText = Color.parseColor("#031016"),
+        border = Color.parseColor("#0C4A5E"),
+        popupBg = Color.parseColor("#00F0FF"),
+        popupText = Color.parseColor("#031016")
+    )
+
+    val ALL: List<KeyTheme> = listOf(MATRIX, CYBERDECK, OBSIDIAN, AMOLED, RETRO, MATCHA, COBALT)
+
+    fun byId(id: String): KeyTheme = ALL.find { it.id == id } ?: MATRIX
 }
+
+enum class KeyStyle(val id: String, val label: String, val bnHint: String) {
+    TERMINAL("terminal", "Hacker Term", "হ্যাকার টার্মিনাল"),
+    SCULPTED("sculpted", "3D Keycap", "উঁচু ৩ডি"),
+    PILL("pill", "Pill Round", "গোল ক্যাপসুল"),
+    FLAT("flat", "Minimal Flat", "ফ্ল্যাট"),
+    BORDERLESS("borderless", "Borderless", "বর্ডার ছাড়া"),
+    SHARP("sharp", "Sharp Cyber", "কোণাকুনি"),
+    NEON("neon", "Neon Outline", "নিয়ন বর্ডার"),
+    GLASS("glass", "Soft Glass", "গ্লাস গ্রেডিয়েন্ট"),
+    ELEVATED("elevated", "Tall 3D", "বড় ৩ডি বাটন");
+
+    companion object {
+        val ALL: List<KeyStyle> = values().toList()
+        fun byId(id: String): KeyStyle = ALL.find { it.id == id } ?: TERMINAL
+    }
+}
+
+object KeyStyleRenderer {
+
+    fun isHackerStyle(style: KeyStyle, theme: KeyTheme): Boolean =
+        style == KeyStyle.TERMINAL || theme.id == KeyThemes.MATRIX.id || theme.id == KeyThemes.CYBERDECK.id
+
+    fun lipOffsetDp(style: KeyStyle): Int = when (style) {
+        KeyStyle.ELEVATED -> 3
+        KeyStyle.SCULPTED, KeyStyle.SHARP, KeyStyle.TERMINAL -> 2
+        else -> 0
+    }
+
+    fun build(
+        density: Float,
+        style: KeyStyle,
+        theme: KeyTheme,
+        topColor: Int,
+        lipColor: Int,
+        pressedColor: Int,
+        strokeColor: Int,
+        baseRadiusDp: Int,
+        isAccent: Boolean = false,
+        isMod: Boolean = false
+    ): StateListDrawable {
+        fun dp(v: Int): Int = (v * density).roundToInt()
+
+        val r = when (style) {
+            KeyStyle.PILL -> dp(24).toFloat()
+            KeyStyle.SHARP, KeyStyle.TERMINAL -> dp(2).toFloat()
+            KeyStyle.GLASS -> dp((baseRadiusDp + 4).coerceAtLeast(10)).toFloat()
+            KeyStyle.ELEVATED -> dp((baseRadiusDp + 2).coerceAtLeast(9)).toFloat()
+            KeyStyle.NEON, KeyStyle.BORDERLESS -> dp((baseRadiusDp + 2).coerceAtLeast(9)).toFloat()
+            else -> dp(baseRadiusDp).toFloat()
+        }
+
+        val (normalDrawable, pressedDrawable) = when (style) {
+            KeyStyle.TERMINAL -> {
+                val glowStroke = when {
+                    isAccent -> theme.accentTop
+                    isMod -> blendColor(theme.accentTop, strokeColor, 0.58f)
+                    else -> blendColor(theme.accentTop, strokeColor, 0.38f)
+                }
+                val glowLip = if (isAccent) {
+                    darken(theme.accentTop, 0.35f)
+                } else {
+                    blendColor(theme.accentTop, lipColor, 0.28f)
+                }
+                val lip = GradientDrawable().apply {
+                    setColor(glowLip)
+                    cornerRadius = r
+                }
+                val face = GradientDrawable(
+                    GradientDrawable.Orientation.TOP_BOTTOM,
+                    intArrayOf(
+                        if (isAccent) topColor else lighten(topColor, 0.04f),
+                        if (isAccent) darken(topColor, 0.12f) else darken(topColor, 0.28f)
+                    )
+                ).apply {
+                    cornerRadius = r
+                    setStroke(dp(1), glowStroke)
+                }
+                val pFace = GradientDrawable().apply {
+                    setColor(if (isAccent) pressedColor else blendColor(theme.accentTop, pressedColor, 0.32f))
+                    cornerRadius = r
+                    setStroke(dp(2), theme.accentTop)
+                }
+                val n = LayerDrawable(arrayOf(lip, face)).apply {
+                    setLayerInset(1, 0, 0, 0, dp(2))
+                }
+                val p = LayerDrawable(arrayOf(lip, pFace)).apply {
+                    setLayerInset(1, 0, dp(1), 0, dp(1))
+                }
+                n to p
+            }
+
+            KeyStyle.FLAT -> {
+                val n = GradientDrawable().apply {
+                    setColor(topColor)
+                    cornerRadius = r
+                    setStroke(dp(1), adjustAlpha(strokeColor, 0.7f))
+                }
+                val p = GradientDrawable().apply {
+                    setColor(pressedColor)
+                    cornerRadius = r
+                    setStroke(dp(1), theme.accentTop)
+                }
+                n to p
+            }
+
+            KeyStyle.BORDERLESS -> {
+                val normalFill = when {
+                    isAccent -> topColor
+                    isMod -> adjustAlpha(topColor, 0.55f)
+                    else -> Color.TRANSPARENT
+                }
+                val n = GradientDrawable().apply {
+                    setColor(normalFill)
+                    cornerRadius = r
+                }
+                val p = GradientDrawable().apply {
+                    setColor(if (isAccent) pressedColor else adjustAlpha(pressedColor, 0.85f))
+                    cornerRadius = r
+                }
+                n to p
+            }
+
+            KeyStyle.PILL -> {
+                val lip = GradientDrawable().apply {
+                    setColor(adjustAlpha(lipColor, 0.85f))
+                    cornerRadius = r
+                }
+                val face = GradientDrawable().apply {
+                    setColor(topColor)
+                    cornerRadius = r
+                    setStroke(dp(1), strokeColor)
+                }
+                val pFace = GradientDrawable().apply {
+                    setColor(pressedColor)
+                    cornerRadius = r
+                    setStroke(dp(1), theme.accentTop)
+                }
+                val n = LayerDrawable(arrayOf(lip, face)).apply {
+                    setLayerInset(1, 0, 0, 0, dp(1))
+                }
+                val p = LayerDrawable(arrayOf(lip, pFace)).apply {
+                    setLayerInset(1, 0, dp(1), 0, 0)
+                }
+                n to p
+            }
+
+            KeyStyle.SHARP -> {
+                val lip = GradientDrawable().apply {
+                    setColor(lipColor)
+                    cornerRadius = r
+                }
+                val face = GradientDrawable().apply {
+                    setColor(topColor)
+                    cornerRadius = r
+                    setStroke(dp(1), blendColor(strokeColor, theme.accentTop, if (isAccent) 0.6f else 0.25f))
+                }
+                val pFace = GradientDrawable().apply {
+                    setColor(pressedColor)
+                    cornerRadius = r
+                    setStroke(dp(2), theme.accentTop)
+                }
+                val n = LayerDrawable(arrayOf(lip, face)).apply {
+                    setLayerInset(1, 0, 0, 0, dp(2))
+                }
+                val p = LayerDrawable(arrayOf(lip, pFace)).apply {
+                    setLayerInset(1, 0, dp(2), 0, 0)
+                }
+                n to p
+            }
+
+            KeyStyle.NEON -> {
+                val borderCol = if (isAccent) {
+                    theme.accentTop
+                } else if (isMod) {
+                    blendColor(theme.accentTop, strokeColor, 0.55f)
+                } else {
+                    blendColor(theme.accentTop, strokeColor, 0.42f)
+                }
+                val n = GradientDrawable().apply {
+                    setColor(if (isAccent) topColor else adjustAlpha(topColor, 0.28f))
+                    cornerRadius = r
+                    setStroke(dp(if (isAccent) 2 else 1), borderCol)
+                }
+                val p = GradientDrawable().apply {
+                    setColor(if (isAccent) pressedColor else adjustAlpha(theme.accentTop, 0.35f))
+                    cornerRadius = r
+                    setStroke(dp(2), theme.accentTop)
+                }
+                n to p
+            }
+
+            KeyStyle.GLASS -> {
+                val topGrad = lighten(topColor, 0.16f)
+                val botGrad = darken(topColor, 0.10f)
+                val rim = blendColor(Color.WHITE, strokeColor, 0.32f)
+                val n = GradientDrawable(
+                    GradientDrawable.Orientation.TOP_BOTTOM,
+                    intArrayOf(adjustAlpha(topGrad, 0.90f), adjustAlpha(botGrad, 0.78f))
+                ).apply {
+                    cornerRadius = r
+                    setStroke(dp(1), adjustAlpha(rim, 0.75f))
+                }
+                val p = GradientDrawable(
+                    GradientDrawable.Orientation.TOP_BOTTOM,
+                    intArrayOf(adjustAlpha(lighten(pressedColor, 0.12f), 0.95f), adjustAlpha(pressedColor, 0.90f))
+                ).apply {
+                    cornerRadius = r
+                    setStroke(dp(1), theme.accentTop)
+                }
+                n to p
+            }
+
+            KeyStyle.ELEVATED -> {
+                val lip = GradientDrawable().apply {
+                    setColor(darken(lipColor, 0.15f))
+                    cornerRadius = r
+                }
+                val face = GradientDrawable(
+                    GradientDrawable.Orientation.TOP_BOTTOM,
+                    intArrayOf(lighten(topColor, 0.08f), topColor)
+                ).apply {
+                    cornerRadius = r
+                    setStroke(dp(1), strokeColor)
+                }
+                val pFace = GradientDrawable().apply {
+                    setColor(pressedColor)
+                    cornerRadius = r
+                    setStroke(dp(1), theme.accentTop)
+                }
+                val n = LayerDrawable(arrayOf(lip, face)).apply {
+                    setLayerInset(1, 0, 0, 0, dp(4))
+                }
+                val p = LayerDrawable(arrayOf(lip, pFace)).apply {
+                    setLayerInset(1, 0, dp(3), 0, dp(1))
+                }
+                n to p
+            }
+
+            KeyStyle.SCULPTED -> {
+                val lip = GradientDrawable().apply {
+                    setColor(lipColor)
+                    cornerRadius = r
+                }
+                val face = GradientDrawable().apply {
+                    setColor(topColor)
+                    cornerRadius = r
+                    setStroke(dp(1), strokeColor)
+                }
+                val pFace = GradientDrawable().apply {
+                    setColor(pressedColor)
+                    cornerRadius = r
+                    setStroke(dp(1), theme.accentTop)
+                }
+                val n = LayerDrawable(arrayOf(lip, face)).apply {
+                    setLayerInset(1, 0, 0, 0, dp(2))
+                }
+                val p = LayerDrawable(arrayOf(lip, pFace)).apply {
+                    setLayerInset(1, 0, dp(1), 0, dp(1))
+                }
+                n to p
+            }
+        }
+
+        return StateListDrawable().apply {
+            addState(intArrayOf(android.R.attr.state_pressed), pressedDrawable)
+            addState(intArrayOf(), normalDrawable)
+        }
+    }
+
+    private fun adjustAlpha(color: Int, factor: Float): Int {
+        val alpha = (Color.alpha(color) * factor).roundToInt().coerceIn(0, 255)
+        return Color.argb(alpha, Color.red(color), Color.green(color), Color.blue(color))
+    }
+
+    private fun blendColor(c1: Int, c2: Int, ratio: Float): Int {
+        val inv = 1f - ratio
+        val r = (Color.red(c1) * ratio + Color.red(c2) * inv).roundToInt().coerceIn(0, 255)
+        val g = (Color.green(c1) * ratio + Color.green(c2) * inv).roundToInt().coerceIn(0, 255)
+        val b = (Color.blue(c1) * ratio + Color.blue(c2) * inv).roundToInt().coerceIn(0, 255)
+        return Color.argb(255, r, g, b)
+    }
+
+    private fun lighten(color: Int, amount: Float): Int = blendColor(Color.WHITE, color, amount)
+    private fun darken(color: Int, amount: Float): Int = blendColor(Color.BLACK, color, amount)
+}
+
+

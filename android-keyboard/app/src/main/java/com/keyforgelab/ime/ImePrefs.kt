@@ -13,6 +13,7 @@ object ImePrefs {
     private const val KEY_AI_MODEL = "gemini_model"
     private const val KEY_AI_BASE_URL = "ai_base_url"
     private const val KEY_THEME = "ime_theme"
+    private const val KEY_STYLE = "ime_key_style"
     private const val KEY_HEIGHT = "ime_height"
     private const val KEY_HAND_MODE = "ime_hand_mode"
     private const val KEY_HAPTIC = "ime_haptic"
@@ -69,10 +70,17 @@ object ImePrefs {
     }
 
     fun getThemeId(context: Context): String =
-        prefs(context).getString(KEY_THEME, "obsidian") ?: "obsidian"
+        prefs(context).getString(KEY_THEME, KeyThemes.MATRIX.id) ?: KeyThemes.MATRIX.id
 
     fun setThemeId(context: Context, id: String) {
         prefs(context).edit().putString(KEY_THEME, id).apply()
+    }
+
+    fun getKeyStyleId(context: Context): String =
+        prefs(context).getString(KEY_STYLE, KeyStyle.TERMINAL.id) ?: KeyStyle.TERMINAL.id
+
+    fun setKeyStyleId(context: Context, id: String) {
+        prefs(context).edit().putString(KEY_STYLE, id).apply()
     }
 
     fun getHeightMode(context: Context): String =
