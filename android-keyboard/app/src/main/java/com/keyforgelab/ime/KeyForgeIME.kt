@@ -42,7 +42,7 @@ class KeyForgeIME : InputMethodService() {
     }
 
     private enum class EmojiTab {
-        SMILEYS, PEOPLE, ANIMALS, FOOD, TRAVEL, ACTIVITY, OBJECTS, SYMBOLS, COMBOS, ART
+        SMILEYS, PEOPLE, ROLES, TONES, ANIMALS, FOOD, TRAVEL, ACTIVITY, OBJECTS, SYMBOLS, FLAGS, COMBOS, ART
     }
 
     private enum class AppContext {
@@ -51,8 +51,8 @@ class KeyForgeIME : InputMethodService() {
 
     private val mainHandler = Handler(Looper.getMainLooper())
 
-    private var theme: KeyTheme = KeyThemes.CYBER_BLUE
-    private var cachedKeyStyle: KeyStyle = KeyStyle.TERMINAL
+    private var theme: KeyTheme = KeyThemes.MONO_PRO
+    private var cachedKeyStyle: KeyStyle = KeyStyle.LUXE
     private var cachedBanglaLayout: String = "probhat"
     private var activeDrawer: DrawerMode = DrawerMode.NONE
     private var emojiTab: EmojiTab = EmojiTab.SMILEYS
@@ -204,20 +204,22 @@ class KeyForgeIME : InputMethodService() {
 
     private val banglaKars = listOf("া", "ি", "ী", "ু", "ূ", "ৃ", "ে", "ৈ", "ো", "ৌ", "্", "ং", "ঃ", "ঁ", "।", "৳", "অ", "আ", "ই", "ঈ", "উ", "ঊ", "ঋ", "এ", "ঐ", "ও", "ঔ")
 
-    // Ridmik Probhat (প্রভাত) exact normal -> Shift character map
+    // Ridmik Probhat (প্রভাত) exact normal -> Shift character map (all essential kars on main rows!)
     private val probhatShiftMap = mapOf(
         "দ" to "ধ", "ূ" to "ঊ", "ী" to "ঈ", "র" to "ড়", "ট" to "ঠ",
         "এ" to "ঐ", "ু" to "উ", "ি" to "ই", "ও" to "ঔ", "প" to "ফ",
         "া" to "অ", "স" to "ষ", "ড" to "ঢ", "ত" to "থ", "গ" to "ঘ",
-        "হ" to "ঃ", "জ" to "ঝ", "ক" to "খ", "ল" to "ং",
+        "হ" to "ঃ", "জ" to "ঝ", "ক" to "খ", "ল" to "ং", "ে" to "ৈ",
         "য়" to "য", "শ" to "ঢ়", "চ" to "ছ", "আ" to "ঋ", "ব" to "ভ",
-        "ন" to "ণ", "ম" to "ঙ",
-        "।" to ",", "্" to "ঁ"
+        "ন" to "ণ", "ম" to "ঙ", "ো" to "ৌ",
+        "।" to ",", "্" to "ঁ", "ৃ" to "ৎ"
     )
+    // 1-tap যুক্তাক্ষর (Conjuncts) & quick rare chars strip just like Ridmik Keyboard
     private val probhatKarStrip = listOf(
-        "ে", "ৈ", "ো", "ৌ", "্", "ৃ", "ঞ", "ৎ", "ঁ", "ং", "ঃ", "৳",
-        ",", "?", "!", "১", "২", "৩", "৪", "৫", "৬", "৭", "৮", "৯", "০",
-        "অ", "আ", "ই", "ঈ", "উ", "ঊ", "ঋ", "এ", "ঐ", "ও", "ঔ"
+        "ক্ষ", "জ্ঞ", "ত্র", "শ্র", "ন্ত", "ন্দ", "স্ত", "ক্ত", "ঙ্গ", "ত্ত",
+        "দ্ধ", "স্থ", "প্র", "ক্র", "ব্র", "ন্ন", "ল্ল", "ম্ম", "ট্ট", "ষ্ণ",
+        "ঞ্জ", "ঞ", "ৎ", "ঁ", "ং", "ঃ", "৳", ",", "?", "!",
+        "১", "২", "৩", "৪", "৫", "৬", "৭", "৮", "৯", "০"
     )
 
     // Ridmik Jatiyo (জাতীয় / National) normal -> Shift character map
@@ -228,12 +230,13 @@ class KeyForgeIME : InputMethodService() {
         "প" to "ফ", "র" to "ড়", "ক" to "খ", "ত" to "থ", "চ" to "ছ",
         "ং" to "ঙ", "ম" to "শ", "ন" to "ণ", "ট" to "ঠ", "ল" to "ষ",
         "স" to "ড", "য" to "য়", "ড়" to "ঢ",
-        "।" to "?", "," to "!"
+        "।" to "?", "," to "!", "ৃ" to "ঋ"
     )
     private val jatiyoKarStrip = listOf(
-        "ৃ", "ঋ", "ঞ", "ৎ", "ঁ", "ঢ়", "৳",
-        "১", "২", "৩", "৪", "৫", "৬", "৭", "৮", "৯", "০",
-        "অ", "আ", "ই", "ঈ", "উ", "ঊ", "এ", "ঐ", "ও", "ঔ", "ং", "ঃ", "।"
+        "ক্ষ", "জ্ঞ", "ত্র", "শ্র", "ন্ত", "ন্দ", "স্ত", "ক্ত", "ঙ্গ", "ত্ত",
+        "দ্ধ", "স্থ", "প্র", "ক্র", "ব্র", "ন্ন", "ল্ল", "ম্ম", "ট্ট", "ষ্ণ",
+        "ঞ্জ", "ঞ", "ৎ", "ঁ", "ঢ়", "৳", "?", "!",
+        "১", "২", "৩", "৪", "৫", "৬", "৭", "৮", "৯", "০"
     )
 
     private fun currentBanglaShiftMap(): Map<String, String> =
@@ -1002,14 +1005,17 @@ class KeyForgeIME : InputMethodService() {
             val tabs = listOf(
                 EmojiTab.SMILEYS to "😀",
                 EmojiTab.PEOPLE to "❤️",
+                EmojiTab.ROLES to "🧑‍💻",
+                EmojiTab.TONES to "👌🏼",
                 EmojiTab.ANIMALS to "🐶",
                 EmojiTab.FOOD to "🍔",
                 EmojiTab.TRAVEL to "🚀",
                 EmojiTab.ACTIVITY to "🎮",
                 EmojiTab.OBJECTS to "💻",
-                EmojiTab.SYMBOLS to "🔵",
-                EmojiTab.COMBOS to "✨ Combos",
-                EmojiTab.ART to "🎨 Art"
+                EmojiTab.SYMBOLS to "◆",
+                EmojiTab.FLAGS to "🇧🇩",
+                EmojiTab.COMBOS to "✨",
+                EmojiTab.ART to "🎨"
             )
             tabs.forEach { (tab, label) ->
                 addView(makeChip(label, emojiTab == tab) {
@@ -1123,12 +1129,15 @@ class KeyForgeIME : InputMethodService() {
         val content: View = when (emojiTab) {
             EmojiTab.SMILEYS -> fastEmojiRows(TextToolsEngine.EMOJI_SMILEYS)
             EmojiTab.PEOPLE -> fastEmojiRows(TextToolsEngine.EMOJI_PEOPLE)
+            EmojiTab.ROLES -> fastEmojiRows(TextToolsEngine.EMOJI_ROLES)
+            EmojiTab.TONES -> fastEmojiRows(TextToolsEngine.EMOJI_TONES)
             EmojiTab.ANIMALS -> fastEmojiRows(TextToolsEngine.EMOJI_ANIMALS)
             EmojiTab.FOOD -> fastEmojiRows(TextToolsEngine.EMOJI_FOOD)
             EmojiTab.TRAVEL -> fastEmojiRows(TextToolsEngine.EMOJI_TRAVEL)
             EmojiTab.ACTIVITY -> fastEmojiRows(TextToolsEngine.EMOJI_ACTIVITY)
             EmojiTab.OBJECTS -> fastEmojiRows(TextToolsEngine.EMOJI_OBJECTS)
             EmojiTab.SYMBOLS -> fastEmojiRows(TextToolsEngine.EMOJI_SYMBOLS)
+            EmojiTab.FLAGS -> fastEmojiRows(TextToolsEngine.EMOJI_FLAGS)
             EmojiTab.COMBOS -> fastCardRows(TextToolsEngine.EMOJI_COMBOS, cols = 3, textSp = 17f, suffix = " ")
             EmojiTab.ART -> fastCardRows(TextToolsEngine.TEXT_ART, cols = 2, textSp = 12f)
         }
@@ -1368,15 +1377,15 @@ class KeyForgeIME : InputMethodService() {
                 add(listOf("ৌ", "ৈ", "া", "ী", "ূ", "ব", "হ", "গ", "দ", "জ"))
                 add(listOf("ো", "ে", "্", "ি", "ু", "প", "র", "ক", "ত", "চ"))
                 add(listOf("⇧", "ং", "ম", "ন", "ট", "ল", "স", "য", "ড়", "⌫"))
-                add(listOf("?123", "🌐", "।", "SPACE", ",", "↵"))
+                add(listOf("?123", "🌐", "।", "SPACE", "ৃ", ",", "↵"))
             }
             isDirectBangla -> buildList {
-                // Default Ridmik Probhat (প্রভাত) layout
+                // Full Ridmik Probhat (প্রভাত) — ALL kars (া ি ী ু ূ ে ৈ ো ৌ ্ ৃ ঁ ৎ) directly on main keyboard!
                 if (showNumbers) add(listOf("১", "২", "৩", "৪", "৫", "৬", "৭", "৮", "৯", "০"))
                 add(listOf("দ", "ূ", "ী", "র", "ট", "এ", "ু", "ি", "ও", "প"))
-                add(listOf("া", "স", "ড", "ত", "গ", "হ", "জ", "ক", "ল"))
-                add(listOf("⇧", "য়", "শ", "চ", "আ", "ব", "ন", "ম", "⌫"))
-                add(listOf("?123", "🌐", "।", "SPACE", "্", "↵"))
+                add(listOf("া", "স", "ড", "ত", "গ", "হ", "জ", "ক", "ল", "ে"))
+                add(listOf("⇧", "য়", "শ", "চ", "আ", "ব", "ন", "ম", "ো", "⌫"))
+                add(listOf("?123", "🌐", "।", "SPACE", "্", "ৃ", "↵"))
             }
             else -> buildList {
                 if (showNumbers) add(listOf("1", "2", "3", "4", "5", "6", "7", "8", "9", "0"))
@@ -1389,9 +1398,7 @@ class KeyForgeIME : InputMethodService() {
 
         rows.forEachIndexed { rowIdx, row ->
             val isNumberRow = !isSymbols && showNumbers && rowIdx == 0
-            val isProbhatHomeRow = isDirectBangla && cachedBanglaLayout != "jatiyo" && ((showNumbers && rowIdx == 2) || (!showNumbers && rowIdx == 1))
-            val isEnHomeRow = !isSymbols && !isDirectBangla && ((showNumbers && rowIdx == 2) || (!showNumbers && rowIdx == 1))
-            val isHomeRow = isEnHomeRow || isProbhatHomeRow
+            val isHomeRow = !isSymbols && !isDirectBangla && ((showNumbers && rowIdx == 2) || (!showNumbers && rowIdx == 1))
             val rowHeight = dp(if (isNumberRow) baseHeightDp - 11 else baseHeightDp)
 
             val rowLayout = LinearLayout(this).apply {
@@ -1412,10 +1419,14 @@ class KeyForgeIME : InputMethodService() {
             }
 
             for (key in row) {
-                val weight = when (key) {
-                    "SPACE" -> 3.9f
-                    "⇧", "⌫", "↵" -> if (isDirectBangla && cachedBanglaLayout == "jatiyo") 1.32f else 1.48f
-                    "?123", "ABC", "=\\<", "অআ", "কখ" -> 1.38f
+                val weight = when {
+                    key == "SPACE" && isDirectBangla -> 3.35f
+                    key == "SPACE" -> 3.9f
+                    (key == "⇧" || key == "⌫") && isDirectBangla -> 1.28f
+                    key == "⇧" || key == "⌫" || key == "↵" -> 1.48f
+                    key in setOf("?123", "ABC", "=\\<", "অআ", "কখ") && isDirectBangla -> 1.18f
+                    key in setOf("?123", "ABC", "=\\<", "অআ", "কখ") -> 1.38f
+                    key in setOf("।", "্", "ৃ", ",") && isDirectBangla -> 0.92f
                     else -> 1f
                 }
 

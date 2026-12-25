@@ -34,7 +34,7 @@ class MainActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
 
         val rootScroll = ScrollView(this).apply {
-            setBackgroundColor(Color.parseColor("#090B10"))
+            setBackgroundColor(Color.parseColor("#050506"))
             isFillViewport = true
         }
 
@@ -50,15 +50,14 @@ class MainActivity : AppCompatActivity() {
             setPadding(0, 0, 0, dp(16))
 
             addView(TextView(this@MainActivity).apply {
-                text = ">_"
-                textSize = 18f
+                text = "K"
+                textSize = 21f
                 gravity = Gravity.CENTER
-                setTypeface(Typeface.MONOSPACE, Typeface.BOLD)
-                setTextColor(Color.parseColor("#010814"))
+                setTypeface(Typeface.DEFAULT_BOLD)
+                setTextColor(Color.parseColor("#09090B"))
                 background = GradientDrawable().apply {
-                    setColor(Color.parseColor("#00A8FF"))
-                    cornerRadius = dp(4).toFloat()
-                    setStroke(dp(1), Color.parseColor("#5CD1FF"))
+                    setColor(Color.parseColor("#FFFFFF"))
+                    cornerRadius = dp(12).toFloat()
                 }
                 layoutParams = LinearLayout.LayoutParams(dp(46), dp(46)).apply {
                     marginEnd = dp(12)
@@ -68,16 +67,15 @@ class MainActivity : AppCompatActivity() {
             addView(LinearLayout(this@MainActivity).apply {
                 orientation = LinearLayout.VERTICAL
                 addView(TextView(this@MainActivity).apply {
-                    text = "KeyForge Terminal IME"
-                    textSize = 20f
-                    setTypeface(Typeface.MONOSPACE, Typeface.BOLD)
-                    setTextColor(Color.parseColor("#38BDF8"))
+                    text = "KeyForge"
+                    textSize = 22f
+                    setTypeface(Typeface.DEFAULT_BOLD)
+                    setTextColor(Color.parseColor("#FFFFFF"))
                 })
                 addView(TextView(this@MainActivity).apply {
-                    text = "Blue Hacker Keycaps · Ridmik বাংলা · AI"
+                    text = "Monochrome Edition · Ridmik বাংলা · AI"
                     textSize = 11.5f
-                    setTypeface(Typeface.MONOSPACE)
-                    setTextColor(Color.parseColor("#60A5FA"))
+                    setTextColor(Color.parseColor("#A1A1AA"))
                 })
             })
         }
@@ -86,23 +84,23 @@ class MainActivity : AppCompatActivity() {
             textSize = 13f
             setTypeface(Typeface.DEFAULT_BOLD)
             setPadding(dp(14), dp(11), dp(14), dp(11))
-            background = cardBg("#131823", "#2A3447", 12)
+            background = cardBg("#111114", "#2A2A31", 12)
         }
 
         keyStatsView = TextView(this).apply {
             textSize = 12f
-            setTextColor(Color.parseColor("#94A3B8"))
+            setTextColor(Color.parseColor("#A1A1AA"))
             setPadding(dp(4), dp(8), dp(4), dp(4))
         }
 
         // 1. Activation Card
         val setupCard = makeCard().apply {
             addView(sectionTitle("১. ফোনে কীবোর্ড চালু ও সিলেক্ট করুন"))
-            addView(makeBtn("Step 1: Enable KeyForge in Settings", "#00A8FF", "#010814") {
+            addView(makeBtn("Step 1: Enable KeyForge in Settings", "#FFFFFF", "#09090B") {
                 startActivity(Intent(Settings.ACTION_INPUT_METHOD_SETTINGS))
             })
             addView(spacer(9))
-            addView(makeBtn("Step 2: Select KeyForge Keyboard", "#1F2937", "#F8FAFC") {
+            addView(makeBtn("Step 2: Select KeyForge Keyboard", "#1C1C21", "#FAFAFA") {
                 val imm = getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager
                 imm.showInputMethodPicker()
             })
@@ -133,10 +131,10 @@ class MainActivity : AppCompatActivity() {
         styleScroll.addView(styleStrip)
         val themeCard = makeCard().apply {
             addView(sectionTitle("৩. কীবোর্ড থিম ও বাটন স্টাইল"))
-            addView(subLabel("থিম বাছাই করুন (8 Themes · Hacker Blue ডিফল্ট নীল)"))
+            addView(subLabel("থিম বাছাই করুন (10 Themes · Black & White ডিফল্ট)"))
             addView(themeScroll)
             addView(spacer(12))
-            addView(subLabel("বাটন স্টাইল বাছাই করুন (9 Button Styles)"))
+            addView(subLabel("বাটন স্টাইল বাছাই করুন (10 Button Styles · Mono Luxe ডিফল্ট)"))
             addView(styleScroll)
         }
 
@@ -233,11 +231,11 @@ class MainActivity : AppCompatActivity() {
                     textSize = 12f
                     gravity = Gravity.CENTER
                     setTypeface(Typeface.DEFAULT_BOLD)
-                    setTextColor(if (active) Color.parseColor("#090B10") else Color.parseColor("#CBD5E1"))
+                    setTextColor(if (active) Color.parseColor("#09090B") else Color.parseColor("#D4D4D8"))
                     background = GradientDrawable().apply {
-                        setColor(if (active) Color.parseColor("#38BDF8") else Color.parseColor("#0B0E14"))
+                        setColor(if (active) Color.parseColor("#FFFFFF") else Color.parseColor("#0B0B0E"))
                         cornerRadius = dp(8).toFloat()
-                        setStroke(dp(1), if (active) Color.parseColor("#38BDF8") else Color.parseColor("#2A3447"))
+                        setStroke(dp(1), if (active) Color.parseColor("#FFFFFF") else Color.parseColor("#2A2A31"))
                     }
                     setPadding(dp(12), dp(8), dp(12), dp(8))
                     layoutParams = LinearLayout.LayoutParams(
@@ -282,7 +280,7 @@ class MainActivity : AppCompatActivity() {
 
         val aiBtnRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
-            addView(makeBtn("Save Token", "#38BDF8", "#090B10") {
+            addView(makeBtn("Save Token", "#FFFFFF", "#09090B") {
                 val note = saveAiConfig()
                 aiStatus.text = "${selectedProvider.label} টোকেন ও মডেল সেভ হয়েছে!$note"
                 Toast.makeText(this@MainActivity, "AI settings saved!", Toast.LENGTH_SHORT).show()
@@ -291,7 +289,7 @@ class MainActivity : AppCompatActivity() {
                     marginEnd = dp(8)
                 }
             })
-            addView(makeBtn("Test AI", "#1F2937", "#F8FAFC") {
+            addView(makeBtn("Test AI", "#1C1C21", "#FAFAFA") {
                 val note = saveAiConfig()
                 aiStatus.text = "Testing ${selectedProvider.label}...$note"
                 AiClient.ask(this@MainActivity, "Say 'AI Working!' in Bengali in 1 short sentence.") { res ->
@@ -350,7 +348,7 @@ class MainActivity : AppCompatActivity() {
             addView(spacer(7))
             addView(macroTextInput)
             addView(spacer(8))
-            addView(makeBtn("+ Add Macro", "#10B981", "#090B10") {
+            addView(makeBtn("+ Add Macro", "#FFFFFF", "#09090B") {
                 val title = macroTitleInput.text.toString().trim()
                 val text = macroTextInput.text.toString()
                 if (title.isEmpty() || text.isBlank()) {
@@ -376,13 +374,13 @@ class MainActivity : AppCompatActivity() {
             addView(TextView(this@MainActivity).apply {
                 textSize = 12.5f
                 setLineSpacing(dp(4).toFloat(), 1f)
-                setTextColor(Color.parseColor("#CBD5E1"))
+                setTextColor(Color.parseColor("#D4D4D8"))
                 text = listOf(
-                    "• বাংলা বাটন  →  Ridmik স্টাইল সরাসরি বাংলা (প্রভাত / জাতীয়) ও ফনেটিক",
+                    "• বাংলা বাটন  →  Ridmik প্রভাত / জাতীয় (সব কার-চিহ্ন ও ১-ট্যাপ যুক্তাক্ষরসহ)",
                     "• AI বাটন  →  বাংলা/ইংরেজি প্রশ্ন লিখুন, Paste, Edit, Del All ও Copy Ans",
                     "• Mic বাটন  →  ভয়েস টাইপিং (বাংলা ও ইংরেজি, AI-তেও কাজ করে)",
                     "• Clip বাটন  →  সব কপি করা লেখা ও পিন করা স্নিপেট",
-                    "• ☺ বাটন  →  ১,১০০+ স্মুথ ইমোজি (৮টি ক্যাটাগরি + Combos + Art + ×3/×5)",
+                    "• ☺ বাটন  →  ২,২০০+ স্মুথ ইমোজি (১১টি ক্যাটাগরি + Flags + Combos + Art)",
                     "• Font বাটন  →  ১৮টি স্টাইলিশ ফন্টে সরাসরি টাইপ করুন",
                     "• Smart Predictions  →  অটো ওয়ার্ড সাজেশন ও নতুন শব্দ মনে রাখা",
                     "• Auto Numpad  →  ফোন/OTP/নম্বর ফিল্ডে অটো বড় নামপ্যাড",
@@ -686,11 +684,11 @@ class MainActivity : AppCompatActivity() {
             textSize = 12f
             gravity = Gravity.CENTER
             setTypeface(Typeface.DEFAULT_BOLD)
-            setTextColor(if (active) Color.parseColor("#010814") else Color.parseColor("#CBD5E1"))
+            setTextColor(if (active) Color.parseColor("#09090B") else Color.parseColor("#D4D4D8"))
             background = GradientDrawable().apply {
-                setColor(if (active) Color.parseColor("#00A8FF") else Color.parseColor("#07101F"))
-                cornerRadius = dp(6).toFloat()
-                setStroke(dp(1), if (active) Color.parseColor("#5CD1FF") else Color.parseColor("#1E3A5F"))
+                setColor(if (active) Color.parseColor("#FFFFFF") else Color.parseColor("#0B0B0E"))
+                cornerRadius = dp(8).toFloat()
+                setStroke(dp(1), if (active) Color.parseColor("#FFFFFF") else Color.parseColor("#2A2A31"))
             }
             setPadding(dp(8), dp(9), dp(8), dp(9))
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
@@ -751,7 +749,7 @@ class MainActivity : AppCompatActivity() {
     private fun makeCard(): LinearLayout = LinearLayout(this).apply {
         orientation = LinearLayout.VERTICAL
         setPadding(dp(16), dp(15), dp(16), dp(15))
-        background = cardBg("#131823", "#2A3447", 14)
+        background = cardBg("#111114", "#2A2A31", 14)
     }
 
     private fun cardBg(fillHex: String, strokeHex: String, radiusDp: Int): GradientDrawable =
@@ -765,14 +763,14 @@ class MainActivity : AppCompatActivity() {
         text = label
         textSize = 14f
         setTypeface(Typeface.DEFAULT_BOLD)
-        setTextColor(Color.parseColor("#F8FAFC"))
+        setTextColor(Color.parseColor("#FFFFFF"))
         setPadding(0, 0, 0, dp(10))
     }
 
     private fun subLabel(label: String): TextView = TextView(this).apply {
         text = label
         textSize = 11.5f
-        setTextColor(Color.parseColor("#94A3B8"))
+        setTextColor(Color.parseColor("#A1A1AA"))
         setPadding(0, 0, 0, dp(6))
     }
 

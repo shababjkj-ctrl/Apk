@@ -71,14 +71,14 @@ object ImePrefs {
     }
 
     fun getThemeId(context: Context): String =
-        prefs(context).getString(KEY_THEME, KeyThemes.CYBER_BLUE.id) ?: KeyThemes.CYBER_BLUE.id
+        prefs(context).getString(KEY_THEME, KeyThemes.MONO_PRO.id) ?: KeyThemes.MONO_PRO.id
 
     fun setThemeId(context: Context, id: String) {
         prefs(context).edit().putString(KEY_THEME, id).apply()
     }
 
     fun getKeyStyleId(context: Context): String =
-        prefs(context).getString(KEY_STYLE, KeyStyle.TERMINAL.id) ?: KeyStyle.TERMINAL.id
+        prefs(context).getString(KEY_STYLE, KeyStyle.LUXE.id) ?: KeyStyle.LUXE.id
 
     fun setKeyStyleId(context: Context, id: String) {
         prefs(context).edit().putString(KEY_STYLE, id).apply()

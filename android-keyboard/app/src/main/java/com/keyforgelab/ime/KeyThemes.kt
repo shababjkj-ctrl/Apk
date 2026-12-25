@@ -205,17 +205,62 @@ object KeyThemes {
         popupText = Color.parseColor("#010814")
     )
 
-    val ALL: List<KeyTheme> = listOf(CYBER_BLUE, CYBERDECK, COBALT, AMOLED, OBSIDIAN, RETRO, MATCHA, MATRIX)
+    val MONO_PRO = KeyTheme(
+        id = "mono_pro",
+        name = "Black & White",
+        canvasBg = Color.parseColor("#050506"),
+        toolbarBg = Color.parseColor("#0E0E11"),
+        keyTop = Color.parseColor("#19191D"),
+        keyLip = Color.parseColor("#09090B"),
+        keyPressed = Color.parseColor("#34343C"),
+        modTop = Color.parseColor("#101013"),
+        modLip = Color.parseColor("#060608"),
+        modPressed = Color.parseColor("#27272E"),
+        accentTop = Color.parseColor("#FFFFFF"),
+        accentLip = Color.parseColor("#9CA3AF"),
+        accentPressed = Color.parseColor("#E4E4E7"),
+        keyText = Color.parseColor("#FAFAFA"),
+        hintText = Color.parseColor("#A1A1AA"),
+        accentText = Color.parseColor("#09090B"),
+        border = Color.parseColor("#2E2E35"),
+        popupBg = Color.parseColor("#FFFFFF"),
+        popupText = Color.parseColor("#09090B")
+    )
 
-    fun byId(id: String): KeyTheme = ALL.find { it.id == id } ?: CYBER_BLUE
+    val PAPER_WHITE = KeyTheme(
+        id = "paper_white",
+        name = "Pure White",
+        canvasBg = Color.parseColor("#E4E4E7"),
+        toolbarBg = Color.parseColor("#F4F4F5"),
+        keyTop = Color.parseColor("#FFFFFF"),
+        keyLip = Color.parseColor("#C4C4CC"),
+        keyPressed = Color.parseColor("#D4D4D8"),
+        modTop = Color.parseColor("#D4D4D8"),
+        modLip = Color.parseColor("#A1A1AA"),
+        modPressed = Color.parseColor("#BDBDC6"),
+        accentTop = Color.parseColor("#09090B"),
+        accentLip = Color.parseColor("#3F3F46"),
+        accentPressed = Color.parseColor("#27272A"),
+        keyText = Color.parseColor("#09090B"),
+        hintText = Color.parseColor("#52525B"),
+        accentText = Color.parseColor("#FFFFFF"),
+        border = Color.parseColor("#D1D1D6"),
+        popupBg = Color.parseColor("#09090B"),
+        popupText = Color.parseColor("#FFFFFF")
+    )
+
+    val ALL: List<KeyTheme> = listOf(MONO_PRO, PAPER_WHITE, OBSIDIAN, AMOLED, CYBER_BLUE, CYBERDECK, COBALT, RETRO, MATCHA, MATRIX)
+
+    fun byId(id: String): KeyTheme = ALL.find { it.id == id } ?: MONO_PRO
 }
 
 enum class KeyStyle(val id: String, val label: String, val bnHint: String) {
-    TERMINAL("terminal", "Hacker Term", "হ্যাকার টার্মিনাল"),
+    LUXE("luxe", "Mono Luxe", "প্রিমিয়াম ৩ডি"),
     SCULPTED("sculpted", "3D Keycap", "উঁচু ৩ডি"),
     PILL("pill", "Pill Round", "গোল ক্যাপসুল"),
     FLAT("flat", "Minimal Flat", "ফ্ল্যাট"),
     BORDERLESS("borderless", "Borderless", "বর্ডার ছাড়া"),
+    TERMINAL("terminal", "Hacker Term", "টার্মিনাল"),
     SHARP("sharp", "Sharp Cyber", "কোণাকুনি"),
     NEON("neon", "Neon Outline", "নিয়ন বর্ডার"),
     GLASS("glass", "Soft Glass", "গ্লাস গ্রেডিয়েন্ট"),
@@ -223,7 +268,7 @@ enum class KeyStyle(val id: String, val label: String, val bnHint: String) {
 
     companion object {
         val ALL: List<KeyStyle> = values().toList()
-        fun byId(id: String): KeyStyle = ALL.find { it.id == id } ?: TERMINAL
+        fun byId(id: String): KeyStyle = ALL.find { it.id == id } ?: LUXE
     }
 }
 
@@ -237,7 +282,7 @@ object KeyStyleRenderer {
 
     fun lipOffsetDp(style: KeyStyle): Int = when (style) {
         KeyStyle.ELEVATED -> 3
-        KeyStyle.SCULPTED, KeyStyle.SHARP, KeyStyle.TERMINAL -> 2
+        KeyStyle.LUXE, KeyStyle.SCULPTED, KeyStyle.SHARP, KeyStyle.TERMINAL -> 2
         else -> 0
     }
 
@@ -258,6 +303,7 @@ object KeyStyleRenderer {
         val r = when (style) {
             KeyStyle.PILL -> dp(24).toFloat()
             KeyStyle.SHARP, KeyStyle.TERMINAL -> dp(2).toFloat()
+            KeyStyle.LUXE -> dp((baseRadiusDp + 1).coerceAtLeast(9)).toFloat()
             KeyStyle.GLASS -> dp((baseRadiusDp + 4).coerceAtLeast(10)).toFloat()
             KeyStyle.ELEVATED -> dp((baseRadiusDp + 2).coerceAtLeast(9)).toFloat()
             KeyStyle.NEON, KeyStyle.BORDERLESS -> dp((baseRadiusDp + 2).coerceAtLeast(9)).toFloat()
@@ -265,6 +311,42 @@ object KeyStyleRenderer {
         }
 
         val (normalDrawable, pressedDrawable) = when (style) {
+            KeyStyle.LUXE -> {
+                val lip = GradientDrawable().apply {
+                    setColor(lipColor)
+                    cornerRadius = r
+                }
+                val topSheen = GradientDrawable().apply {
+                    setColor(if (isAccent) adjustAlpha(Color.WHITE, 0.55f) else adjustAlpha(Color.WHITE, 0.16f))
+                    cornerRadius = r
+                }
+                val face = GradientDrawable(
+                    GradientDrawable.Orientation.TOP_BOTTOM,
+                    intArrayOf(
+                        if (isAccent) topColor else lighten(topColor, 0.06f),
+                        if (isAccent) darken(topColor, 0.04f) else darken(topColor, 0.06f)
+                    )
+                ).apply {
+                    cornerRadius = r
+                    setStroke(dp(1), if (isAccent) theme.accentLip else blendColor(Color.WHITE, strokeColor, 0.14f))
+                }
+                val pFace = GradientDrawable(
+                    GradientDrawable.Orientation.TOP_BOTTOM,
+                    intArrayOf(lighten(pressedColor, 0.04f), pressedColor)
+                ).apply {
+                    cornerRadius = r
+                    setStroke(dp(1), theme.accentTop)
+                }
+                val n = LayerDrawable(arrayOf(lip, topSheen, face)).apply {
+                    setLayerInset(1, dp(1), 0, dp(1), dp(2))
+                    setLayerInset(2, 0, dp(1), 0, dp(2))
+                }
+                val p = LayerDrawable(arrayOf(lip, pFace)).apply {
+                    setLayerInset(1, 0, dp(1), 0, dp(1))
+                }
+                n to p
+            }
+
             KeyStyle.TERMINAL -> {
                 val glowStroke = when {
                     isAccent -> lighten(theme.accentTop, 0.28f)
