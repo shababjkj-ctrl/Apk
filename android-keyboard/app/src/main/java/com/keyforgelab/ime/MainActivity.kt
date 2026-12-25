@@ -106,7 +106,7 @@ class MainActivity : AppCompatActivity() {
 
         // 2. Live Test Pad Card
         val testInput = EditText(this).apply {
-            hint = "এখানে ট্যাপ করে টেস্ট করুন: বাংলা ফনেটিক, =250*4, =100usd, /pass + Space..."
+            hint = "এখানে ট্যাপ করে টেস্ট করুন: বাংলা ফনেটিক, ইমোজি, ফন্ট, AI, /pass + Space..."
             setHintTextColor(Color.parseColor("#64748B"))
             setTextColor(Color.WHITE)
             textSize = 14f
@@ -363,22 +363,19 @@ class MainActivity : AppCompatActivity() {
                 setLineSpacing(dp(4).toFloat(), 1f)
                 setTextColor(Color.parseColor("#CBD5E1"))
                 text = listOf(
-                    "• Mic বাটন  →  অফলাইন/অনলাইন ভয়েস টাইপিং (বাংলা ও ইংরেজি)",
+                    "• AI বাটন  →  বাংলা/ইংরেজি প্রশ্ন লিখুন, Paste ও Copy Ans করুন",
+                    "• Mic বাটন  →  ভয়েস টাইপিং (বাংলা ও ইংরেজি, AI-তেও কাজ করে)",
+                    "• Clip বাটন  →  সব কপি করা লেখা ও পিন করা স্নিপেট",
+                    "• ☺ বাটন  →  ৩১২+ ইমোজি (Smiles, Love, Food, Fun, Kaomoji, বাংলা)",
+                    "• Font বাটন  →  ১৮টি স্টাইলিশ ফন্টে সরাসরি টাইপ করুন",
                     "• Smart Predictions  →  অটো ওয়ার্ড সাজেশন ও নতুন শব্দ মনে রাখা",
                     "• Auto Numpad  →  ফোন/OTP/নম্বর ফিল্ডে অটো বড় নামপ্যাড",
-                    "• App Context Strip  →  Browser/Code/Chat অনুযায়ী স্মার্ট শর্টকাট",
-                    "• Macro ট্যাব  →  উপরের ম্যানেজার থেকে বানানো ১-ট্যাপ স্নিপেট",
-                    "• =250*4+120  →  =Calc বাটনে চাপলেই উত্তর বসবে",
-                    "• =100usd / eur / gbp / sar / aed / inr  →  BDT কনভার্ট",
-                    "• =36c / 98f / 10km / 5mi / 70kg / 6ft  →  ইউনিট কনভার্ট",
                     "• /pass, /inv, /date, /time, /bd, /id + Space  →  অটো এক্সপ্যান্ড",
                     "• Swipe SPACE  →  কার্সার ডানে-বামে স্লাইড করুন",
                     "• Double-Space  →  বাক্য শেষে অটো ডট (. ) বসবে",
                     "• Swipe Left on ⌫  →  পুরো শব্দ একসাথে মুছুন",
                     "• Double-tap ⇧  →  Caps Lock চালু করুন",
-                    "• Long-press যেকোনো অক্ষর  →  দ্রুত সংখ্যা/চিহ্ন টাইপ",
-                    "• Stego ট্যাব  →  অদৃশ্য ইউনিকোডে গোপন মেসেজ লুকান/পড়ুন",
-                    "• Font ট্যাব  →  𝐁𝐨𝐥𝐝, 𝐼𝑡𝑎𝑙𝑖𝑐, 𝙼𝚘𝚗𝚘, Sᴍᴀʟʟ, Ⓑⓤⓑ ফন্টে টাইপ"
+                    "• Long-press যেকোনো অক্ষর  →  দ্রুত সংখ্যা/চিহ্ন টাইপ"
                 ).joinToString("\n")
             })
         }

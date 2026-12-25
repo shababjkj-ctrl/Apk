@@ -38,11 +38,11 @@ import kotlin.math.abs
 class KeyForgeIME : InputMethodService() {
 
     private enum class DrawerMode {
-        NONE, AI, MACRO, CLIPBOARD, EMOJI, FONT, EDIT, STEGO, MORSE, MORE
+        NONE, AI, MACRO, CLIPBOARD, EMOJI, FONT, EDIT, STEGO, MORSE
     }
 
     private enum class EmojiTab {
-        EMOJI, KAOMOJI, PHRASES
+        SMILEYS, LOVE, FOOD, FUN, KAOMOJI, PHRASES
     }
 
     private enum class AppContext {
@@ -53,7 +53,7 @@ class KeyForgeIME : InputMethodService() {
 
     private var theme: KeyTheme = KeyThemes.OBSIDIAN
     private var activeDrawer: DrawerMode = DrawerMode.NONE
-    private var emojiTab: EmojiTab = EmojiTab.EMOJI
+    private var emojiTab: EmojiTab = EmojiTab.SMILEYS
     private var activeFont: FancyFont = FancyFont.NORMAL
     private var appContext: AppContext = AppContext.GENERAL
     private var isNumpadMode = false
@@ -76,8 +76,17 @@ class KeyForgeIME : InputMethodService() {
         override fun onReceive(context: Context?, intent: Intent?) {
             val spoken = intent?.getStringExtra(VoiceInputActivity.EXTRA_TEXT)?.trim()
             if (!spoken.isNullOrEmpty()) {
-                commitPlainText("$spoken ")
-                showStatus("Voice: $spoken")
+                if (activeDrawer == DrawerMode.AI) {
+                    flushPhoneticIntoAi()
+                    if (aiPromptBuffer.isNotEmpty() && !aiPromptBuffer.endsWith(" ")) aiPromptBuffer.append(" ")
+                    aiPromptBuffer.append(spoken)
+                    aiLastAnswer = ""
+                    updateAiPromptDisplay()
+                    refreshStrip()
+                } else {
+                    commitPlainText("$spoken ")
+                    showStatus("Voice: $spoken")
+                }
             }
         }
     }
@@ -462,12 +471,9 @@ class KeyForgeIME : InputMethodService() {
             toggleDrawer(DrawerMode.EMOJI)
         })
 
-        val moreActive = activeDrawer in setOf(
-            DrawerMode.MORE, DrawerMode.MACRO, DrawerMode.FONT,
-            DrawerMode.EDIT, DrawerMode.STEGO, DrawerMode.MORSE
-        )
-        toolbarRow.addView(makeToolbarPill("⊞ Tools", moreActive) {
-            toggleDrawer(DrawerMode.MORE)
+        val fontLabel = if (activeFont == FancyFont.NORMAL) "Font" else "Aa*"
+        toolbarRow.addView(makeToolbarPill(fontLabel, activeDrawer == DrawerMode.FONT || activeFont != FancyFont.NORMAL) {
+            toggleDrawer(DrawerMode.FONT)
         })
     }
 
@@ -505,85 +511,10 @@ class KeyForgeIME : InputMethodService() {
             DrawerMode.EDIT -> buildEditDrawer(panel)
             DrawerMode.STEGO -> buildStegoDrawer(panel)
             DrawerMode.MORSE -> buildMorseDrawer(panel)
-            DrawerMode.MORE -> buildMoreDrawer(panel)
             DrawerMode.NONE -> {}
         }
 
         drawerContainer.addView(panel)
-    }
-
-    private fun buildMoreDrawer(panel: LinearLayout) {
-        val grid = GridLayout(this).apply { columnCount = 4 }
-        val handLabel = when (ImePrefs.getHandMode(this)) {
-            "left" -> "Left 1H"
-            "right" -> "Right 1H"
-            else -> "1-Hand"
-        }
-        val items = listOf(
-            "Macro" to { toggleDrawer(DrawerMode.MACRO) },
-            "=Calc" to {
-                toggleDrawer(DrawerMode.NONE)
-                runInlineCalc()
-            },
-            (if (activeFont == FancyFont.NORMAL) "Font" else activeFont.label) to { toggleDrawer(DrawerMode.FONT) },
-            "Edit" to { toggleDrawer(DrawerMode.EDIT) },
-            "Stego" to { toggleDrawer(DrawerMode.STEGO) },
-            "Morse" to { toggleDrawer(DrawerMode.MORSE) },
-            handLabel to {
-                val next = when (ImePrefs.getHandMode(this)) {
-                    "full" -> "right"
-                    "right" -> "left"
-                    else -> "full"
-                }
-                ImePrefs.setHandMode(this, next)
-                applyHandModeAndRebuild()
-            },
-            "Theme: ${theme.name}" to {
-                val idx = KeyThemes.ALL.indexOfFirst { it.id == theme.id }
-                val next = KeyThemes.ALL[(idx + 1) % KeyThemes.ALL.size]
-                theme = next
-                popupAccentBg = null
-                ImePrefs.setThemeId(this, next.id)
-                applyHandModeAndRebuild()
-            },
-            "AI Setup" to {
-                openSettingsApp()
-            },
-            "Settings" to {
-                openSettingsApp()
-            },
-            "Hide KB" to {
-                toggleDrawer(DrawerMode.NONE)
-                requestHideSelf(0)
-            },
-            "Close" to {
-                toggleDrawer(DrawerMode.NONE)
-            }
-        )
-
-        items.forEach { (label, action) ->
-            grid.addView(TextView(this).apply {
-                text = label
-                textSize = 11.5f
-                gravity = Gravity.CENTER
-                maxLines = 1
-                ellipsize = TextUtils.TruncateAt.END
-                setTypeface(Typeface.DEFAULT_BOLD)
-                setTextColor(theme.keyText)
-                background = makeKey3D(theme.modTop, theme.modLip, theme.modPressed, theme.border, 9)
-                setPadding(dp(4), dp(11), dp(4), dp(11))
-                layoutParams = GridLayout.LayoutParams().apply {
-                    width = 0
-                    columnSpec = GridLayout.spec(GridLayout.UNDEFINED, 1f)
-                    setMargins(dp(3), dp(3), dp(3), dp(3))
-                }
-                setOnClickListener {
-                    playFeedback(it)
-                    action()
-                }
-            })
-        }
-        panel.addView(grid)
     }
 
     private fun openSettingsApp() {
@@ -594,6 +525,34 @@ class KeyForgeIME : InputMethodService() {
             startActivity(intent)
         } catch (_: Exception) {
             showStatus("Open KeyForge app from launcher.")
+        }
+    }
+
+    private fun getLiveAiPromptText(): String {
+        val pendingBn = if (isBanglaMode && phoneticBuffer.isNotEmpty()) {
+            BanglaPhoneticEngine.convert(phoneticBuffer.toString())
+        } else {
+            ""
+        }
+        return aiPromptBuffer.toString() + pendingBn
+    }
+
+    private fun flushPhoneticIntoAi(suffix: String = "") {
+        if (isBanglaMode && phoneticBuffer.isNotEmpty()) {
+            aiPromptBuffer.append(BanglaPhoneticEngine.convert(phoneticBuffer.toString()))
+            phoneticBuffer.clear()
+        }
+        if (suffix.isNotEmpty()) {
+            aiPromptBuffer.append(suffix)
+        }
+    }
+
+    private fun updateAiPromptDisplay() {
+        val live = getLiveAiPromptText()
+        aiOutputView?.text = when {
+            live.isNotEmpty() -> live
+            aiLastAnswer.isNotEmpty() -> aiLastAnswer
+            else -> "এখানে বাংলায় বা ইংরেজিতে প্রশ্ন লিখুন অথবা Paste চাপুন..."
         }
     }
 
@@ -614,22 +573,49 @@ class KeyForgeIME : InputMethodService() {
                 setTextColor(theme.accentTop)
                 layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
             })
-            addView(makeChip("⚙ Setup", false) { openSettingsApp() })
+            addView(makeChip("Paste", false) {
+                val clip = readCurrentClip()
+                if (!clip.isNullOrEmpty()) {
+                    flushPhoneticIntoAi()
+                    if (aiPromptBuffer.isNotEmpty() && !aiPromptBuffer.endsWith(" ")) aiPromptBuffer.append(" ")
+                    aiPromptBuffer.append(clip)
+                    aiLastAnswer = ""
+                    updateAiPromptDisplay()
+                    refreshStrip()
+                } else {
+                    aiOutputView?.text = "ক্লিপবোর্ডে কোনো লেখা নেই।"
+                }
+            })
+            addView(makeChip("⚙", false) { openSettingsApp() })
+        }
+
+        val outputScroll = ScrollView(this).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                dp(68)
+            ).apply {
+                bottomMargin = dp(5)
+            }
+            background = GradientDrawable().apply {
+                setColor(theme.canvasBg)
+                cornerRadius = dp(8).toFloat()
+                setStroke(dp(1), theme.border)
+            }
+            setPadding(dp(8), dp(6), dp(8), dp(6))
         }
 
         val output = TextView(this).apply {
-            textSize = 12f
+            textSize = 12.5f
             setTextColor(theme.keyText)
-            maxLines = 4
-            ellipsize = TextUtils.TruncateAt.END
-            setPadding(dp(4), dp(2), dp(4), dp(6))
+            val live = getLiveAiPromptText()
             text = when {
-                aiLastAnswer.isNotEmpty() -> aiLastAnswer
-                aiPromptBuffer.isNotEmpty() -> "Prompt: $aiPromptBuffer"
-                else -> "প্রশ্ন টাইপ করে Send চাপুন, অথবা Paste Q / Polish / EN↔BN ব্যবহার করুন।"
+                aiLastAnswer.isNotEmpty() && live.isEmpty() -> aiLastAnswer
+                live.isNotEmpty() -> live
+                else -> "এখানে বাংলায় বা ইংরেজিতে প্রশ্ন লিখুন অথবা Paste চাপুন..."
             }
         }
         aiOutputView = output
+        outputScroll.addView(output)
 
         val actionsScroll = HorizontalScrollView(this).apply {
             isHorizontalScrollBarEnabled = false
@@ -637,16 +623,24 @@ class KeyForgeIME : InputMethodService() {
         val row = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             addView(makeChip("Send", true) { runAi("ask") })
-            addView(makeChip("Paste Q", false) {
-                val clip = readCurrentClip()
-                if (!clip.isNullOrEmpty()) {
+            addView(makeChip("From Box", false) {
+                val boxText = currentInputConnection?.getTextBeforeCursor(500, 0)?.toString()?.trim().orEmpty()
+                if (boxText.isNotEmpty()) {
+                    flushPhoneticIntoAi()
                     aiPromptBuffer.clear()
-                    aiPromptBuffer.append(clip)
+                    aiPromptBuffer.append(boxText)
                     aiLastAnswer = ""
-                    aiOutputView?.text = "Prompt: $aiPromptBuffer"
+                    updateAiPromptDisplay()
                     refreshStrip()
                 } else {
-                    aiOutputView?.text = "ক্লিপবোর্ডে কোনো লেখা নেই।"
+                    aiOutputView?.text = "টাইপ বক্সে কোনো লেখা নেই।"
+                }
+            })
+            addView(makeChip("Copy Ans", false) {
+                if (aiLastAnswer.isNotEmpty()) {
+                    clipboardManager?.setPrimaryClip(ClipData.newPlainText("KeyForge AI", aiLastAnswer))
+                    ImePrefs.addRecentClip(this@KeyForgeIME, aiLastAnswer)
+                    showStatus("AI উত্তর কপি হয়েছে!")
                 }
             })
             addView(makeChip("Polish", false) { runAi("polish") })
@@ -668,16 +662,17 @@ class KeyForgeIME : InputMethodService() {
                 }
             })
             addView(makeChip("Clear", false) {
+                phoneticBuffer.clear()
                 aiPromptBuffer.clear()
                 aiLastAnswer = ""
-                aiOutputView?.text = "প্রশ্ন লিখুন এবং Send চাপুন..."
+                updateAiPromptDisplay()
                 refreshStrip()
             })
         }
         actionsScroll.addView(row)
 
         panel.addView(header)
-        panel.addView(output)
+        panel.addView(outputScroll)
         panel.addView(actionsScroll)
     }
 
@@ -844,50 +839,71 @@ class KeyForgeIME : InputMethodService() {
     }
 
     private fun buildEmojiDrawer(panel: LinearLayout) {
+        val tabScroll = HorizontalScrollView(this).apply {
+            isHorizontalScrollBarEnabled = false
+            setPadding(0, 0, 0, dp(6))
+        }
         val tabRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
-            setPadding(0, 0, 0, dp(6))
-            addView(makeChip("Emoji", emojiTab == EmojiTab.EMOJI) {
-                emojiTab = EmojiTab.EMOJI
+            addView(makeChip("😀 Smiles", emojiTab == EmojiTab.SMILEYS) {
+                emojiTab = EmojiTab.SMILEYS
+                renderDrawerContent()
+            })
+            addView(makeChip("❤️ Love", emojiTab == EmojiTab.LOVE) {
+                emojiTab = EmojiTab.LOVE
+                renderDrawerContent()
+            })
+            addView(makeChip("🍔 Food", emojiTab == EmojiTab.FOOD) {
+                emojiTab = EmojiTab.FOOD
+                renderDrawerContent()
+            })
+            addView(makeChip("🔥 Fun", emojiTab == EmojiTab.FUN) {
+                emojiTab = EmojiTab.FUN
                 renderDrawerContent()
             })
             addView(makeChip("Kaomoji", emojiTab == EmojiTab.KAOMOJI) {
                 emojiTab = EmojiTab.KAOMOJI
                 renderDrawerContent()
             })
-            addView(makeChip("বাংলা Reply", emojiTab == EmojiTab.PHRASES) {
+            addView(makeChip("বাংলা", emojiTab == EmojiTab.PHRASES) {
                 emojiTab = EmojiTab.PHRASES
                 renderDrawerContent()
             })
         }
+        tabScroll.addView(tabRow)
 
         val scroll = ScrollView(this).apply {
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
-                dp(116)
+                dp(146)
             )
         }
 
-        val content: View = when (emojiTab) {
-            EmojiTab.EMOJI -> GridLayout(this).apply {
-                columnCount = 8
-                TextToolsEngine.POPULAR_EMOJIS.forEach { emoji ->
-                    addView(TextView(this@KeyForgeIME).apply {
-                        text = emoji
-                        textSize = 20f
-                        gravity = Gravity.CENTER
-                        setPadding(dp(4), dp(6), dp(4), dp(6))
-                        layoutParams = GridLayout.LayoutParams().apply {
-                            width = 0
-                            columnSpec = GridLayout.spec(GridLayout.UNDEFINED, 1f)
-                        }
-                        setOnClickListener {
-                            playFeedback(it)
-                            commitPlainText(emoji)
-                        }
-                    })
-                }
+        fun emojiGrid(items: List<String>) = GridLayout(this).apply {
+            columnCount = 8
+            items.forEach { emoji ->
+                addView(TextView(this@KeyForgeIME).apply {
+                    text = emoji
+                    textSize = 21f
+                    gravity = Gravity.CENTER
+                    setPadding(dp(2), dp(6), dp(2), dp(6))
+                    layoutParams = GridLayout.LayoutParams().apply {
+                        width = 0
+                        columnSpec = GridLayout.spec(GridLayout.UNDEFINED, 1f)
+                    }
+                    setOnClickListener {
+                        playFeedback(it)
+                        commitPlainText(emoji)
+                    }
+                })
             }
+        }
+
+        val content: View = when (emojiTab) {
+            EmojiTab.SMILEYS -> emojiGrid(TextToolsEngine.EMOJI_SMILEYS)
+            EmojiTab.LOVE -> emojiGrid(TextToolsEngine.EMOJI_LOVE_HANDS)
+            EmojiTab.FOOD -> emojiGrid(TextToolsEngine.EMOJI_FOOD_ANIMALS)
+            EmojiTab.FUN -> emojiGrid(TextToolsEngine.EMOJI_SYMBOLS_FUN)
             EmojiTab.KAOMOJI -> GridLayout(this).apply {
                 columnCount = 2
                 TextToolsEngine.KAOMOJI.forEach { k ->
@@ -935,31 +951,57 @@ class KeyForgeIME : InputMethodService() {
         }
 
         scroll.addView(content)
-        panel.addView(tabRow)
+        panel.addView(tabScroll)
         panel.addView(scroll)
     }
 
     private fun buildFontDrawer(panel: LinearLayout) {
         panel.addView(TextView(this).apply {
-            text = "স্টাইল সিলেক্ট করলে পরের লেখাগুলো সেই ফন্টে টাইপ হবে (WhatsApp / FB Bio-তে কাজ করে):"
+            text = "১৮টি স্টাইলিশ ফন্ট — সিলেক্ট করলেই WhatsApp / FB Bio-তে ওই ফন্টে টাইপ হবে:"
             textSize = 11f
             setTextColor(theme.hintText)
             setPadding(dp(2), 0, dp(2), dp(6))
         })
 
-        val scroll = HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false }
-        val row = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            FancyFont.values().forEach { font ->
-                addView(makeChip(font.label, activeFont == font) {
+        val scroll = ScrollView(this).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                dp(136)
+            )
+        }
+        val grid = GridLayout(this).apply { columnCount = 2 }
+        FancyFont.values().forEach { font ->
+            val selected = activeFont == font
+            grid.addView(TextView(this).apply {
+                text = "${font.sample}  ·  ${font.label}"
+                textSize = 12.5f
+                gravity = Gravity.CENTER
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.END
+                setTextColor(if (selected) theme.accentText else theme.keyText)
+                background = makeKey3D(
+                    if (selected) theme.accentTop else theme.modTop,
+                    if (selected) theme.accentLip else theme.modLip,
+                    if (selected) theme.accentPressed else theme.modPressed,
+                    theme.border,
+                    8
+                )
+                setPadding(dp(8), dp(9), dp(8), dp(9))
+                layoutParams = GridLayout.LayoutParams().apply {
+                    width = 0
+                    columnSpec = GridLayout.spec(GridLayout.UNDEFINED, 1f)
+                    setMargins(dp(3), dp(3), dp(3), dp(3))
+                }
+                setOnClickListener {
+                    playFeedback(it)
                     activeFont = font
                     renderDrawerContent()
                     rebuildToolbar()
                     refreshStrip()
-                })
-            }
+                }
+            })
         }
-        scroll.addView(row)
+        scroll.addView(grid)
         panel.addView(scroll)
     }
 
@@ -1456,7 +1498,9 @@ class KeyForgeIME : InputMethodService() {
             }
             "SPACE" -> {
                 if (activeDrawer == DrawerMode.AI) {
-                    aiPromptBuffer.append(" ")
+                    flushPhoneticIntoAi(" ")
+                    aiLastAnswer = ""
+                    updateAiPromptDisplay()
                     refreshStrip()
                     return
                 }
@@ -1503,6 +1547,7 @@ class KeyForgeIME : InputMethodService() {
             }
             "↵" -> {
                 if (activeDrawer == DrawerMode.AI) {
+                    flushPhoneticIntoAi()
                     runAi("ask")
                     return
                 }
@@ -1517,9 +1562,19 @@ class KeyForgeIME : InputMethodService() {
             else -> {
                 val rawOut = if (isShifted || isCapsLock) key.uppercase() else key
                 if (activeDrawer == DrawerMode.AI) {
-                    aiPromptBuffer.append(rawOut)
-                    aiOutputView?.text = "Prompt: $aiPromptBuffer"
+                    aiLastAnswer = ""
+                    if (isBanglaMode && !isSymbols && !isNumpadMode && key.length == 1 && key[0].isLetter()) {
+                        phoneticBuffer.append(rawOut)
+                    } else {
+                        flushPhoneticIntoAi()
+                        aiPromptBuffer.append(rawOut)
+                    }
+                    updateAiPromptDisplay()
                     refreshStrip()
+                    if (isShifted && !isCapsLock) {
+                        isShifted = false
+                        updateShiftStateInPlace()
+                    }
                     return
                 }
                 if (isBanglaMode && !isSymbols && !isNumpadMode && key.length == 1 && key[0].isLetter()) {
@@ -1554,8 +1609,13 @@ class KeyForgeIME : InputMethodService() {
 
     private fun performBackspace() {
         if (activeDrawer == DrawerMode.AI) {
-            if (aiPromptBuffer.isNotEmpty()) aiPromptBuffer.deleteCharAt(aiPromptBuffer.length - 1)
-            aiOutputView?.text = if (aiPromptBuffer.isEmpty()) "প্রশ্ন লিখুন এবং Send চাপুন..." else "Prompt: $aiPromptBuffer"
+            if (isBanglaMode && phoneticBuffer.isNotEmpty()) {
+                phoneticBuffer.deleteCharAt(phoneticBuffer.length - 1)
+            } else if (aiPromptBuffer.isNotEmpty()) {
+                aiPromptBuffer.deleteCharAt(aiPromptBuffer.length - 1)
+            }
+            aiLastAnswer = ""
+            updateAiPromptDisplay()
             refreshStrip()
             return
         }
@@ -1616,47 +1676,38 @@ class KeyForgeIME : InputMethodService() {
         currentInputConnection?.sendKeyEvent(KeyEvent(KeyEvent.ACTION_UP, code))
     }
 
-    private fun runInlineCalc() {
-        commitPhonetic("")
-        val before = currentInputConnection?.getTextBeforeCursor(60, 0)?.toString() ?: return
-        val res = InlineMathEngine.evaluateTrailingExpression(before)
-        if (res != null) {
-            currentInputConnection?.deleteSurroundingText(res.tokenLengthToReplace, 0)
-            commitPlainText(res.replacement)
-            showStatus("Calc → ${res.replacement}")
-        } else {
-            showStatus("Type =formula first (e.g. =250*4 or =100usd)")
-        }
-    }
-
     private fun runAi(mode: String) {
+        flushPhoneticIntoAi()
         val contextText = currentInputConnection?.getTextBeforeCursor(400, 0)?.toString()?.trim().orEmpty()
         val prompt = when (mode) {
             "polish" -> {
-                if (contextText.isEmpty()) {
-                    aiOutputView?.text = "আগে টেক্সট বক্সে কিছু লিখুন।"
+                val target = aiPromptBuffer.toString().trim().ifEmpty { contextText }
+                if (target.isEmpty()) {
+                    aiOutputView?.text = "আগে টেক্সট বক্সে কিছু লিখুন বা Paste চাপুন।"
                     return
                 }
-                "Fix grammar, spelling, and clarity concisely (keep original language, return only improved text):\n$contextText"
+                "Fix grammar, spelling, and clarity concisely (keep original language, return only improved text):\n$target"
             }
             "translate" -> {
-                if (contextText.isEmpty()) {
-                    aiOutputView?.text = "অনুবাদ করার জন্য আগে কিছু লিখুন।"
+                val target = aiPromptBuffer.toString().trim().ifEmpty { contextText }
+                if (target.isEmpty()) {
+                    aiOutputView?.text = "অনুবাদ করার জন্য আগে কিছু লিখুন বা Paste চাপুন।"
                     return
                 }
-                "If Bengali translate to natural English; if English translate to natural Bengali (return only translation):\n$contextText"
+                "If Bengali translate to natural English; if English translate to natural Bengali (return only translation):\n$target"
             }
             "reply" -> {
-                if (contextText.isEmpty()) {
-                    aiOutputView?.text = "রিপ্লাই লিখতে আগে মেসেজটি টেক্সট বক্সে রাখুন।"
+                val target = aiPromptBuffer.toString().trim().ifEmpty { contextText }
+                if (target.isEmpty()) {
+                    aiOutputView?.text = "রিপ্লাই লিখতে আগে মেসেজটি পেস্ট করুন বা টেক্সট বক্সে রাখুন।"
                     return
                 }
-                "Write a short, polite reply in the same language:\n$contextText"
+                "Write a short, polite reply in the same language:\n$target"
             }
             else -> {
                 val q = aiPromptBuffer.toString().trim()
                 if (q.isEmpty()) {
-                    aiOutputView?.text = "কীবোর্ড দিয়ে প্রশ্ন লিখে তারপর Send চাপুন।"
+                    aiOutputView?.text = "বাংলা বা ইংরেজিতে প্রশ্ন লিখুন (অথবা Paste চাপুন) এবং Send চাপুন।"
                     return
                 }
                 q
@@ -1664,7 +1715,7 @@ class KeyForgeIME : InputMethodService() {
         }
 
         aiOutputView?.text = "Thinking..."
-        GeminiClient.ask(this, prompt) { result ->
+        AiClient.ask(this, prompt) { result ->
             mainHandler.post {
                 result.onSuccess { ans ->
                     aiLastAnswer = ans
@@ -1693,8 +1744,9 @@ class KeyForgeIME : InputMethodService() {
     private fun refreshStrip() {
         stripRow.removeAllViews()
 
-        if (activeDrawer == DrawerMode.AI) {
-            showStatus("AI: ${if (aiPromptBuffer.isEmpty()) "Type question on keys" else aiPromptBuffer}")
+        if (activeDrawer == DrawerMode.AI && !isBanglaMode) {
+            val live = getLiveAiPromptText()
+            showStatus("AI: ${if (live.isEmpty()) "Type question or tap Paste" else live}")
             return
         }
         if (activeDrawer == DrawerMode.MORSE) {
@@ -1707,17 +1759,28 @@ class KeyForgeIME : InputMethodService() {
                 val suggestions = SmartDictEngine.suggestBangla(phoneticBuffer.toString())
                 suggestions.forEachIndexed { idx, word ->
                     stripRow.addView(makeChip(word, idx == 0) {
-                        selfUpdating = true
-                        currentInputConnection?.commitText("$word ", 1)
-                        selfUpdating = false
-                        phoneticBuffer.clear()
+                        if (activeDrawer == DrawerMode.AI) {
+                            aiPromptBuffer.append("$word ")
+                            phoneticBuffer.clear()
+                            updateAiPromptDisplay()
+                        } else {
+                            selfUpdating = true
+                            currentInputConnection?.commitText("$word ", 1)
+                            selfUpdating = false
+                            phoneticBuffer.clear()
+                        }
                         refreshStrip()
                     })
                 }
                 stripRow.addView(makeChip(phoneticBuffer.toString(), false) {
                     val raw = phoneticBuffer.toString()
                     phoneticBuffer.clear()
-                    commitPlainText("$raw ")
+                    if (activeDrawer == DrawerMode.AI) {
+                        aiPromptBuffer.append("$raw ")
+                        updateAiPromptDisplay()
+                    } else {
+                        commitPlainText("$raw ")
+                    }
                     refreshStrip()
                 })
             }
@@ -1735,8 +1798,14 @@ class KeyForgeIME : InputMethodService() {
                     ).apply { marginEnd = dp(4) }
                     setOnClickListener {
                         playFeedback(it)
-                        commitPhonetic("")
-                        commitPlainText(kar)
+                        if (activeDrawer == DrawerMode.AI) {
+                            flushPhoneticIntoAi(kar)
+                            updateAiPromptDisplay()
+                            refreshStrip()
+                        } else {
+                            commitPhonetic("")
+                            commitPlainText(kar)
+                        }
                     }
                 })
             }

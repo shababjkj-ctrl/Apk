@@ -21,7 +21,7 @@ enum class AiProvider(
         id = "gemini",
         label = "Gemini",
         defaultUrl = "https://generativelanguage.googleapis.com/v1beta/models",
-        defaultModel = "gemini-2.5-flash",
+        defaultModel = "gemini-3.5-flash-lite",
         tokenHint = "AIza..."
     ),
     OPENAI(
@@ -106,7 +106,13 @@ object AiClient {
         }
 
         val provider = AiProvider.byId(ImePrefs.getAiProvider(context))
-        val model = ImePrefs.getAiModel(context).trim().ifEmpty { provider.defaultModel }
+        val rawModel = ImePrefs.getAiModel(context).trim().ifEmpty { provider.defaultModel }
+        val model = if (provider == AiProvider.GEMINI) {
+            val cleaned = rawModel.removePrefix("models/").trim()
+            if (cleaned.isEmpty() || cleaned == "gemini-2.5-flash") "gemini-3.5-flash-lite" else cleaned
+        } else {
+            rawModel
+        }
         val customUrl = ImePrefs.getAiBaseUrl(context).trim().ifEmpty { provider.defaultUrl }
 
         executor.execute {
