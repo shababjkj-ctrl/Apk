@@ -206,25 +206,25 @@ export function BuildBlueprintView({
       {/* GitHub to Android APK Guide */}
       <section className="rounded-xl border border-white/10 bg-[#131720] p-5 space-y-3">
         <h2 className="font-display text-base font-semibold text-white">
-          ৩. GitHub দিয়ে পুশ করে Android APK বানানোর সহজ উপায়
+          ৩. আসল Android System Keyboard APK যেভাবে বিল্ড হবে (android-keyboard/)
         </h2>
         <div className="grid grid-cols-1 gap-3 md:grid-cols-3 text-xs leading-relaxed text-slate-300">
           <div className="rounded-lg border border-white/10 bg-[#0B0D11] p-3.5 space-y-1">
-            <div className="font-semibold text-amber-400">ধাপ ১: GitHub-এ পুশ ও পাবলিশ</div>
+            <div className="font-semibold text-amber-400">ধাপ ১: আসল Native IME কোড</div>
             <p>
-              AI Studio-র GitHub বাটন দিয়ে প্রজেক্টটি আপনার GitHub রিপোজিটরিতে পুশ করুন এবং Cloud Run-এ পাবলিশ করে লাইভ URL নিন (যাতে AI রুট <code className="text-sky-300">/api/ai/ask</code> কাজ করে)।
+              ZIP ও GitHub রিপোর <code className="text-sky-300">android-keyboard/</code> ফোল্ডারে আসল Kotlin <code className="text-sky-300">KeyForgeIME</code> (<code className="text-sky-300">InputMethodService</code>) দেওয়া আছে—এটি ওয়েব প্রিভিউ নয়, সরাসরি ফোনের সিস্টেম কীবোর্ড।
             </p>
           </div>
           <div className="rounded-lg border border-white/10 bg-[#0B0D11] p-3.5 space-y-1">
-            <div className="font-semibold text-amber-400">ধাপ ২: Capacitor বা PWABuilder</div>
+            <div className="font-semibold text-amber-400">ধাপ ২: GitHub Actions Gradle বিল্ড</div>
             <p>
-              রিপোজিটরিতে <code className="text-sky-300">@capacitor/android</code> যোগ করে আপনার পাবলিশড সার্ভার URL সেট করুন অথবা PWABuilder দিয়ে সরাসরি Signed APK জেনারেট করুন।
+              GitHub-এ পুশ করলেই <code className="text-sky-300">.github/workflows/build-apk.yml</code> স্বয়ংক্রিয়ভাবে <code className="text-sky-300">keyforge-system-keyboard-apk</code> তৈরি করবে।
             </p>
           </div>
           <div className="rounded-lg border border-white/10 bg-[#0B0D11] p-3.5 space-y-1">
-            <div className="font-semibold text-amber-400">ধাপ ৩: GitHub Actions অটো-APK</div>
+            <div className="font-semibold text-amber-400">ধাপ ৩: ফোনে সেটআপ</div>
             <p>
-              অ্যান্ড্রয়েডের সিস্টেম-ওয়াইড কীবোর্ড বানাতে চাইলে <code className="text-sky-300">InputMethodService</code> Kotlin প্রজেক্ট GitHub-এ রেখে Gradle Action দিয়ে প্রতি পুশে অটো APK বিল্ড করতে পারবেন।
+              APK ইনস্টল করে খুললে Step 1-এ ফোনের Settings থেকে KeyForge চালু করবেন, Step 2-এ কীবোর্ড সিলেক্ট করবেন এবং আপনার AI টোকেন সেভ করে WhatsApp/Chrome সব অ্যাপে ব্যবহার করবেন।
             </p>
           </div>
         </div>

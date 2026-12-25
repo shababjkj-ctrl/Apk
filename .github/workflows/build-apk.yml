@@ -1,4 +1,4 @@
-name: Build Android APK
+name: Build KeyForge Android Keyboard APK
 
 on:
   push:
@@ -12,31 +12,25 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: '22'
-
-      - name: Setup Java 21
+      - name: Setup Java 17
         uses: actions/setup-java@v4
         with:
           distribution: 'temurin'
-          java-version: '21'
+          java-version: '17'
 
-      - name: Install dependencies & build web bundle
-        run: |
-          npm install --legacy-peer-deps
-          npm run build
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
 
-      - name: Initialize Capacitor Android & build debug APK
-        run: |
-          npm install --legacy-peer-deps @capacitor/core @capacitor/cli @capacitor/android
-          if [ ! -d "android" ]; then npx cap add android; fi
-          npx cap sync android
-          cd android && chmod +x gradlew && ./gradlew assembleDebug
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
 
-      - name: Upload APK artifact
+      - name: Build Native Android System Keyboard APK
+        run: gradle -p android-keyboard assembleDebug
+
+      - name: Upload KeyForge Keyboard APK
         uses: actions/upload-artifact@v4
         with:
-          name: keyforge-lab-debug-apk
-          path: android/app/build/outputs/apk/debug/app-debug.apk
+          name: keyforge-system-keyboard-apk
+          path: android-keyboard/app/build/outputs/apk/debug/app-debug.apk
