@@ -9,7 +9,9 @@ object ImePrefs {
     private const val PREFS_NAME = "keyforge_ime_prefs"
 
     private const val KEY_API_TOKEN = "gemini_api_token"
+    private const val KEY_AI_PROVIDER = "ai_provider"
     private const val KEY_AI_MODEL = "gemini_model"
+    private const val KEY_AI_BASE_URL = "ai_base_url"
     private const val KEY_THEME = "ime_theme"
     private const val KEY_HEIGHT = "ime_height"
     private const val KEY_HAND_MODE = "ime_hand_mode"
@@ -37,11 +39,33 @@ object ImePrefs {
         prefs(context).edit().putString(KEY_API_TOKEN, token.trim()).apply()
     }
 
-    fun getAiModel(context: Context): String =
-        prefs(context).getString(KEY_AI_MODEL, "gemini-2.5-flash") ?: "gemini-2.5-flash"
+    fun getAiProvider(context: Context): String =
+        prefs(context).getString(KEY_AI_PROVIDER, AiProvider.GEMINI.id) ?: AiProvider.GEMINI.id
+
+    fun setAiProvider(context: Context, providerId: String) {
+        prefs(context).edit().putString(KEY_AI_PROVIDER, providerId.trim().lowercase()).apply()
+    }
+
+    fun getAiModel(context: Context): String {
+        val provider = AiProvider.byId(getAiProvider(context))
+        return prefs(context).getString(KEY_AI_MODEL, provider.defaultModel)?.ifBlank { provider.defaultModel }
+            ?: provider.defaultModel
+    }
 
     fun setAiModel(context: Context, model: String) {
-        prefs(context).edit().putString(KEY_AI_MODEL, model.trim().ifEmpty { "gemini-2.5-flash" }).apply()
+        val provider = AiProvider.byId(getAiProvider(context))
+        prefs(context).edit().putString(KEY_AI_MODEL, model.trim().ifEmpty { provider.defaultModel }).apply()
+    }
+
+    fun getAiBaseUrl(context: Context): String {
+        val provider = AiProvider.byId(getAiProvider(context))
+        return prefs(context).getString(KEY_AI_BASE_URL, provider.defaultUrl)?.ifBlank { provider.defaultUrl }
+            ?: provider.defaultUrl
+    }
+
+    fun setAiBaseUrl(context: Context, url: String) {
+        val provider = AiProvider.byId(getAiProvider(context))
+        prefs(context).edit().putString(KEY_AI_BASE_URL, url.trim().ifEmpty { provider.defaultUrl }).apply()
     }
 
     fun getThemeId(context: Context): String =

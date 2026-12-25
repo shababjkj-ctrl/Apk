@@ -38,7 +38,7 @@ import kotlin.math.abs
 class KeyForgeIME : InputMethodService() {
 
     private enum class DrawerMode {
-        NONE, AI, MACRO, CLIPBOARD, EMOJI, FONT, EDIT, STEGO, MORSE
+        NONE, AI, MACRO, CLIPBOARD, EMOJI, FONT, EDIT, STEGO, MORSE, MORE
     }
 
     private enum class EmojiTab {
@@ -91,15 +91,42 @@ class KeyForgeIME : InputMethodService() {
     private var statusTextView: TextView? = null
     private var aiOutputView: TextView? = null
 
+    // Performance caches to keep fast typing silky smooth
+    private var audioManager: AudioManager? = null
+    private var cachedHaptic = true
+    private var cachedSound = false
+    private var cachedPopup = true
+    private var cachedAutoCap = true
+    private var cachedDoubleSpaceDot = true
+    private var pendingKeyCount = 0
+
+    // Track letter & shift views so Shift updates happen in-place without rebuilding the keyboard
+    private val letterKeyLabels = mutableListOf<Pair<String, TextView>>()
+    private var shiftKeyFrame: FrameLayout? = null
+    private var shiftKeyLabel: TextView? = null
+    private var popupAccentBg: GradientDrawable? = null
+
     private var clipboardManager: ClipboardManager? = null
     private val clipListener = ClipboardManager.OnPrimaryClipChangedListener {
-        val clip = clipboardManager?.primaryClip?.getItemAt(0)?.coerceToText(this)?.toString()
-        if (!clip.isNullOrBlank()) {
-            ImePrefs.addRecentClip(this, clip)
-            if (activeDrawer == DrawerMode.CLIPBOARD) {
-                mainHandler.post { renderDrawerContent() }
-            }
+        syncCurrentClipToHistory()
+        if (activeDrawer == DrawerMode.CLIPBOARD) {
+            mainHandler.post { renderDrawerContent() }
         }
+    }
+
+    private fun readCurrentClip(): String? {
+        return try {
+            val primary = clipboardManager?.primaryClip ?: return null
+            if (primary.itemCount <= 0) return null
+            primary.getItemAt(0)?.coerceToText(this)?.toString()?.trim()?.takeIf { it.isNotEmpty() }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun syncCurrentClipToHistory() {
+        val clip = readCurrentClip() ?: return
+        ImePrefs.addRecentClip(this, clip)
     }
 
     // Floating key popup preview
@@ -162,8 +189,10 @@ class KeyForgeIME : InputMethodService() {
 
     override fun onCreate() {
         super.onCreate()
+        audioManager = getSystemService(Context.AUDIO_SERVICE) as AudioManager
         clipboardManager = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
         clipboardManager?.addPrimaryClipChangedListener(clipListener)
+        refreshPerfCaches()
         val filter = IntentFilter(VoiceInputActivity.ACTION_VOICE_RESULT)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             registerReceiver(voiceReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
@@ -172,7 +201,23 @@ class KeyForgeIME : InputMethodService() {
         }
     }
 
+    private fun refreshPerfCaches() {
+        cachedHaptic = ImePrefs.isHapticEnabled(this)
+        cachedSound = ImePrefs.isSoundEnabled(this)
+        cachedPopup = ImePrefs.isPopupEnabled(this)
+        cachedAutoCap = ImePrefs.isAutoCapEnabled(this)
+        cachedDoubleSpaceDot = ImePrefs.isDoubleSpaceDotEnabled(this)
+    }
+
+    private fun flushKeyCount() {
+        if (pendingKeyCount > 0) {
+            repeat(pendingKeyCount) { ImePrefs.incrementKeyCount(this) }
+            pendingKeyCount = 0
+        }
+    }
+
     override fun onDestroy() {
+        flushKeyCount()
         dismissKeyPopup()
         clipboardManager?.removePrimaryClipChangedListener(clipListener)
         try {
@@ -205,20 +250,16 @@ class KeyForgeIME : InputMethodService() {
             )
         }
 
-        // 1. Sleek Horizontal Toolbar
-        val toolbarScroll = HorizontalScrollView(this).apply {
-            isHorizontalScrollBarEnabled = false
+        // 1. Clean 6-Button Full-Width Toolbar (No scrolling needed!)
+        toolbarRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(2), dp(2), dp(2), dp(5))
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
             )
         }
-        toolbarRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(4), dp(2), dp(4), dp(5))
-        }
-        toolbarScroll.addView(toolbarRow)
 
         // 2. Smart Suggestion / Bangla Kar Strip
         val stripScroll = HorizontalScrollView(this).apply {
@@ -251,7 +292,7 @@ class KeyForgeIME : InputMethodService() {
             orientation = LinearLayout.VERTICAL
         }
 
-        deckFrame.addView(toolbarScroll)
+        deckFrame.addView(toolbarRow)
         deckFrame.addView(stripScroll)
         deckFrame.addView(drawerContainer)
         deckFrame.addView(keysContainer)
@@ -265,8 +306,11 @@ class KeyForgeIME : InputMethodService() {
         super.onStartInputView(info, restarting)
         if (!::rootOuter.isInitialized) return
         theme = KeyThemes.byId(ImePrefs.getThemeId(this))
+        refreshPerfCaches()
+        popupAccentBg = null
         phoneticBuffer.clear()
         enWordBuffer.clear()
+        syncCurrentClipToHistory()
 
         val inputClass = (info?.inputType ?: 0) and InputType.TYPE_MASK_CLASS
         isNumpadMode = inputClass == InputType.TYPE_CLASS_NUMBER ||
@@ -294,6 +338,7 @@ class KeyForgeIME : InputMethodService() {
 
     override fun onFinishInputView(finishingInput: Boolean) {
         super.onFinishInputView(finishingInput)
+        flushKeyCount()
         dismissKeyPopup()
         phoneticBuffer.clear()
         backspaceHeld = false
@@ -409,14 +454,6 @@ class KeyForgeIME : InputMethodService() {
             }
         })
 
-        toolbarRow.addView(makeToolbarPill("Macro", activeDrawer == DrawerMode.MACRO) {
-            toggleDrawer(DrawerMode.MACRO)
-        })
-
-        toolbarRow.addView(makeToolbarPill("=Calc", false) {
-            runInlineCalc()
-        })
-
         toolbarRow.addView(makeToolbarPill("Clip", activeDrawer == DrawerMode.CLIPBOARD) {
             toggleDrawer(DrawerMode.CLIPBOARD)
         })
@@ -425,38 +462,12 @@ class KeyForgeIME : InputMethodService() {
             toggleDrawer(DrawerMode.EMOJI)
         })
 
-        toolbarRow.addView(makeToolbarPill(if (activeFont == FancyFont.NORMAL) "Font" else activeFont.label, activeDrawer == DrawerMode.FONT || activeFont != FancyFont.NORMAL) {
-            toggleDrawer(DrawerMode.FONT)
-        })
-
-        toolbarRow.addView(makeToolbarPill("Edit", activeDrawer == DrawerMode.EDIT) {
-            toggleDrawer(DrawerMode.EDIT)
-        })
-
-        toolbarRow.addView(makeToolbarPill("Stego", activeDrawer == DrawerMode.STEGO) {
-            toggleDrawer(DrawerMode.STEGO)
-        })
-
-        toolbarRow.addView(makeToolbarPill("Morse", activeDrawer == DrawerMode.MORSE) {
-            toggleDrawer(DrawerMode.MORSE)
-        })
-
-        toolbarRow.addView(makeToolbarPill("1H", ImePrefs.getHandMode(this) != "full") {
-            val next = when (ImePrefs.getHandMode(this)) {
-                "full" -> "right"
-                "right" -> "left"
-                else -> "full"
-            }
-            ImePrefs.setHandMode(this, next)
-            applyHandModeAndRebuild()
-        })
-
-        toolbarRow.addView(makeToolbarPill(theme.name, false) {
-            val idx = KeyThemes.ALL.indexOfFirst { it.id == theme.id }
-            val next = KeyThemes.ALL[(idx + 1) % KeyThemes.ALL.size]
-            theme = next
-            ImePrefs.setThemeId(this, next.id)
-            applyHandModeAndRebuild()
+        val moreActive = activeDrawer in setOf(
+            DrawerMode.MORE, DrawerMode.MACRO, DrawerMode.FONT,
+            DrawerMode.EDIT, DrawerMode.STEGO, DrawerMode.MORSE
+        )
+        toolbarRow.addView(makeToolbarPill("⊞ Tools", moreActive) {
+            toggleDrawer(DrawerMode.MORE)
         })
     }
 
@@ -494,13 +505,118 @@ class KeyForgeIME : InputMethodService() {
             DrawerMode.EDIT -> buildEditDrawer(panel)
             DrawerMode.STEGO -> buildStegoDrawer(panel)
             DrawerMode.MORSE -> buildMorseDrawer(panel)
+            DrawerMode.MORE -> buildMoreDrawer(panel)
             DrawerMode.NONE -> {}
         }
 
         drawerContainer.addView(panel)
     }
 
+    private fun buildMoreDrawer(panel: LinearLayout) {
+        val grid = GridLayout(this).apply { columnCount = 4 }
+        val handLabel = when (ImePrefs.getHandMode(this)) {
+            "left" -> "Left 1H"
+            "right" -> "Right 1H"
+            else -> "1-Hand"
+        }
+        val items = listOf(
+            "Macro" to { toggleDrawer(DrawerMode.MACRO) },
+            "=Calc" to {
+                toggleDrawer(DrawerMode.NONE)
+                runInlineCalc()
+            },
+            (if (activeFont == FancyFont.NORMAL) "Font" else activeFont.label) to { toggleDrawer(DrawerMode.FONT) },
+            "Edit" to { toggleDrawer(DrawerMode.EDIT) },
+            "Stego" to { toggleDrawer(DrawerMode.STEGO) },
+            "Morse" to { toggleDrawer(DrawerMode.MORSE) },
+            handLabel to {
+                val next = when (ImePrefs.getHandMode(this)) {
+                    "full" -> "right"
+                    "right" -> "left"
+                    else -> "full"
+                }
+                ImePrefs.setHandMode(this, next)
+                applyHandModeAndRebuild()
+            },
+            "Theme: ${theme.name}" to {
+                val idx = KeyThemes.ALL.indexOfFirst { it.id == theme.id }
+                val next = KeyThemes.ALL[(idx + 1) % KeyThemes.ALL.size]
+                theme = next
+                popupAccentBg = null
+                ImePrefs.setThemeId(this, next.id)
+                applyHandModeAndRebuild()
+            },
+            "AI Setup" to {
+                openSettingsApp()
+            },
+            "Settings" to {
+                openSettingsApp()
+            },
+            "Hide KB" to {
+                toggleDrawer(DrawerMode.NONE)
+                requestHideSelf(0)
+            },
+            "Close" to {
+                toggleDrawer(DrawerMode.NONE)
+            }
+        )
+
+        items.forEach { (label, action) ->
+            grid.addView(TextView(this).apply {
+                text = label
+                textSize = 11.5f
+                gravity = Gravity.CENTER
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.END
+                setTypeface(Typeface.DEFAULT_BOLD)
+                setTextColor(theme.keyText)
+                background = makeKey3D(theme.modTop, theme.modLip, theme.modPressed, theme.border, 9)
+                setPadding(dp(4), dp(11), dp(4), dp(11))
+                layoutParams = GridLayout.LayoutParams().apply {
+                    width = 0
+                    columnSpec = GridLayout.spec(GridLayout.UNDEFINED, 1f)
+                    setMargins(dp(3), dp(3), dp(3), dp(3))
+                }
+                setOnClickListener {
+                    playFeedback(it)
+                    action()
+                }
+            })
+        }
+        panel.addView(grid)
+    }
+
+    private fun openSettingsApp() {
+        try {
+            val intent = Intent(this, MainActivity::class.java).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            startActivity(intent)
+        } catch (_: Exception) {
+            showStatus("Open KeyForge app from launcher.")
+        }
+    }
+
     private fun buildAiDrawer(panel: LinearLayout) {
+        val provider = AiProvider.byId(ImePrefs.getAiProvider(this))
+        val modelName = ImePrefs.getAiModel(this)
+
+        val header = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(2), 0, dp(2), dp(4))
+            addView(TextView(this@KeyForgeIME).apply {
+                text = "${provider.label} · $modelName"
+                textSize = 10.5f
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.END
+                setTypeface(Typeface.DEFAULT_BOLD)
+                setTextColor(theme.accentTop)
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+            })
+            addView(makeChip("⚙ Setup", false) { openSettingsApp() })
+        }
+
         val output = TextView(this).apply {
             textSize = 12f
             setTextColor(theme.keyText)
@@ -510,7 +626,7 @@ class KeyForgeIME : InputMethodService() {
             text = when {
                 aiLastAnswer.isNotEmpty() -> aiLastAnswer
                 aiPromptBuffer.isNotEmpty() -> "Prompt: $aiPromptBuffer"
-                else -> "কীবোর্ড দিয়ে প্রশ্ন টাইপ করে Send চাপুন, অথবা সরাসরি Polish / EN↔BN ব্যবহার করুন।"
+                else -> "প্রশ্ন টাইপ করে Send চাপুন, অথবা Paste Q / Polish / EN↔BN ব্যবহার করুন।"
             }
         }
         aiOutputView = output
@@ -521,6 +637,18 @@ class KeyForgeIME : InputMethodService() {
         val row = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             addView(makeChip("Send", true) { runAi("ask") })
+            addView(makeChip("Paste Q", false) {
+                val clip = readCurrentClip()
+                if (!clip.isNullOrEmpty()) {
+                    aiPromptBuffer.clear()
+                    aiPromptBuffer.append(clip)
+                    aiLastAnswer = ""
+                    aiOutputView?.text = "Prompt: $aiPromptBuffer"
+                    refreshStrip()
+                } else {
+                    aiOutputView?.text = "ক্লিপবোর্ডে কোনো লেখা নেই।"
+                }
+            })
             addView(makeChip("Polish", false) { runAi("polish") })
             addView(makeChip("EN ↔ বাংলা", false) { runAi("translate") })
             addView(makeChip("Reply", false) { runAi("reply") })
@@ -548,6 +676,7 @@ class KeyForgeIME : InputMethodService() {
         }
         actionsScroll.addView(row)
 
+        panel.addView(header)
         panel.addView(output)
         panel.addView(actionsScroll)
     }
@@ -602,6 +731,7 @@ class KeyForgeIME : InputMethodService() {
     }
 
     private fun buildClipboardDrawer(panel: LinearLayout) {
+        syncCurrentClipToHistory()
         val header = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -614,7 +744,7 @@ class KeyForgeIME : InputMethodService() {
                 layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
             })
             addView(makeChip("Pin Current", true) {
-                val clip = clipboardManager?.primaryClip?.getItemAt(0)?.coerceToText(this@KeyForgeIME)?.toString()?.trim()
+                val clip = readCurrentClip()
                 if (!clip.isNullOrEmpty()) {
                     val pins = ImePrefs.getPinnedClips(this@KeyForgeIME)
                     pins.remove(clip)
@@ -900,7 +1030,7 @@ class KeyForgeIME : InputMethodService() {
                 }
             })
             addView(makeChip("Decode Clipboard", false) {
-                val clip = clipboardManager?.primaryClip?.getItemAt(0)?.coerceToText(this@KeyForgeIME)?.toString().orEmpty()
+                val clip = readCurrentClip().orEmpty()
                 val secret = StegoEngine.extract(clip)
                 showStatus(if (secret != null) "Secret: $secret" else "ক্লিপবোর্ডে কোনো লুকানো মেসেজ পাওয়া যায়নি।")
             })
@@ -974,6 +1104,9 @@ class KeyForgeIME : InputMethodService() {
 
     private fun rebuildKeys() {
         keysContainer.removeAllViews()
+        letterKeyLabels.clear()
+        shiftKeyFrame = null
+        shiftKeyLabel = null
 
         val showNumbers = ImePrefs.isNumberRowEnabled(this)
         val showBnHints = ImePrefs.isBanglaHintsEnabled(this) && isBanglaMode && !isSymbols
@@ -1118,6 +1251,13 @@ class KeyForgeIME : InputMethodService() {
                 }
                 keyFrame.addView(mainLabel)
 
+                if (key == "⇧") {
+                    shiftKeyFrame = keyFrame
+                    shiftKeyLabel = mainLabel
+                } else if (key.length == 1 && key[0].isLetter()) {
+                    letterKeyLabels.add(key to mainLabel)
+                }
+
                 if (cornerHint != null) {
                     keyFrame.addView(TextView(this).apply {
                         text = cornerHint
@@ -1198,18 +1338,45 @@ class KeyForgeIME : InputMethodService() {
                     }
                     else -> {
                         val isSingleChar = key.length == 1
-                        keyFrame.setOnClickListener { v ->
-                            playFeedback(v)
-                            if (isSingleChar) showKeyPopup(v, displayText)
-                            handleKeyPress(key)
-                        }
-                        val alt = longPressAltMap[key]
-                        if (alt != null && !isSymbols) {
-                            keyFrame.setOnLongClickListener { v ->
-                                playFeedback(v)
-                                showKeyPopup(v, alt)
+                        val alt = if (!isSymbols) longPressAltMap[key] else null
+                        var longPressed = false
+                        val longPressTask = Runnable {
+                            if (alt != null) {
+                                longPressed = true
+                                playFeedback(keyFrame)
+                                showKeyPopup(keyFrame, alt, autoHideMs = 180)
                                 commitPlainText(alt)
-                                true
+                            }
+                        }
+                        keyFrame.setOnTouchListener { v, event ->
+                            when (event.actionMasked) {
+                                MotionEvent.ACTION_DOWN -> {
+                                    longPressed = false
+                                    v.isPressed = true
+                                    playFeedback(v)
+                                    val liveLabel = if (isSingleChar && key[0].isLetter() && (isShifted || isCapsLock)) {
+                                        key.uppercase()
+                                    } else {
+                                        displayText
+                                    }
+                                    if (isSingleChar) showKeyPopup(v, liveLabel, autoHideMs = 0)
+                                    if (alt != null) mainHandler.postDelayed(longPressTask, 380)
+                                    true
+                                }
+                                MotionEvent.ACTION_UP -> {
+                                    mainHandler.removeCallbacks(longPressTask)
+                                    v.isPressed = false
+                                    scheduleDismissPopup(65)
+                                    if (!longPressed) handleKeyPress(key)
+                                    true
+                                }
+                                MotionEvent.ACTION_CANCEL -> {
+                                    mainHandler.removeCallbacks(longPressTask)
+                                    v.isPressed = false
+                                    dismissKeyPopup()
+                                    true
+                                }
+                                else -> false
                             }
                         }
                     }
@@ -1228,8 +1395,33 @@ class KeyForgeIME : InputMethodService() {
         }
     }
 
+    /** Instant in-place shift update — avoids tearing down & rebuilding 40+ Views on every capital letter! */
+    private fun updateShiftStateInPlace() {
+        val upper = isShifted || isCapsLock
+        val fancy = activeFont != FancyFont.NORMAL && !isBanglaMode
+        letterKeyLabels.forEach { (base, label) ->
+            val raw = if (upper) base.uppercase() else base
+            label.text = if (fancy) TextToolsEngine.styleText(raw, activeFont) else raw
+        }
+        val sf = shiftKeyFrame
+        val sl = shiftKeyLabel
+        if (sf != null && sl != null) {
+            sl.text = when {
+                isCapsLock -> "⇪"
+                isShifted -> "⬆"
+                else -> "⇧"
+            }
+            val top = if (upper) theme.accentTop else theme.modTop
+            val lip = if (upper) theme.accentLip else theme.modLip
+            val press = if (upper) theme.accentPressed else theme.modPressed
+            sf.background = makeKey3D(top, lip, press, theme.border, 8)
+            sl.setTextColor(if (upper) theme.accentText else theme.keyText)
+        }
+    }
+
     private fun handleKeyPress(key: String) {
-        ImePrefs.incrementKeyCount(this)
+        pendingKeyCount++
+        if (pendingKeyCount >= 10) flushKeyCount()
         when (key) {
             "⇧" -> {
                 val now = System.currentTimeMillis()
@@ -1242,7 +1434,7 @@ class KeyForgeIME : InputMethodService() {
                     isShifted = !isShifted
                 }
                 lastShiftTapMs = now
-                rebuildKeys()
+                updateShiftStateInPlace()
             }
             "?123" -> {
                 isSymbols = true
@@ -1289,7 +1481,7 @@ class KeyForgeIME : InputMethodService() {
 
                 // Double-space shortcut → ". " + Auto-Capitalize
                 val now = System.currentTimeMillis()
-                if (ImePrefs.isDoubleSpaceDotEnabled(this) &&
+                if (cachedDoubleSpaceDot &&
                     now - lastSpaceTapMs < 380 &&
                     before.endsWith(" ") &&
                     before.length >= 2 &&
@@ -1297,9 +1489,9 @@ class KeyForgeIME : InputMethodService() {
                 ) {
                     currentInputConnection?.deleteSurroundingText(1, 0)
                     commitPlainText(". ")
-                    if (ImePrefs.isAutoCapEnabled(this) && !isBanglaMode) {
+                    if (cachedAutoCap && !isBanglaMode) {
                         isShifted = true
-                        rebuildKeys()
+                        updateShiftStateInPlace()
                     }
                     lastSpaceTapMs = 0L
                     refreshStrip()
@@ -1317,9 +1509,9 @@ class KeyForgeIME : InputMethodService() {
                 enWordBuffer.clear()
                 if (isBanglaMode) commitPhonetic("")
                 commitPlainText("\n")
-                if (ImePrefs.isAutoCapEnabled(this) && !isBanglaMode && !isNumpadMode) {
+                if (cachedAutoCap && !isBanglaMode && !isNumpadMode) {
                     isShifted = true
-                    rebuildKeys()
+                    updateShiftStateInPlace()
                 }
             }
             else -> {
@@ -1354,7 +1546,7 @@ class KeyForgeIME : InputMethodService() {
                 }
                 if (isShifted && !isCapsLock) {
                     isShifted = false
-                    rebuildKeys()
+                    updateShiftStateInPlace()
                 }
             }
         }
@@ -1620,16 +1812,19 @@ class KeyForgeIME : InputMethodService() {
         }
     }
 
-    private fun showKeyPopup(anchor: View, label: String) {
-        if (!ImePrefs.isPopupEnabled(this)) return
+    private fun showKeyPopup(anchor: View, label: String, autoHideMs: Long = 130) {
+        if (!cachedPopup) return
         val popup = keyPopup ?: return
         val tv = keyPopupText ?: return
         tv.text = label
         tv.setTextColor(theme.popupText)
-        tv.background = GradientDrawable().apply {
-            setColor(theme.popupBg)
-            cornerRadius = dp(10).toFloat()
+        if (popupAccentBg == null) {
+            popupAccentBg = GradientDrawable().apply {
+                setColor(theme.popupBg)
+                cornerRadius = dp(10).toFloat()
+            }
         }
+        tv.background = popupAccentBg
         try {
             val offsetX = (anchor.width - dp(46)) / 2
             val offsetY = -anchor.height - dp(56)
@@ -1639,13 +1834,20 @@ class KeyForgeIME : InputMethodService() {
                 popup.showAsDropDown(anchor, offsetX, offsetY)
             }
             mainHandler.removeCallbacks(hidePopupRunnable)
-            mainHandler.postDelayed(hidePopupRunnable, 130)
+            if (autoHideMs > 0) {
+                mainHandler.postDelayed(hidePopupRunnable, autoHideMs)
+            }
         } catch (_: Exception) {
             // Safe guard if window detached
         }
     }
 
     private val hidePopupRunnable = Runnable { dismissKeyPopup() }
+
+    private fun scheduleDismissPopup(delayMs: Long) {
+        mainHandler.removeCallbacks(hidePopupRunnable)
+        mainHandler.postDelayed(hidePopupRunnable, delayMs)
+    }
 
     private fun dismissKeyPopup() {
         try {
@@ -1655,12 +1857,11 @@ class KeyForgeIME : InputMethodService() {
     }
 
     private fun playFeedback(view: View) {
-        if (ImePrefs.isHapticEnabled(this)) {
+        if (cachedHaptic) {
             view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
         }
-        if (ImePrefs.isSoundEnabled(this)) {
-            val am = getSystemService(Context.AUDIO_SERVICE) as AudioManager
-            am.playSoundEffect(AudioManager.FX_KEY_CLICK, 0.5f)
+        if (cachedSound) {
+            audioManager?.playSoundEffect(AudioManager.FX_KEY_CLICK, 0.5f)
         }
     }
 
@@ -1672,17 +1873,20 @@ class KeyForgeIME : InputMethodService() {
             text = label
             textSize = 11.5f
             maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
             includeFontPadding = false
             setTypeface(Typeface.DEFAULT_BOLD)
             setTextColor(fg)
             gravity = Gravity.CENTER
-            setPadding(dp(11), dp(5), dp(11), dp(5))
-            background = makeKey3D(top, lip, theme.keyPressed, theme.border, 16)
+            setPadding(dp(4), dp(6), dp(4), dp(6))
+            background = makeKey3D(top, lip, theme.keyPressed, theme.border, 12)
             layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT,
-                dp(31)
+                0,
+                dp(34),
+                1f
             ).apply {
-                marginEnd = dp(5)
+                marginStart = dp(2)
+                marginEnd = dp(2)
             }
             setOnClickListener {
                 playFeedback(it)

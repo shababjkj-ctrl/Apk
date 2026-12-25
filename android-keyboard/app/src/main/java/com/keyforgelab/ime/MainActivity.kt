@@ -164,9 +164,15 @@ class MainActivity : AppCompatActivity() {
             })
         }
 
-        // 5. AI Token Card
+        // 5. Universal Multi-Provider AI Setup Card
+        var selectedProvider = AiProvider.byId(ImePrefs.getAiProvider(this))
+
+        val providerScroll = HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false }
+        val providerStrip = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        providerScroll.addView(providerStrip)
+
         val tokenInput = EditText(this).apply {
-            hint = "Paste Gemini API Token here..."
+            hint = "Paste API Token (${selectedProvider.tokenHint})"
             setHintTextColor(Color.parseColor("#64748B"))
             setTextColor(Color.WHITE)
             textSize = 13f
@@ -177,7 +183,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         val modelInput = EditText(this).apply {
-            hint = "Model (default: gemini-2.5-flash)"
+            hint = "Model (e.g., ${selectedProvider.defaultModel})"
             setHintTextColor(Color.parseColor("#64748B"))
             setTextColor(Color.parseColor("#CBD5E1"))
             textSize = 12f
@@ -186,19 +192,84 @@ class MainActivity : AppCompatActivity() {
             background = cardBg("#090B10", "#2A3447", 10)
         }
 
+        val urlInput = EditText(this).apply {
+            hint = "Endpoint URL (${selectedProvider.defaultUrl})"
+            setHintTextColor(Color.parseColor("#64748B"))
+            setTextColor(Color.parseColor("#94A3B8"))
+            textSize = 11.5f
+            setText(ImePrefs.getAiBaseUrl(this@MainActivity))
+            setPadding(dp(12), dp(10), dp(12), dp(10))
+            background = cardBg("#090B10", "#2A3447", 10)
+        }
+
         val aiStatus = TextView(this).apply {
             textSize = 12f
             setTextColor(Color.parseColor("#94A3B8"))
             setPadding(0, dp(8), 0, 0)
-            text = "টোকেন সেভ করে 'Test AI' চাপুন, এরপর যেকোনো অ্যাপে কীবোর্ডের AI বাটন দিয়ে প্রশ্ন করুন।"
+            text = "যেকোনো AI টোকেন (Gemini, ChatGPT, OpenRouter, Groq, DeepSeek, Claude বা Custom API) বসিয়ে Save ও Test AI চাপুন।"
+        }
+
+        fun renderAiProviders() {
+            providerStrip.removeAllViews()
+            AiProvider.values().forEach { p ->
+                val active = p == selectedProvider
+                providerStrip.addView(TextView(this@MainActivity).apply {
+                    text = p.label
+                    textSize = 12f
+                    gravity = Gravity.CENTER
+                    setTypeface(Typeface.DEFAULT_BOLD)
+                    setTextColor(if (active) Color.parseColor("#090B10") else Color.parseColor("#CBD5E1"))
+                    background = GradientDrawable().apply {
+                        setColor(if (active) Color.parseColor("#38BDF8") else Color.parseColor("#0B0E14"))
+                        cornerRadius = dp(8).toFloat()
+                        setStroke(dp(1), if (active) Color.parseColor("#38BDF8") else Color.parseColor("#2A3447"))
+                    }
+                    setPadding(dp(12), dp(8), dp(12), dp(8))
+                    layoutParams = LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.WRAP_CONTENT,
+                        LinearLayout.LayoutParams.WRAP_CONTENT
+                    ).apply {
+                        marginEnd = dp(6)
+                    }
+                    setOnClickListener {
+                        selectedProvider = p
+                        tokenInput.hint = "Paste ${p.label} API Token (${p.tokenHint})"
+                        modelInput.setText(p.defaultModel)
+                        urlInput.setText(p.defaultUrl)
+                        urlInput.visibility = if (p == AiProvider.CUSTOM) View.VISIBLE else View.GONE
+                        aiStatus.text = "${p.label} সিলেক্ট হয়েছে — টোকেন পেস্ট করে Save করুন।"
+                        renderAiProviders()
+                    }
+                })
+            }
+            urlInput.visibility = if (selectedProvider == AiProvider.CUSTOM) View.VISIBLE else View.GONE
+        }
+        renderAiProviders()
+
+        fun saveAiConfig(): String {
+            val rawToken = tokenInput.text.toString().trim()
+            val detected = AiProvider.detectFromToken(rawToken, selectedProvider)
+            var note = ""
+            if (detected != null && detected != selectedProvider && selectedProvider != AiProvider.CUSTOM) {
+                selectedProvider = detected
+                modelInput.setText(detected.defaultModel)
+                urlInput.setText(detected.defaultUrl)
+                renderAiProviders()
+                note = " (Auto-detected: ${detected.label})"
+            }
+            ImePrefs.setAiProvider(this@MainActivity, selectedProvider.id)
+            ImePrefs.setToken(this@MainActivity, rawToken)
+            ImePrefs.setAiModel(this@MainActivity, modelInput.text.toString())
+            ImePrefs.setAiBaseUrl(this@MainActivity, urlInput.text.toString())
+            updateImeStatus()
+            return note
         }
 
         val aiBtnRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             addView(makeBtn("Save Token", "#38BDF8", "#090B10") {
-                ImePrefs.setToken(this@MainActivity, tokenInput.text.toString())
-                ImePrefs.setAiModel(this@MainActivity, modelInput.text.toString())
-                aiStatus.text = "Token & Model saved securely on device!"
+                val note = saveAiConfig()
+                aiStatus.text = "${selectedProvider.label} টোকেন ও মডেল সেভ হয়েছে!$note"
                 Toast.makeText(this@MainActivity, "AI settings saved!", Toast.LENGTH_SHORT).show()
             }.apply {
                 layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
@@ -206,12 +277,11 @@ class MainActivity : AppCompatActivity() {
                 }
             })
             addView(makeBtn("Test AI", "#1F2937", "#F8FAFC") {
-                ImePrefs.setToken(this@MainActivity, tokenInput.text.toString())
-                ImePrefs.setAiModel(this@MainActivity, modelInput.text.toString())
-                aiStatus.text = "Testing connection..."
-                GeminiClient.ask(this@MainActivity, "Say 'AI Working!' in Bengali in 1 short sentence.") { res ->
+                val note = saveAiConfig()
+                aiStatus.text = "Testing ${selectedProvider.label}...$note"
+                AiClient.ask(this@MainActivity, "Say 'AI Working!' in Bengali in 1 short sentence.") { res ->
                     runOnUiThread {
-                        res.onSuccess { ans -> aiStatus.text = "✓ $ans" }
+                        res.onSuccess { ans -> aiStatus.text = "✓ (${selectedProvider.label}) $ans" }
                             .onFailure { err -> aiStatus.text = "Error: ${err.message}" }
                     }
                 }
@@ -221,10 +291,15 @@ class MainActivity : AppCompatActivity() {
         }
 
         val aiCard = makeCard().apply {
-            addView(sectionTitle("৫. Inline AI Token ও Model সেটআপ"))
+            addView(sectionTitle("৫. Universal AI Token সেটআপ (যেকোনো AI)"))
+            addView(subLabel("প্রোভাইডার বাছাই করুন (টোকেন পেস্ট করলে অটো-ডিটেক্টও করবে)"))
+            addView(providerScroll)
+            addView(spacer(9))
             addView(tokenInput)
             addView(spacer(8))
             addView(modelInput)
+            addView(spacer(8))
+            addView(urlInput)
             addView(spacer(10))
             addView(aiBtnRow)
             addView(aiStatus)
@@ -541,7 +616,8 @@ class MainActivity : AppCompatActivity() {
         val total = ImePrefs.getTotalKeyCount(this)
         val macroCount = ImePrefs.getMacros(this).size
         val learnedCount = ImePrefs.getLearnedWords(this).size
-        keyStatsView.text = "Keys: $total  ·  Macros: $macroCount  ·  Learned words: $learnedCount  ·  Theme: ${KeyThemes.byId(ImePrefs.getThemeId(this)).name}"
+        val aiName = AiProvider.byId(ImePrefs.getAiProvider(this)).label
+        keyStatsView.text = "Keys: $total  ·  AI: $aiName  ·  Macros: $macroCount  ·  Learned: $learnedCount  ·  Theme: ${KeyThemes.byId(ImePrefs.getThemeId(this)).name}"
     }
 
     private fun makeCard(): LinearLayout = LinearLayout(this).apply {
