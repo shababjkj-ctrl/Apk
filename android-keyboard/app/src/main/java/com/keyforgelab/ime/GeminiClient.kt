@@ -11,38 +11,28 @@ import java.net.URL
 import java.util.concurrent.Executors
 
 object GeminiClient {
-    private const val PREFS_NAME = "keyforge_ime_prefs"
-    private const val KEY_API_TOKEN = "gemini_api_token"
     private val executor = Executors.newSingleThreadExecutor()
 
-    fun saveToken(context: Context, token: String) {
-        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            .edit()
-            .putString(KEY_API_TOKEN, token.trim())
-            .apply()
-    }
-
-    fun getToken(context: Context): String {
-        return context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            .getString(KEY_API_TOKEN, "") ?: ""
-    }
+    fun saveToken(context: Context, token: String) = ImePrefs.setToken(context, token)
+    fun getToken(context: Context): String = ImePrefs.getToken(context)
 
     fun ask(context: Context, prompt: String, callback: (Result<String>) -> Unit) {
-        val token = getToken(context)
+        val token = ImePrefs.getToken(context)
         if (token.isBlank()) {
-            callback(Result.failure(IllegalStateException("Save your AI API token in KeyForge App first.")))
+            callback(Result.failure(IllegalStateException("Save your Gemini API Token in KeyForge App first.")))
             return
         }
+        val model = ImePrefs.getAiModel(context)
 
         executor.execute {
             var conn: HttpURLConnection? = null
             try {
                 val endpoint =
-                    "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=$token"
+                    "https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent?key=$token"
                 conn = (URL(endpoint).openConnection() as HttpURLConnection).apply {
                     requestMethod = "POST"
                     connectTimeout = 15000
-                    readTimeout = 25000
+                    readTimeout = 28000
                     doOutput = true
                     setRequestProperty("Content-Type", "application/json; charset=UTF-8")
                 }
@@ -53,7 +43,12 @@ object GeminiClient {
                         JSONArray().put(
                             JSONObject().put(
                                 "parts",
-                                JSONArray().put(JSONObject().put("text", prompt))
+                                JSONArray().put(
+                                    JSONObject().put(
+                                        "text",
+                                        "You are an inline smart keyboard assistant. Reply concisely and clearly in Bengali or English matching the prompt:\n$prompt"
+                                    )
+                                )
                             )
                         )
                     )
@@ -65,18 +60,24 @@ object GeminiClient {
 
                 val status = conn.responseCode
                 val stream = if (status in 200..299) conn.inputStream else conn.errorStream
-                val rawResponse = BufferedReader(InputStreamReader(stream, Charsets.UTF_8)).use {
-                    it.readText()
+                val rawResponse = if (stream != null) {
+                    BufferedReader(InputStreamReader(stream, Charsets.UTF_8)).use { it.readText() }
+                } else {
+                    ""
                 }
 
                 if (status !in 200..299) {
-                    callback(Result.failure(RuntimeException("API Error ($status)")))
+                    val errMsg = try {
+                        JSONObject(rawResponse).optJSONObject("error")?.optString("message")
+                    } catch (_: Exception) {
+                        null
+                    }
+                    callback(Result.failure(RuntimeException(errMsg ?: "API Error ($status)")))
                     return@execute
                 }
 
                 val json = JSONObject(rawResponse)
-                val candidates = json.optJSONArray("candidates")
-                val text = candidates
+                val text = json.optJSONArray("candidates")
                     ?.optJSONObject(0)
                     ?.optJSONObject("content")
                     ?.optJSONArray("parts")

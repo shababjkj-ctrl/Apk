@@ -206,25 +206,25 @@ export function BuildBlueprintView({
       {/* GitHub to Android APK Guide */}
       <section className="rounded-xl border border-white/10 bg-[#131720] p-5 space-y-3">
         <h2 className="font-display text-base font-semibold text-white">
-          ৩. আসল Android System Keyboard APK যেভাবে বিল্ড হবে (android-keyboard/)
+          ৩. Native Android System Keyboard APK — নতুন ফ্ল্যাগশিপ আপগ্রেড (<code className="text-sky-300">android-keyboard/</code>)
         </h2>
         <div className="grid grid-cols-1 gap-3 md:grid-cols-3 text-xs leading-relaxed text-slate-300">
           <div className="rounded-lg border border-white/10 bg-[#0B0D11] p-3.5 space-y-1">
-            <div className="font-semibold text-amber-400">ধাপ ১: আসল Native IME কোড</div>
+            <div className="font-semibold text-amber-400">3D Keycap ডিজাইন ও ৫টি থিম</div>
             <p>
-              ZIP ও GitHub রিপোর <code className="text-sky-300">android-keyboard/</code> ফোল্ডারে আসল Kotlin <code className="text-sky-300">KeyForgeIME</code> (<code className="text-sky-300">InputMethodService</code>) দেওয়া আছে—এটি ওয়েব প্রিভিউ নয়, সরাসরি ফোনের সিস্টেম কীবোর্ড।
+              Obsidian, AMOLED, Retro 84, Matcha ও Cobalt থিমে <code className="text-sky-300">LayerDrawable</code> 3D কী-ক্যাপ, ফ্লোটিং কী পপআপ প্রিভিউ, হ্যাপটিক, ক্লিক সাউন্ড, ওয়ান-হ্যান্ড মোড এবং হাইট অ্যাডজাস্টমেন্ট।
             </p>
           </div>
           <div className="rounded-lg border border-white/10 bg-[#0B0D11] p-3.5 space-y-1">
-            <div className="font-semibold text-amber-400">ধাপ ২: GitHub Actions Gradle বিল্ড</div>
+            <div className="font-semibold text-amber-400">৭টি ইন-কীবোর্ড পাওয়ার ড্রয়ার</div>
             <p>
-              GitHub-এ পুশ করলেই <code className="text-sky-300">.github/workflows/build-apk.yml</code> স্বয়ংক্রিয়ভাবে <code className="text-sky-300">keyforge-system-keyboard-apk</code> তৈরি করবে।
+              Inline AI (Ask/Polish/EN↔BN/Reply), Clipboard Vault (Auto-capture & Pin), Emoji/Kaomoji/বাংলা Reply, ৭টি Fancy Unicode ফন্ট, Edit D-Pad, Zero-Width Stego এবং Single-Tap Morse।
             </p>
           </div>
           <div className="rounded-lg border border-white/10 bg-[#0B0D11] p-3.5 space-y-1">
-            <div className="font-semibold text-amber-400">ধাপ ৩: ফোনে সেটআপ</div>
+            <div className="font-semibold text-amber-400">GitHub Actions ও স্মার্ট শর্টকাট</div>
             <p>
-              APK ইনস্টল করে খুললে Step 1-এ ফোনের Settings থেকে KeyForge চালু করবেন, Step 2-এ কীবোর্ড সিলেক্ট করবেন এবং আপনার AI টোকেন সেভ করে WhatsApp/Chrome সব অ্যাপে ব্যবহার করবেন।
+              <code className="text-sky-300">/pass</code>, <code className="text-sky-300">/inv</code>, <code className="text-sky-300">/date</code>, <code className="text-sky-300">/time</code>, <code className="text-sky-300">/bd</code>, <code className="text-sky-300">/id</code> + Spacebar কার্সার সোয়াইপ + ⌫ সোয়াইপ ওয়ার্ড ডিলিট + ডাবল-ট্যাপ Caps Lock।
             </p>
           </div>
         </div>

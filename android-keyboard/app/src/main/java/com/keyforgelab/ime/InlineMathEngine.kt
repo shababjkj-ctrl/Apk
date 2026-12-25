@@ -13,16 +13,47 @@ object InlineMathEngine {
         if (rawExpr.isEmpty()) return null
         val replaceLen = textBeforeCursor.length - eqIdx
 
-        val usdMatch = Regex("^(\\d+(?:\\.\\d+)?)\\s*usd$", RegexOption.IGNORE_CASE).matchEntire(rawExpr)
-        if (usdMatch != null) {
-            val bdt = (usdMatch.groupValues[1].toDouble() * 120.0).roundToLong()
-            return EvalResult(replaceLen, "৳$bdt")
+        // Currency conversions to BDT
+        val currencyRates = listOf(
+            "usd" to 120.0,
+            "eur" to 130.0,
+            "gbp" to 152.0,
+            "sar" to 32.0,
+            "aed" to 32.7,
+            "inr" to 1.43
+        )
+        for ((code, rate) in currencyRates) {
+            val m = Regex("^(\\d+(?:\\.\\d+)?)\\s*$code$", RegexOption.IGNORE_CASE).matchEntire(rawExpr)
+            if (m != null) {
+                val bdt = (m.groupValues[1].toDouble() * rate).roundToLong()
+                return EvalResult(replaceLen, "৳$bdt")
+            }
         }
 
-        val cMatch = Regex("^(-?\\d+(?:\\.\\d+)?)\\s*c$", RegexOption.IGNORE_CASE).matchEntire(rawExpr)
-        if (cMatch != null) {
-            val f = ((cMatch.groupValues[1].toDouble() * 9.0 / 5.0) + 32.0).roundToLong()
+        // Unit & Temperature shortcuts
+        Regex("^(-?\\d+(?:\\.\\d+)?)\\s*c$", RegexOption.IGNORE_CASE).matchEntire(rawExpr)?.let {
+            val f = ((it.groupValues[1].toDouble() * 9.0 / 5.0) + 32.0).roundToLong()
             return EvalResult(replaceLen, "${f}°F")
+        }
+        Regex("^(-?\\d+(?:\\.\\d+)?)\\s*f$", RegexOption.IGNORE_CASE).matchEntire(rawExpr)?.let {
+            val c = (((it.groupValues[1].toDouble() - 32.0) * 5.0) / 9.0).roundToLong()
+            return EvalResult(replaceLen, "${c}°C")
+        }
+        Regex("^(\\d+(?:\\.\\d+)?)\\s*km$", RegexOption.IGNORE_CASE).matchEntire(rawExpr)?.let {
+            val mi = it.groupValues[1].toDouble() * 0.621371
+            return EvalResult(replaceLen, String.format("%.2f mi", mi))
+        }
+        Regex("^(\\d+(?:\\.\\d+)?)\\s*mi$", RegexOption.IGNORE_CASE).matchEntire(rawExpr)?.let {
+            val km = it.groupValues[1].toDouble() * 1.60934
+            return EvalResult(replaceLen, String.format("%.2f km", km))
+        }
+        Regex("^(\\d+(?:\\.\\d+)?)\\s*kg$", RegexOption.IGNORE_CASE).matchEntire(rawExpr)?.let {
+            val lb = it.groupValues[1].toDouble() * 2.20462
+            return EvalResult(replaceLen, String.format("%.2f lb", lb))
+        }
+        Regex("^(\\d+(?:\\.\\d+)?)\\s*ft$", RegexOption.IGNORE_CASE).matchEntire(rawExpr)?.let {
+            val cm = (it.groupValues[1].toDouble() * 30.48).roundToLong()
+            return EvalResult(replaceLen, "$cm cm")
         }
 
         val valNum = evaluateArithmetic(rawExpr) ?: return null

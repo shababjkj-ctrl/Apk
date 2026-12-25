@@ -2,4 +2,6 @@
 <resources>
     <string name="app_name">KeyForge Keyboard</string>
     <string name="ime_name">KeyForge Smart Keyboard</string>
+    <string name="subtype_en_us">English (US)</string>
+    <string name="subtype_bn_bd">বাংলা (Phonetic)</string>
 </resources>
